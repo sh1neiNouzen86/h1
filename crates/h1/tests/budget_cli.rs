@@ -19,6 +19,15 @@ harness "b" { kind = "h1" role = "worker" parent = "a" model = "system-one" open
 team "default" { root = "a" members = ["b"] }
 "#;
 
+/// Stops the pre-existing session when dropped, so a failed assertion never leaks a host process.
+struct StopOnDrop<'a>(&'a std::path::Path);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = h1(self.0, &["stop", "-n", "already"]);
+    }
+}
+
 fn h1(dir: &std::path::Path, args: &[&str]) -> (bool, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_h1"))
         .args(args)
@@ -55,11 +64,10 @@ fn a_team_past_the_session_limit_is_refused_before_anything_opens() {
     // one session already live: 1 + 2 > 2, so `up` refuses and opens nothing, writes no manifest.
     let (ok, out, err) = h1(dir.path(), &["open", "-n", "already", "--detached", "--", "cat"]);
     assert!(ok, "{out} {err}");
+    let _cleanup = StopOnDrop(dir.path());
     let (ok, _, err) = h1(dir.path(), &["up", file]);
     assert!(!ok && err.contains("session limit 2: 1 live + 2 to open is 3"), "{err}");
     let listed = h1(dir.path(), &["list"]).1;
     assert!(listed.contains("already") && !listed.contains(" a ") && !listed.contains("\nb "), "{listed}");
     assert!(!dir.path().join("graphs").exists() || fs::read_dir(dir.path().join("graphs")).unwrap().next().is_none());
-
-    let _ = h1(dir.path(), &["stop", "-n", "already"]);
 }
