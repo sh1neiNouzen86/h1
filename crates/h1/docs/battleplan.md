@@ -217,6 +217,8 @@ Strict mode (vault: "Strict mode: unknown keys or missing required fields = erro
 | `model` | string (a `model` label, or `"system-one"`) | yes | — (may come from the prototype) |
 | `tools` | list of string (`api` labels) | no | `[]` |
 | `complexity` | string | no | — — **extension**: hint for system-one |
+| `owns` | list of string (globs) | no | `[]` — **extension**: the paths this harness may edit, relative to the repository root (`*` within a directory, `**` across directories; a plain directory name covers everything under it). `${index}` works in a block with `count`. Kept in the run manifest and checked by `h1 audit` |
+| `done_when` | string | no | — — **extension**: a shell command that exits 0 when this harness's work is accepted; run by `h1 audit --accept` |
 | `open` | block (below) | yes | — (may come from the prototype, merged key by key) |
 
 ### `open { ... }` (inside `harness`, exactly 1)

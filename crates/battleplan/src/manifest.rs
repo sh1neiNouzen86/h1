@@ -59,6 +59,12 @@ pub struct Node {
     /// Env NAMES whose values came from a vault for this node (names only, never values).
     #[serde(default)]
     pub vault_env: Vec<String>,
+    /// Paths this node may edit (globs relative to the repository root); `h1 audit` checks them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
+    /// Acceptance command for `h1 audit --accept`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

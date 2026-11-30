@@ -152,6 +152,8 @@ fn nodes() -> Vec<Node> {
         },
         tools: vec![],
         vault_env: Vec::new(),
+        owns: vec![],
+        done_when: None,
     }]
 }
 

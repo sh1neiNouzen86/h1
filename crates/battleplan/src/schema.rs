@@ -1671,7 +1671,7 @@ fn parse_harness(
     let (assigns, nested) = collect_body(
         cx,
         block,
-        &["kind", "role", "parent", "model", "tools", "complexity"],
+        &["kind", "role", "parent", "model", "tools", "complexity", "owns", "done_when"],
         &["open"],
         &ctx,
     );
@@ -1739,6 +1739,11 @@ fn parse_harness(
         }
         None => Vec::new(),
     };
+    let owns = assigns
+        .get("owns")
+        .and_then(|a| string_list(cx, a, &ctx))
+        .unwrap_or_default();
+    let done_when = assigns.get("done_when").and_then(|a| static_string(cx, a, &ctx));
     let complexity = assigns
         .get("complexity")
         .and_then(|a| enum_value(cx, a, &["low", "medium", "high"], &ctx))
@@ -1774,6 +1779,8 @@ fn parse_harness(
         tools,
         complexity,
         open,
+        owns,
+        done_when,
         line: block.span.line,
     });
     Some((label, parent_ref, model_raw, tools_refs, block.span))

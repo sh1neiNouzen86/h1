@@ -275,6 +275,8 @@ fn nodes() -> Vec<Node> {
         },
         tools: vec![],
         vault_env: vec![],
+        owns: vec![],
+        done_when: None,
     }]
 }
 

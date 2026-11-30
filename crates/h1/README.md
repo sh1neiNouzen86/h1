@@ -216,6 +216,29 @@ $ h1 release --run r1                           # frees every resource recorded 
 
 `h1 alloc port N` records a claim on a port you chose. It refuses (exit 1) when a different run already claimed that port, and it does not look at listeners, so a run can record a port its own service already uses. Use `h1 ports alloc` to be given a free one.
 
+## Ownership audit
+
+Helpers that share one working tree sometimes edit files that were not theirs. A harness can declare what it may touch, and `h1 audit` compares that with what actually changed.
+
+```text
+harness "worker" {
+  count     = 2
+  owns      = ["crates/w${index}", "docs/w${index}.md"]   # globs from the repository root
+  done_when = "cargo test -p w${index}"                      # exits 0 when the work is accepted
+  ...
+}
+```
+
+```sh
+$ h1 audit --run ID                     # which harness owns each changed file
+$ h1 audit --run ID --accept            # also run every done_when, one at a time
+$ h1 audit --run ID --root ../other --accept --timeout 10m
+```
+
+`audit` reads `git status` in `--root` (default: the current directory) and prints one line per changed file: `owned` (one harness claims it), `SHARED` (several do, so the claims overlap), or `UNOWNED` (nobody does). It exits 1 when anything is shared or unowned. `--accept` runs each `done_when` in the root with a time limit (default 5m, then the command is killed) and prints `pass` or `FAIL` with the last line of its output.
+
+What it cannot do: git shows that a file changed, not who changed it. With several helpers in one tree, an `owned` file is attributed to its owner and an `UNOWNED` file is a violation by somebody. To catch a helper writing into a file that another helper owns you need separate trees. A run whose harnesses declare no `owns` has nothing to compare, and `audit` says so.
+
 ## Lifecycle: reap and guard
 
 Finished agents keep burning tokens when loops keep poking idle labs, and failed agents need a manual renew. `h1 reap` covers the finished case and `h1 guard` the failed case. Both need a scope, because they act on sessions: `--run ID` (the sessions of one run), `-n NAME` (repeatable) or `--all`. Both accept `--dry-run`, which prints what they would do and changes nothing.

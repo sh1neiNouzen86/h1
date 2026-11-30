@@ -319,6 +319,10 @@ pub struct Harness {
     /// Hint for system-one; `None` means pick decides from the role.
     pub complexity: Option<Complexity>,
     pub open: Open,
+    /// Paths (globs, relative to the repository root) this harness may edit; empty means no claim.
+    pub owns: Vec<String>,
+    /// A shell command that exits 0 when the harness's work is accepted (`h1 audit --accept`).
+    pub done_when: Option<String>,
     pub line: u32,
 }
 

@@ -411,12 +411,13 @@ pub fn build_nodes(
         .map(|step| {
             let r = resolved_for(resolved, &step.harness)
                 .ok_or_else(|| format!("no model resolved for harness {}", step.harness))?;
-            let tools = harnesses
-                .iter()
-                .find(|h| h.name == step.harness)
-                .map(|h| h.tools.clone())
-                .unwrap_or_default();
+            let declared = harnesses.iter().find(|h| h.name == step.harness);
+            let tools = declared.map(|h| h.tools.clone()).unwrap_or_default();
+            let owns = declared.map(|h| h.owns.clone()).unwrap_or_default();
+            let done_when = declared.and_then(|h| h.done_when.clone());
             Ok(Node {
+                owns,
+                done_when,
                 name: step.name.clone(),
                 harness: step.harness.clone(),
                 role: step.role.clone(),

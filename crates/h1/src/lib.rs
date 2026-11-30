@@ -1,6 +1,7 @@
 mod adopt;
 mod agent_start;
 mod agents;
+mod audit;
 mod commander;
 mod commands;
 mod conpty;
@@ -144,6 +145,8 @@ enum Commands {
     Ports(portcmd::PortsArgs),
     /// Manage h1's own encrypted credential store (NAMESPACE.KEY secrets).
     Secret(secretcmd::SecretArgs),
+    /// Compare what changed in the working tree with what a run's harnesses declared they own, and optionally run their acceptance commands.
+    Audit(audit::AuditArgs),
     /// Stop sessions that finished their work and have been idle for the ttl.
     Reap(lifecycle::ReapArgs),
     /// Re-arm sessions that failed: API or proxy error, program exited, host gone, stalled or spinning.
@@ -767,6 +770,7 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Close(args) => commander::close(args),
         Commands::Resume(args) => commander::resume(args),
         Commands::Alloc(args) => alloc_resource(args),
+        Commands::Audit(args) => audit::run(args),
         Commands::Reap(args) => lifecycle::reap(args),
         Commands::Guard(args) => lifecycle::guard(args),
         Commands::Ports(args) => portcmd::run(args),

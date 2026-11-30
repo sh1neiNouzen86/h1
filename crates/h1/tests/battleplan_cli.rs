@@ -131,6 +131,8 @@ fn sample_nodes() -> Vec<Node> {
             },
             tools: vec!["fs".into()],
             vault_env: vec![],
+            owns: vec![],
+            done_when: None,
         },
         Node {
             name: "builder".into(),
@@ -148,6 +150,8 @@ fn sample_nodes() -> Vec<Node> {
             },
             tools: vec![],
             vault_env: vec![],
+            owns: vec![],
+            done_when: None,
         },
     ]
 }
@@ -402,6 +406,8 @@ fn build_nodes_uses_resolved_and_tools() {
             tools: vec!["fs".into()],
             complexity: None,
             open: Open::default(),
+            owns: vec![],
+            done_when: None,
             line: 1,
         },
         Harness {
@@ -413,6 +419,8 @@ fn build_nodes_uses_resolved_and_tools() {
             tools: vec![],
             complexity: None,
             open: Open::default(),
+            owns: vec![],
+            done_when: None,
             line: 9,
         },
     ];

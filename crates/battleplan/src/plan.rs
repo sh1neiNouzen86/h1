@@ -506,6 +506,9 @@ pub fn manifest(
                 .harness(&step.harness)
                 .map(|h| h.tools.clone())
                 .unwrap_or_default();
+            let declared = spec.harness(&step.harness);
+            let owns = declared.map(|h| h.owns.clone()).unwrap_or_default();
+            let done_when = declared.and_then(|h| h.done_when.clone());
             let (requested_model, model, model_label, pick) =
                 match resolved.iter().find(|r| r.harness == step.harness) {
                     Some(found) => (
@@ -542,6 +545,8 @@ pub fn manifest(
                 pick,
                 tools,
                 vault_env: Vec::new(),
+                owns,
+                done_when,
             }
         })
         .collect();
@@ -585,6 +590,8 @@ mod tests {
                 resume_log: None,
                 auto_rearm: false,
             },
+            owns: Vec::new(),
+            done_when: None,
             line,
         }
     }
