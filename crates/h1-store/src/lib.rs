@@ -288,6 +288,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     /// Low scrypt work factor used by every test for speed.
@@ -317,6 +318,7 @@ mod tests {
     }
 
     /// The store file is 0600 and its parent directory is 0700 (unix only).
+    #[cfg(unix)]
     #[test]
     fn file_and_dir_modes() {
         let (_dir, path, _store) = fresh_store();
@@ -427,15 +429,19 @@ mod tests {
             let (_dir, path, mut store) = fresh_store();
             let tmp = tmp_path(&path);
             fs::write(&tmp, b"junk from a crashed save").expect("plant stale tmp");
+            #[cfg(unix)]
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).expect("loosen mode");
             store.set("ns", "k", "v");
             store.save().expect("save over a stale tmp");
             assert!(!tmp.exists(), "tmp is renamed away");
-            let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
-            assert_eq!(
-                mode, 0o600,
-                "the saved file is private even after a stale 0644 tmp"
-            );
+            #[cfg(unix)]
+            {
+                let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+                assert_eq!(
+                    mode, 0o600,
+                    "the saved file is private even after a stale 0644 tmp"
+                );
+            }
             assert_eq!(
                 Store::open(&path, TEST_PASS).expect("open").get("ns", "k"),
                 Some("v")

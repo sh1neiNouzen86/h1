@@ -1,5 +1,6 @@
 //! Listening-port discovery and free-port allocation for h1.
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::net::TcpListener;
 
