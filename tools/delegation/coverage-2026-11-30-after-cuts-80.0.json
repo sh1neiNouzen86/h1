@@ -1,5 +1,5 @@
 {
- "tests_passed": 404,
+ "tests_passed": 321,
  "tests_failed": 0,
  "files": {
   "battleplan/src/ast.rs": {
@@ -84,7 +84,7 @@
   },
   "battleplan/src/vault.rs": {
    "lines": 462,
-   "covered": 442
+   "covered": 441
   },
   "battleplan/src/visit.rs": {
    "lines": 30,
@@ -179,8 +179,8 @@
    "covered": 126
   },
   "h1/src/portcmd.rs": {
-   "lines": 98,
-   "covered": 95
+   "lines": 102,
+   "covered": 97
   },
   "h1/src/preview.rs": {
    "lines": 38,
