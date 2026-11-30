@@ -225,6 +225,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "h1-reap",
  "h1-store",
  "serde",
  "serde_json",
@@ -1062,6 +1063,7 @@ dependencies = [
  "clap",
  "crossterm",
  "h1-ports",
+ "h1-reap",
  "h1-store",
  "interprocess",
  "portable-pty",

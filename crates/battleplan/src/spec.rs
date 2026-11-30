@@ -162,6 +162,9 @@ pub struct Defaults {
     pub worktree_root: Option<String>,
     pub status_dir: Option<String>,
     pub target_dir: Option<String>,
+    /// Most sessions a run may have live at once, counting those already running. `plan` and `up`
+    /// refuse a team that would go past it, before anything opens.
+    pub max_sessions: Option<u32>,
 }
 
 /// `pool "label" { prototype, parent, min, max, idle_ttl, constraints }`: a conventional way to

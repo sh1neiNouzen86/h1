@@ -698,11 +698,16 @@ pub fn down_core(
             Err(_) => lines.push(format!("already gone: {}", node.name)),
         }
     }
-    let path = manifest_dir.join(format!("{}.json", manifest.run));
-    match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("remove {}: {e}", path.display())),
+    for file in [
+        format!("{}.json", manifest.run),
+        format!("{}.events.jsonl", manifest.run),
+    ] {
+        let path = manifest_dir.join(file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("remove {}: {e}", path.display())),
+        }
     }
     let run_dir = home.join("runs").join(&manifest.run);
     if purge {
@@ -1216,6 +1221,20 @@ fn build_plan(
     crate::plan::build(spec, &team.name, resolved, &opts).map_err(|d| render_diags(&d))
 }
 
+/// Refuses a team that would take the live session count past the limit, before anything opens.
+/// The limit is `--max-sessions`, else `defaults.max_sessions`, else none.
+fn check_budget(spec: &Spec, args: &FileArgs, live: usize, new: usize) -> Result<(), String> {
+    let limit = args
+        .max_sessions
+        .or(spec.defaults.max_sessions.map(|n| n as usize));
+    h1_reap::Budget {
+        max_sessions: limit,
+        max_tokens: None,
+    }
+    .check_plan(live, new)
+    .map_err(|e| err(&format!("refusing to open anything: {e}")))
+}
+
 fn absolute_string(path: &Path) -> String {
     std::fs::canonicalize(path)
         .map(|p| p.display().to_string())
@@ -1255,6 +1274,9 @@ pub struct FileArgs {
     /// Do not load the implicit `.env` beside the .bp file
     #[arg(long)]
     no_env_file: bool,
+    /// Refuse a team that would leave more than N sessions live (overrides `defaults.max_sessions`)
+    #[arg(long, value_name = "N")]
+    max_sessions: Option<usize>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1377,6 +1399,7 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
             };
             load_env_files(&args)?;
             let plan = build_plan(&spec, &team, &resolved, opts)?;
+            check_budget(&spec, &args, 0, plan.steps.len())?;
             if json {
                 serde_json::to_string_pretty(&plan_json(&plan, &resolved))
                     .map(|s| s + "\n")
@@ -1416,8 +1439,11 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                 detached: args.detached,
             };
             let plan = build_plan(&spec, &team, &resolved, opts)?;
-            let nodes = build_nodes(&spec.harnesses, &plan, &resolved).map_err(|e| err(&e))?;
             let runner = ProcessRunner::from_env();
+            // A dry run opens nothing, so only the plan itself is counted; a real run adds what is live.
+            let live = if dry_run { 0 } else { runner.list_names()?.len() };
+            check_budget(&spec, &args, live, plan.steps.len())?;
+            let nodes = build_nodes(&spec.harnesses, &plan, &resolved).map_err(|e| err(&e))?;
             let env_files = load_env_files(&args)?;
             let real_env = |name: &str| std::env::var(name).ok();
             let env_fn = |name: &str| env_files.lookup(name, &real_env);

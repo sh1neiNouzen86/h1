@@ -1078,10 +1078,26 @@ fn parse_defaults(
             "worktree_root",
             "status_dir",
             "target_dir",
+            "max_sessions",
         ],
         &[],
         &ctx,
     );
+    if let Some(a) = assigns.get("max_sessions") {
+        spec.defaults.max_sessions = uint_value(cx, a, &ctx).filter(|&n| {
+            let ok = n >= 1;
+            if !ok {
+                cx.err(
+                    a.value.span,
+                    "Invalid value",
+                    "\"max_sessions\" must be at least 1.".to_owned(),
+                    Some(&ctx),
+                    None,
+                );
+            }
+            ok
+        });
+    }
     spec.defaults.worktree_root = assigns
         .get("worktree_root")
         .and_then(|a| static_string(cx, a, &ctx));

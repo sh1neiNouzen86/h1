@@ -141,11 +141,96 @@ impl Manifest {
     }
 
     pub fn remove(run: &str) -> Result<()> {
-        let path = path_for(run);
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e).with_context(|| format!("remove {}", path.display())),
+        for path in [path_for(run), events_path_for(run)] {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("remove {}", path.display())),
+            }
         }
+        Ok(())
+    }
+}
+
+/// Most events kept per run; the oldest are dropped first.
+pub const MAX_EVENTS: usize = 500;
+
+/// One thing that happened to a node during a run: it finished, was renewed, was given up on.
+/// Kept in `<run>.events.jsonl` beside the manifest (one JSON object per line, the file extension
+/// is not `.json`, so [`Manifest::list`] never mistakes it for a manifest).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEvent {
+    pub at_ms: u64,
+    pub node: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+pub fn events_path_for(run: &str) -> PathBuf {
+    dir().join(format!("{run}.events.jsonl"))
+}
+
+/// Every readable event of a run, oldest first. A missing file or a damaged line is skipped.
+pub fn read_events(run: &str) -> Vec<RunEvent> {
+    std::fs::read_to_string(events_path_for(run))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// Adds one event to a run's record (atomic rewrite, newest [`MAX_EVENTS`] kept).
+pub fn append_event(run: &str, event: RunEvent) -> Result<()> {
+    let mut events = read_events(run);
+    events.push(event);
+    let excess = events.len().saturating_sub(MAX_EVENTS);
+    events.drain(..excess);
+    let path = events_path_for(run);
+    let parent = path.parent().context("events path has no parent")?;
+    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    let mut text = String::new();
+    for event in &events {
+        text.push_str(&serde_json::to_string(event)?);
+        text.push('\n');
+    }
+    let tmp = parent.join(format!(".{run}.events.tmp"));
+    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("rename to {}", path.display()))?;
+    Ok(())
+}
+
+/// The run that declares a node with this session name, newest run first, if any.
+pub fn run_of_node(node: &str) -> Option<String> {
+    Manifest::list()
+        .into_iter()
+        .rev()
+        .find(|m| m.nodes.iter().any(|n| n.name == node))
+        .map(|m| m.run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_append_cap_and_removal() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: this module has one test that sets H1_DIR; the value is private to the process.
+        unsafe { std::env::set_var("H1_DIR", home.path()) };
+        let event = |n: usize| RunEvent {
+            at_ms: n as u64,
+            node: "w".into(),
+            kind: "renewed".into(),
+            detail: format!("attempt {n}"),
+        };
+        assert!(read_events("r1").is_empty());
+        for n in 0..MAX_EVENTS + 3 {
+            append_event("r1", event(n)).unwrap();
+        }
+        let kept = read_events("r1");
+        assert_eq!((kept.len(), kept[0].at_ms), (MAX_EVENTS, 3));
+        assert!(Manifest::list().is_empty(), "events must not look like a manifest");
+        Manifest::remove("r1").unwrap();
+        assert!(read_events("r1").is_empty());
     }
 }

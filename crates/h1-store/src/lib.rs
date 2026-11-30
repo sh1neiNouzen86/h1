@@ -301,29 +301,6 @@ mod tests {
         (dir, path, store)
     }
 
-    /// Round-trip: create, set, save, open returns the same values.
-    #[test]
-    fn round_trip() {
-        let (_dir, path, mut store) = fresh_store();
-        store.set("ns1", "key1", "s3cret-value");
-        store.set("ns1", "key2", "other");
-        store.set("ns2", "key1", "third");
-        store.save().expect("save");
-        let opened = Store::open(&path, TEST_PASS).expect("open");
-        assert_eq!(opened.get("ns1", "key1"), Some("s3cret-value"));
-        assert_eq!(opened.get("ns1", "key2"), Some("other"));
-        assert_eq!(opened.get("ns2", "key1"), Some("third"));
-        assert_eq!(opened.get("ns1", "missing"), None);
-        assert_eq!(
-            opened.list(),
-            vec![
-                (String::from("ns1"), String::from("key1")),
-                (String::from("ns1"), String::from("key2")),
-                (String::from("ns2"), String::from("key1")),
-            ]
-        );
-    }
-
     /// Opening with a wrong passphrase fails with `BadPassphrase`.
     #[test]
     fn wrong_passphrase() {
@@ -347,40 +324,6 @@ mod tests {
         assert_eq!(dir_mode, 0o700);
     }
 
-    /// Creating a store where the file already exists fails with `Exists`.
-    #[test]
-    fn create_existing() {
-        let (_dir, path, _store) = fresh_store();
-        assert!(matches!(
-            Store::create(&path, TEST_PASS),
-            Err(StoreError::Exists)
-        ));
-    }
-
-    /// `scope` returns only requested pairs; missing names are listed, no values.
-    #[test]
-    fn scope_missing() {
-        let (_dir, _path, mut store) = fresh_store();
-        store.set("a", "x", "s3cret-value");
-        store.set("b", "y", "other");
-        let got = store.scope(&[("b", "y"), ("a", "x")]).expect("scope");
-        assert_eq!(
-            got,
-            vec![
-                (String::from("b.y"), String::from("other")),
-                (String::from("a.x"), String::from("s3cret-value")),
-            ]
-        );
-        let err = store.scope(&[("a", "x"), ("a", "nope")]).expect_err("missing scope");
-        let msg = format!("{err}");
-        match err {
-            StoreError::MissingRefs(names) => assert_eq!(names, vec![String::from("a.nope")]),
-            other => panic!("unexpected scope error: {other}"),
-        }
-        assert!(msg.contains("a.nope"));
-        assert!(!msg.contains("s3cret-value"));
-    }
-
     /// Debug output never contains a stored secret value.
     #[test]
     fn debug_hides_values() {
@@ -400,38 +343,89 @@ mod tests {
         assert!(!bytes.windows(12).any(|w| w == b"s3cret-value"));
     }
 
-    /// After `save` there is no leftover `<path>.tmp` file.
-    #[test]
-    fn no_leftover_tmp() {
-        let (_dir, path, mut store) = fresh_store();
-        store.set("ns", "k", "v");
-        store.save().expect("save");
-        assert!(!tmp_path(&path).exists());
-    }
 
-    /// A stale, world-readable `<path>.tmp` from a crashed save is replaced, never reused.
+    /// Merged lifecycle and error cases: round-trip, create-existing, scope-missing, open-missing, no-leftover-tmp and stale-tmp.
     #[test]
-    fn stale_tmp_is_not_reused() {
-        let (_dir, path, mut store) = fresh_store();
-        let tmp = tmp_path(&path);
-        fs::write(&tmp, b"junk from a crashed save").expect("plant stale tmp");
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).expect("loosen mode");
-        store.set("ns", "k", "v");
-        store.save().expect("save over a stale tmp");
-        assert!(!tmp.exists(), "tmp is renamed away");
-        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "the saved file is private even after a stale 0644 tmp");
-        assert_eq!(Store::open(&path, TEST_PASS).expect("open").get("ns", "k"), Some("v"));
-    }
-
-    /// Opening a missing store fails with `NotFound`.
-    #[test]
-    fn open_missing() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("nope.age");
-        assert!(matches!(
-            Store::open(&path, TEST_PASS),
-            Err(StoreError::NotFound(_))
-        ));
+    fn store_lifecycle_and_errors() {
+        // was: round_trip
+        {
+            let (_dir, path, mut store) = fresh_store();
+            store.set("ns1", "key1", "s3cret-value");
+            store.set("ns1", "key2", "other");
+            store.set("ns2", "key1", "third");
+            store.save().expect("save");
+            let opened = Store::open(&path, TEST_PASS).expect("open");
+            assert_eq!(opened.get("ns1", "key1"), Some("s3cret-value"));
+            assert_eq!(opened.get("ns1", "key2"), Some("other"));
+            assert_eq!(opened.get("ns2", "key1"), Some("third"));
+            assert_eq!(opened.get("ns1", "missing"), None);
+            assert_eq!(
+                opened.list(),
+                vec![
+                    (String::from("ns1"), String::from("key1")),
+                    (String::from("ns1"), String::from("key2")),
+                    (String::from("ns2"), String::from("key1")),
+                ]
+            );
+        }
+        // was: create_existing
+        {
+            let (_dir, path, _store) = fresh_store();
+            assert!(matches!(
+                Store::create(&path, TEST_PASS),
+                Err(StoreError::Exists)
+            ));
+        }
+        // was: scope_missing
+        {
+            let (_dir, _path, mut store) = fresh_store();
+            store.set("a", "x", "s3cret-value");
+            store.set("b", "y", "other");
+            let got = store.scope(&[("b", "y"), ("a", "x")]).expect("scope");
+            assert_eq!(
+                got,
+                vec![
+                    (String::from("b.y"), String::from("other")),
+                    (String::from("a.x"), String::from("s3cret-value")),
+                ]
+            );
+            let err = store.scope(&[("a", "x"), ("a", "nope")]).expect_err("missing scope");
+            let msg = format!("{err}");
+            match err {
+                StoreError::MissingRefs(names) => assert_eq!(names, vec![String::from("a.nope")]),
+                other => panic!("unexpected scope error: {other}"),
+            }
+            assert!(msg.contains("a.nope"));
+            assert!(!msg.contains("s3cret-value"));
+        }
+        // was: open_missing
+        {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("nope.age");
+            assert!(matches!(
+                Store::open(&path, TEST_PASS),
+                Err(StoreError::NotFound(_))
+            ));
+        }
+        // was: no_leftover_tmp
+        {
+            let (_dir, path, mut store) = fresh_store();
+            store.set("ns", "k", "v");
+            store.save().expect("save");
+            assert!(!tmp_path(&path).exists());
+        }
+        // was: stale_tmp_is_not_reused
+        {
+            let (_dir, path, mut store) = fresh_store();
+            let tmp = tmp_path(&path);
+            fs::write(&tmp, b"junk from a crashed save").expect("plant stale tmp");
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).expect("loosen mode");
+            store.set("ns", "k", "v");
+            store.save().expect("save over a stale tmp");
+            assert!(!tmp.exists(), "tmp is renamed away");
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the saved file is private even after a stale 0644 tmp");
+            assert_eq!(Store::open(&path, TEST_PASS).expect("open").get("ns", "k"), Some("v"));
+        }
     }
 }

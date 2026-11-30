@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 h1-ports = { path = "../h1-ports" }
+h1-reap = { path = "../h1-reap" }
 h1-store = { path = "../h1-store" }
 rpassword = "7"
 anyhow = "1.0"

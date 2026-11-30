@@ -1,7 +1,6 @@
 # Delegation tools (used on 2026-11-30 to run Pi/muse helpers through h1)
 
-Hand-written, session-local scripts. They still contain the scratchpad path of that session
-(`S=` in `cov.py`, `spawn.sh`): edit it before use.
+Hand-written scripts. `cov.py` still has a session-local scratch path (`S=`): edit it before use. `spawn.sh` finds its briefs next to itself (override with `BRIEFS=DIR` or pass an absolute path).
 
 - `spawn.sh NAME BRIEF.md` starts one interactive Pi/muse helper, hosted by h1, silently on Hyprland workspace 4.
 - `keepalive.sh` is a supervisor loop (run it as a Monitor): nudges stalled `muse-*` sessions, reports FINISHED, ASKING and gone.

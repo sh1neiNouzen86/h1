@@ -24,6 +24,10 @@ while true; do
     if [ "$pending" -eq 0 ] && [ "$ticked" -gt 0 ]; then
       fin[$name]=1; echo "[$name] FINISHED: todo list fully checked off ($ticked done)"; continue
     fi
+    # A helper without a todo list that answers a nudge with a bare "done" line is finished too.
+    if printf '%s\n' "$screen" | grep -qE '^\s*done\.?\s*$'; then
+      fin[$name]=1; echo "[$name] FINISHED: answered done"; continue
+    fi
     if [ "$state" = asking ]; then
       if [ -z "${asked[$name]}" ]; then asked[$name]=1; echo "[$name] ASKING, needs the lead:"; printf '%s\n' "$screen" | grep -v '^\s*$' | tail -8 | sed "s/^/[$name]   /"; fi
       continue

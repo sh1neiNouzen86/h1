@@ -11,6 +11,7 @@ mod bp_manifest;
 mod hub;
 mod ipc;
 mod keys;
+mod lifecycle;
 mod observe;
 mod portcmd;
 mod secretcmd;
@@ -143,6 +144,10 @@ enum Commands {
     Ports(portcmd::PortsArgs),
     /// Manage h1's own encrypted credential store (NAMESPACE.KEY secrets).
     Secret(secretcmd::SecretArgs),
+    /// Stop sessions that finished their work and have been idle for the ttl.
+    Reap(lifecycle::ReapArgs),
+    /// Re-arm sessions that failed: API or proxy error, program exited, host gone, stalled or spinning.
+    Guard(lifecycle::GuardArgs),
     /// Release resources recorded for a run (all runs when --run is omitted).
     Release(RunFilterArgs),
     /// Garbage-collect resources: the same release operation, called by teardown.
@@ -762,6 +767,8 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Close(args) => commander::close(args),
         Commands::Resume(args) => commander::resume(args),
         Commands::Alloc(args) => alloc_resource(args),
+        Commands::Reap(args) => lifecycle::reap(args),
+        Commands::Guard(args) => lifecycle::guard(args),
         Commands::Ports(args) => portcmd::run(args),
         Commands::Secret(args) => secretcmd::run(args),
         Commands::Release(args) => release_resources(args),
