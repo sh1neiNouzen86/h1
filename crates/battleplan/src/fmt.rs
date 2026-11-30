@@ -150,14 +150,26 @@ fn cond_text(items: &[crate::ast::CondItem], level: usize) -> String {
             CondItem::Operand(expr) => stack.push((expr_text(expr, level), ATOM)),
             CondItem::Op(op) if op.precedence() == crate::ast::CondOp::Not.precedence() => {
                 let (text, strength) = stack.pop().unwrap_or_default();
-                let text = if strength < ATOM { format!("({text})") } else { text };
+                let text = if strength < ATOM {
+                    format!("({text})")
+                } else {
+                    text
+                };
                 stack.push((format!("!{text}"), op.precedence()));
             }
             CondItem::Op(op) => {
                 let (right, right_strength) = stack.pop().unwrap_or_default();
                 let (left, left_strength) = stack.pop().unwrap_or_default();
-                let left = if left_strength < op.precedence() { format!("({left})") } else { left };
-                let right = if right_strength <= op.precedence() { format!("({right})") } else { right };
+                let left = if left_strength < op.precedence() {
+                    format!("({left})")
+                } else {
+                    left
+                };
+                let right = if right_strength <= op.precedence() {
+                    format!("({right})")
+                } else {
+                    right
+                };
                 stack.push((format!("{left} {} {right}", op.text()), op.precedence()));
             }
         }
@@ -172,7 +184,11 @@ fn inlineable(expr: &Expr) -> bool {
         ExprKind::Str(parts) => parts
             .iter()
             .all(|part| !matches!(part, StrPart::Lit(text) if text.contains('\n'))),
-        ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Null | ExprKind::Ref(_) | ExprKind::Cond(_) => true,
+        ExprKind::Num(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Null
+        | ExprKind::Ref(_)
+        | ExprKind::Cond(_) => true,
         ExprKind::List(items) => items.iter().all(inlineable),
         ExprKind::Map(entries) => entries.is_empty(),
     }

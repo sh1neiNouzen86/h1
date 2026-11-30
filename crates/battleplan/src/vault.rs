@@ -702,9 +702,7 @@ impl<'a> Vaults<'a> {
         let (namespace, key) = reference
             .split_once('.')
             .filter(|(n, k)| !n.is_empty() && !k.is_empty())
-            .ok_or_else(|| {
-                format!("store reference {reference:?} must look like NAMESPACE.KEY")
-            })?;
+            .ok_or_else(|| format!("store reference {reference:?} must look like NAMESPACE.KEY"))?;
         let path = store_file(vault.path.as_deref(), &self.base_dir, self.env)?;
         if !self.stores.borrow().contains_key(&path) {
             let passphrase = (self.env)("H1_STORE_PASSPHRASE").ok_or_else(|| {
@@ -770,15 +768,15 @@ mod tests {
     fn dotenv_parsing_handles_quotes_comments_and_export() {
         // was: dotenv_parsing_handles_quotes_comments_and_export
         {
-        let m = parse_dotenv(
-            "# c\nA=1\nexport B = two words # note\nC=\"x\\ny\\\"z\"\nD='raw $HOME #not'\nbad line\n=nokey\nE=\n",
-        );
-        assert_eq!(m["A"], "1");
-        assert_eq!(m["B"], "two words");
-        assert_eq!(m["C"], "x\ny\"z");
-        assert_eq!(m["D"], "raw $HOME #not");
-        assert_eq!(m["E"], "");
-        assert!(!m.contains_key("bad line"));
+            let m = parse_dotenv(
+                "# c\nA=1\nexport B = two words # note\nC=\"x\\ny\\\"z\"\nD='raw $HOME #not'\nbad line\n=nokey\nE=\n",
+            );
+            assert_eq!(m["A"], "1");
+            assert_eq!(m["B"], "two words");
+            assert_eq!(m["C"], "x\ny\"z");
+            assert_eq!(m["D"], "raw $HOME #not");
+            assert_eq!(m["E"], "");
+            assert!(!m.contains_key("bad line"));
         }
     }
 
@@ -795,30 +793,30 @@ mod tests {
     fn dotenv_and_env_vault_reads() {
         // was: dotenv_vault_reads_relative_to_the_battleplan_directory
         {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("fleet.env"), "TOKEN=s3cret-token\n").unwrap();
-        let mut v = vault("dotenv");
-        v.path = Some("fleet.env".into());
-        let vs = [v];
-        let env = |_: &str| None;
-        let vaults = Vaults::new(&vs, dir.path().to_path_buf(), &env);
-        assert_eq!(vaults.get("v", "TOKEN").unwrap(), "s3cret-token");
-        assert_eq!(vaults.values(), vec!["s3cret-token".to_owned()]);
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("fleet.env"), "TOKEN=s3cret-token\n").unwrap();
+            let mut v = vault("dotenv");
+            v.path = Some("fleet.env".into());
+            let vs = [v];
+            let env = |_: &str| None;
+            let vaults = Vaults::new(&vs, dir.path().to_path_buf(), &env);
+            assert_eq!(vaults.get("v", "TOKEN").unwrap(), "s3cret-token");
+            assert_eq!(vaults.values(), vec!["s3cret-token".to_owned()]);
         }
         // was: env_vault_reads_the_environment_and_secrets_map_renames_keys
         {
-        let mut v = vault("env");
-        v.secrets = vec![("API".into(), "REAL_NAME".into())];
-        let vs = [v];
-        let env = |n: &str| (n == "REAL_NAME").then(|| "from-env".to_owned());
-        let vaults = Vaults::new(&vs, PathBuf::from("."), &env);
-        assert_eq!(vaults.get("v", "API").unwrap(), "from-env");
-        assert!(
-            vaults
-                .get("v", "OTHER")
-                .unwrap_err()
-                .contains("OTHER is not set")
-        );
+            let mut v = vault("env");
+            v.secrets = vec![("API".into(), "REAL_NAME".into())];
+            let vs = [v];
+            let env = |n: &str| (n == "REAL_NAME").then(|| "from-env".to_owned());
+            let vaults = Vaults::new(&vs, PathBuf::from("."), &env);
+            assert_eq!(vaults.get("v", "API").unwrap(), "from-env");
+            assert!(
+                vaults
+                    .get("v", "OTHER")
+                    .unwrap_err()
+                    .contains("OTHER is not set")
+            );
         }
     }
 
@@ -826,31 +824,31 @@ mod tests {
     fn command_vault_substitution_and_timeout() {
         // was: command_vault_substitutes_ref_and_key_and_trims_the_newline
         {
-        let mut v = vault("command");
-        v.command = vec![
-            "sh".into(),
-            "-c".into(),
-            "printf '%s:%s\\n' \"$0\" \"$1\"".into(),
-            "{ref}".into(),
-            "{key}".into(),
-        ];
-        v.secrets = vec![("K".into(), "the-ref".into())];
-        let vs = [v];
-        let env = |_: &str| None;
-        let vaults = Vaults::new(&vs, PathBuf::from("."), &env);
-        assert_eq!(vaults.get("v", "K").unwrap(), "the-ref:K");
+            let mut v = vault("command");
+            v.command = vec![
+                "sh".into(),
+                "-c".into(),
+                "printf '%s:%s\\n' \"$0\" \"$1\"".into(),
+                "{ref}".into(),
+                "{key}".into(),
+            ];
+            v.secrets = vec![("K".into(), "the-ref".into())];
+            let vs = [v];
+            let env = |_: &str| None;
+            let vaults = Vaults::new(&vs, PathBuf::from("."), &env);
+            assert_eq!(vaults.get("v", "K").unwrap(), "the-ref:K");
         }
         // was: command_vault_times_out
         {
-        let mut v = vault("command");
-        v.command = vec!["sleep".into(), "5".into()];
-        let vs = [v];
-        let env = |_: &str| None;
-        let err = Vaults::new(&vs, PathBuf::from("."), &env)
-            .with_timeout(Duration::from_millis(200))
-            .get("v", "K")
-            .unwrap_err();
-        assert!(err.contains("did not finish"), "{err}");
+            let mut v = vault("command");
+            v.command = vec!["sleep".into(), "5".into()];
+            let vs = [v];
+            let env = |_: &str| None;
+            let err = Vaults::new(&vs, PathBuf::from("."), &env)
+                .with_timeout(Duration::from_millis(200))
+                .get("v", "K")
+                .unwrap_err();
+            assert!(err.contains("did not finish"), "{err}");
         }
     }
 
@@ -898,23 +896,44 @@ mod tests {
     #[test]
     fn store_file_is_decided_in_one_place() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
         };
         let base = Path::new("/plans");
         // (configured path, environment, expected file name or error)
-        let rows: [(Option<&str>, &'static [(&str, &str)], Result<&str, &str>); 5] = [
+        type Row = (
+            Option<&'static str>,
+            &'static [(&'static str, &'static str)],
+            Result<&'static str, &'static str>,
+        );
+        let rows: [Row; 5] = [
             (Some("s.age"), &[], Ok("/plans/s.age")),
-            (Some("/abs/s.age"), &[("H1_STORE", "/ignored")], Ok("/abs/s.age")),
+            (
+                Some("/abs/s.age"),
+                &[("H1_STORE", "/ignored")],
+                Ok("/abs/s.age"),
+            ),
             (Some("~/s.age"), &[("HOME", "/home/u")], Ok("/home/u/s.age")),
             (Some("~/s.age"), &[], Err("HOME is not set")),
             (None, &[("H1_STORE", "/env/s.age")], Ok("/env/s.age")),
         ];
         for (configured, vars, want) in rows {
             let got = store_file(configured, base, &env(vars));
-            assert_eq!(got, want.map(PathBuf::from).map_err(str::to_owned), "{configured:?} {vars:?}");
+            assert_eq!(
+                got,
+                want.map(PathBuf::from).map_err(str::to_owned),
+                "{configured:?} {vars:?}"
+            );
         }
         // an empty H1_STORE is unset, never the empty path.
         let got = default_store_path(&env(&[("H1_STORE", "")]));
-        assert!(got.as_ref().map_or(true, |p| p.ends_with("store.age")), "{got:?}");
+        assert!(
+            got.as_ref().map_or(true, |p| p.ends_with("store.age")),
+            "{got:?}"
+        );
     }
 }

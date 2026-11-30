@@ -216,7 +216,12 @@ mod tests {
         assert_eq!(kind_of(Observed::Working), None);
         assert_eq!(kind_of(Observed::Idle), Some(EventKind::Idle));
         assert_eq!(observe("Proceed? (y/n)", 1_000), Observed::Asking);
-        let edge = |from: &str, to: &str| Edge { from: from.into(), kind: RelationKind::DependsOn, to: to.into(), cascade: false };
+        let edge = |from: &str, to: &str| Edge {
+            from: from.into(),
+            kind: RelationKind::DependsOn,
+            to: to.into(),
+            cascade: false,
+        };
         assert_eq!(check_edge("a", &edge("a", "b"), false), Ok("b".to_owned()));
         assert_eq!(check_edge("b", &edge("a", "b"), true), Ok("a".to_owned()));
         assert!(check_edge("b", &edge("a", "b"), false).is_err());

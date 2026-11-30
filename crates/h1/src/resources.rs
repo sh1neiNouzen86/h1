@@ -306,7 +306,6 @@ mod tests {
         assert!(load(dir.path()).is_empty());
     }
 
-
     fn git_ok(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
             .arg("-C")

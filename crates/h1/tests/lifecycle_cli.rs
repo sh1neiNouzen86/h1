@@ -38,7 +38,8 @@ impl Lab {
     /// Opens a detached session that prints `first_line` and then echoes input like a program waiting for work.
     fn open(&mut self, name: &'static str, first_line: &str) {
         let script = format!("echo '{first_line}'; exec cat");
-        let (ok, out, err) = self.h1(&["open", "-n", name, "--detached", "--", "sh", "-c", &script]);
+        let (ok, out, err) =
+            self.h1(&["open", "-n", name, "--detached", "--", "sh", "-c", &script]);
         assert!(ok, "open {name}: {out} {err}");
         self.names.push(name);
     }
@@ -63,7 +64,10 @@ fn wait_for<T>(mut check: impl FnMut() -> Option<T>, what: &str) -> T {
         if let Some(found) = check() {
             return found;
         }
-        assert!(begun.elapsed() < Duration::from_secs(15), "timed out waiting for {what}");
+        assert!(
+            begun.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -79,7 +83,11 @@ fn write_manifest(dir: &Path, run: &str, node: &str) {
         "edges": []
     });
     fs::create_dir_all(dir.join("graphs")).unwrap();
-    fs::write(dir.join("graphs").join(format!("{run}.json")), manifest.to_string()).unwrap();
+    fs::write(
+        dir.join("graphs").join(format!("{run}.json")),
+        manifest.to_string(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -89,20 +97,43 @@ fn reap_stops_only_the_finished_idle_session_and_needs_a_scope() {
     lab.open("busy", "working on it");
 
     let (ok, _, err) = lab.h1(&["reap"]);
-    assert!(!ok && err.contains("say which sessions"), "no scope must be refused: {err}");
+    assert!(
+        !ok && err.contains("say which sessions"),
+        "no scope must be refused: {err}"
+    );
 
     // the dry run reports the same decision the real run will make, and stops nothing.
     wait_for(
-        || lab.h1(&["reap", "-n", "done", "-n", "busy", "--ttl", "1s", "--dry-run"]).1.contains("would stop done").then_some(()),
+        || {
+            lab.h1(&[
+                "reap",
+                "-n",
+                "done",
+                "-n",
+                "busy",
+                "--ttl",
+                "1s",
+                "--dry-run",
+            ])
+            .1
+            .contains("would stop done")
+            .then_some(())
+        },
         "the finished session to be idle for the ttl",
     );
     assert!(lab.listed().contains("done"), "a dry run must stop nothing");
 
     let (ok, out, err) = lab.h1(&["reap", "-n", "done", "-n", "busy", "--ttl", "1s"]);
     assert!(ok, "{out} {err}");
-    assert!(out.contains("finished done") && !out.contains("busy"), "{out}");
+    assert!(
+        out.contains("finished done") && !out.contains("busy"),
+        "{out}"
+    );
     let listed = lab.listed();
-    assert!(!listed.contains("done") && listed.contains("busy"), "only the finished one is stopped: {listed}");
+    assert!(
+        !listed.contains("done") && listed.contains("busy"),
+        "only the finished one is stopped: {listed}"
+    );
     let log = fs::read_to_string(lab.dir.path().join("reap.log")).expect("reap.log");
     assert!(log.contains("finished done"), "{log}");
 }
@@ -118,15 +149,31 @@ fn guard_renews_a_failed_session_and_records_it_in_the_run() {
     assert!(!ok && err.contains("no run named"), "{err}");
 
     let (ok, out, err) = lab.h1(&["guard", "--run", "r1", "--dry-run"]);
-    assert!(ok && out.contains("would renew bad") && !out.contains("other"), "{out} {err}");
-    assert!(!lab.dir.path().join("guard.log").exists(), "a dry run writes no log");
+    assert!(
+        ok && out.contains("would renew bad") && !out.contains("other"),
+        "{out} {err}"
+    );
+    assert!(
+        !lab.dir.path().join("guard.log").exists(),
+        "a dry run writes no log"
+    );
 
     let (ok, out, err) = lab.h1(&["guard", "--run", "r1", "--once"]);
     assert!(ok, "{out} {err}");
-    assert!(out.contains("renewed bad: ApiError, renew attempt 1"), "{out}");
-    assert!(!out.contains("other"), "guard must stay inside the run: {out}");
+    assert!(
+        out.contains("renewed bad: ApiError, renew attempt 1"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("other"),
+        "guard must stay inside the run: {out}"
+    );
     let log = fs::read_to_string(lab.dir.path().join("guard.log")).expect("guard.log");
     assert!(log.contains("renewed bad"), "{log}");
-    let events = fs::read_to_string(lab.dir.path().join("graphs/r1.events.jsonl")).expect("run events");
-    assert!(events.contains("\"node\":\"bad\"") && events.contains("\"kind\":\"renewed\""), "{events}");
+    let events =
+        fs::read_to_string(lab.dir.path().join("graphs/r1.events.jsonl")).expect("run events");
+    assert!(
+        events.contains("\"node\":\"bad\"") && events.contains("\"kind\":\"renewed\""),
+        "{events}"
+    );
 }

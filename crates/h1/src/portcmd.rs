@@ -133,11 +133,7 @@ fn alloc(args: AllocPortArgs) -> Result<i32> {
     let mut reserved: Vec<u16> = claims().keys().copied().collect();
     reserved.extend(h1_ports::listeners().iter().map(|listener| listener.port));
     let Some(port) = h1_ports::find_free(range.clone(), &reserved) else {
-        eprintln!(
-            "ports: no free port in {}-{}",
-            range.start(),
-            range.end()
-        );
+        eprintln!("ports: no free port in {}-{}", range.start(), range.end());
         return Ok(1);
     };
     resources::alloc(
@@ -159,7 +155,9 @@ fn check(port: u16) -> Result<i32> {
         free = false;
         println!(
             "port {port}: listening, pid {} ({})",
-            listener.pid.map_or("unknown".to_owned(), |pid| pid.to_string()),
+            listener
+                .pid
+                .map_or("unknown".to_owned(), |pid| pid.to_string()),
             listener.command.as_deref().unwrap_or("unknown"),
         );
     }

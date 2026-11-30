@@ -96,9 +96,17 @@ fn audit_names_owned_shared_and_unowned_changes_and_runs_acceptance_commands() {
         .flatten()
         .find(|e| e.path().extension().is_some_and(|x| x == "json"))
         .expect("manifest");
-    let run = manifest.path().file_stem().unwrap().to_string_lossy().into_owned();
+    let run = manifest
+        .path()
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let text = fs::read_to_string(manifest.path()).unwrap();
-    assert!(text.contains("crates/w2") && text.contains("test -f crates/w1/ok"), "{text}");
+    assert!(
+        text.contains("crates/w2") && text.contains("test -f crates/w1/ok"),
+        "{text}"
+    );
 
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
@@ -118,7 +126,11 @@ fn audit_names_owned_shared_and_unowned_changes_and_runs_acceptance_commands() {
     write(root, "crates/w2/Cargo.toml", "c");
     let (ok, out, err) = audit(&[]);
     assert!(ok, "{out} {err}");
-    assert!(out.contains("owned    crates/w1/src/lib.rs  (worker-1)") && out.contains("3 changed: 3 owned, 0 claimed"), "{out}");
+    assert!(
+        out.contains("owned    crates/w1/src/lib.rs  (worker-1)")
+            && out.contains("3 changed: 3 owned, 0 claimed"),
+        "{out}"
+    );
 
     // an edit nobody owns, and one that two harnesses claim, are both reported and fail the audit.
     write(root, "scripts/oops.sh", "d");
@@ -126,14 +138,25 @@ fn audit_names_owned_shared_and_unowned_changes_and_runs_acceptance_commands() {
     let (ok, out, _) = audit(&[]);
     assert!(!ok, "{out}");
     assert!(out.contains("UNOWNED  scripts/oops.sh"), "{out}");
-    assert!(out.contains("SHARED   shared/w1.txt  (lead, worker-1)"), "{out}");
-    assert!(out.contains("5 changed: 3 owned, 1 claimed by more than one harness, 1 owned by none"), "{out}");
+    assert!(
+        out.contains("SHARED   shared/w1.txt  (lead, worker-1)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("5 changed: 3 owned, 1 claimed by more than one harness, 1 owned by none"),
+        "{out}"
+    );
 
     // acceptance commands: worker-1's passes once its file exists, worker-2's fails with the reason.
     write(root, "crates/w1/ok", "");
     let (ok, out, _) = audit(&["--accept"]);
     assert!(!ok);
-    assert!(out.contains("pass     worker-1") && out.contains("FAIL     worker-2") && out.contains("exit 1"), "{out}");
+    assert!(
+        out.contains("pass     worker-1")
+            && out.contains("FAIL     worker-2")
+            && out.contains("exit 1"),
+        "{out}"
+    );
     // a hung command is killed at the limit instead of hanging the audit.
     let slow = TEAM.replace("test -f crates/w${index}/ok", "echo working; sleep 30");
     fs::write(&team, slow).unwrap();
@@ -146,9 +169,25 @@ fn audit_names_owned_shared_and_unowned_changes_and_runs_acceptance_commands() {
         .find(|e| e.path().extension().is_some_and(|x| x == "json"))
         .map(|e| e.path().file_stem().unwrap().to_string_lossy().into_owned())
         .expect("second manifest");
-    let (ok, out, _) = lab.h1(&["audit", "--run", &run2, "--root", root.to_str().unwrap(), "--accept", "--timeout", "1s"]);
-    assert!(!ok && out.contains("no end after 1s, killed") && out.contains("working"), "{out}");
-    let stray: Vec<_> = fs::read_dir(lab.h1_dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("audit-")).collect();
+    let (ok, out, _) = lab.h1(&[
+        "audit",
+        "--run",
+        &run2,
+        "--root",
+        root.to_str().unwrap(),
+        "--accept",
+        "--timeout",
+        "1s",
+    ]);
+    assert!(
+        !ok && out.contains("no end after 1s, killed") && out.contains("working"),
+        "{out}"
+    );
+    let stray: Vec<_> = fs::read_dir(lab.h1_dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("audit-"))
+        .collect();
     assert!(stray.is_empty(), "output files left behind: {stray:?}");
 
     // an unknown run is a clear error.

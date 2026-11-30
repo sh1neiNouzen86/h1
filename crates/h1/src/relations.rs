@@ -378,23 +378,51 @@ mod tests {
     use super::*;
 
     fn edge(from: &str, kind: RelationKind, to: &str, cascade: bool) -> Edge {
-        Edge { from: from.into(), kind, to: to.into(), cascade }
+        Edge {
+            from: from.into(),
+            kind,
+            to: to.into(),
+            cascade,
+        }
     }
 
     #[test]
     fn relations_parse_cascade_events_and_text() {
         assert_eq!(parse_kind("depends_on"), Ok(RelationKind::DependsOn));
         assert!(parse_kind("owns").unwrap_err().contains("pairs_with"));
-        assert_eq!(parse_event_kind("relation_ended"), Ok(EventKind::RelationEnded));
+        assert_eq!(
+            parse_event_kind("relation_ended"),
+            Ok(EventKind::RelationEnded)
+        );
         assert!(parse_event_kind("nope").is_err());
-        let args = |kind| RelationEdgeArgs { from: "a".into(), kind, to: "b".into(), cascade: true };
+        let args = |kind| RelationEdgeArgs {
+            from: "a".into(),
+            kind,
+            to: "b".into(),
+            cascade: true,
+        };
         assert!(edge_of(&args(RelationKind::Parent)).unwrap().cascade);
         assert!(!edge_of(&args(RelationKind::DependsOn)).unwrap().cascade);
-        let bad = RelationEdgeArgs { from: "a b".into(), ..args(RelationKind::Parent) };
+        let bad = RelationEdgeArgs {
+            from: "a b".into(),
+            ..args(RelationKind::Parent)
+        };
         assert!(edge_of(&bad).is_err());
-        let event = crate::wire::Event { kind: EventKind::RelationEnded, app: "a".into(), ts_ms: (3600 * 13 + 60 * 5 + 7) * 1000, seq: 1, detail: Some(json!({"ended": "b"})) };
-        assert_eq!(event_line(&event), "13:05:07 a relation_ended {\"ended\":\"b\"}");
-        let edges = vec![edge("a", RelationKind::Parent, "b", true), edge("a", RelationKind::DependsOn, "c", false)];
+        let event = crate::wire::Event {
+            kind: EventKind::RelationEnded,
+            app: "a".into(),
+            ts_ms: (3600 * 13 + 60 * 5 + 7) * 1000,
+            seq: 1,
+            detail: Some(json!({"ended": "b"})),
+        };
+        assert_eq!(
+            event_line(&event),
+            "13:05:07 a relation_ended {\"ended\":\"b\"}"
+        );
+        let edges = vec![
+            edge("a", RelationKind::Parent, "b", true),
+            edge("a", RelationKind::DependsOn, "c", false),
+        ];
         assert_eq!(edge_text(&edges[0]), "a parent b (cascade)");
         let graph = graph_text(&edges, &["z".to_owned()]);
         assert_eq!(graph, "a\n  parent b (cascade)\n  depends_on c\nb\nc\nz\n");

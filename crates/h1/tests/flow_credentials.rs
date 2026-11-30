@@ -110,9 +110,19 @@ fn credentials_flow_end_to_end() {
     // 1. init creates the store file at the default location.
     let (ok, out, err) = sb.h1(&["secret", "init"]);
     assert!(ok, "step 1: secret init failed: {out} {err}");
-    assert!(out.contains("created"), "step 1: init should say created: {out}");
-    assert!(!out.contains(PASS), "step 1: init must not print the passphrase: {out}");
-    assert!(store.is_file(), "step 1: store file should exist at {}", store.display());
+    assert!(
+        out.contains("created"),
+        "step 1: init should say created: {out}"
+    );
+    assert!(
+        !out.contains(PASS),
+        "step 1: init must not print the passphrase: {out}"
+    );
+    assert!(
+        store.is_file(),
+        "step 1: store file should exist at {}",
+        store.display()
+    );
 
     // 2. an empty value is refused and stores nothing.
     let (ok, out, err) = sb.run(&["secret", "set", "anthropic.api_key"], Some(""));
@@ -127,20 +137,42 @@ fn credentials_flow_end_to_end() {
     // 3. set via piped stdin, then get without --reveal says it is set but never prints it.
     let (ok, out, err) = sb.run(&["secret", "set", "anthropic.api_key"], Some(SECRET));
     assert!(ok, "step 3: secret set failed: {out} {err}");
-    assert!(out.contains("set anthropic.api_key"), "step 3: set should confirm the name: {out}");
-    assert!(!out.contains(SECRET), "step 3: set must not echo the value: {out}");
+    assert!(
+        out.contains("set anthropic.api_key"),
+        "step 3: set should confirm the name: {out}"
+    );
+    assert!(
+        !out.contains(SECRET),
+        "step 3: set must not echo the value: {out}"
+    );
     let (ok, out, err) = sb.h1(&["secret", "get", "anthropic.api_key"]);
     assert!(ok, "step 3: secret get failed: {out} {err}");
-    assert!(out.contains("is set"), "step 3: get should say the key is set: {out}");
-    assert!(!out.contains(SECRET), "step 3: get without --reveal must not print the value: {out}");
-    assert!(!format!("{out}{err}").contains(PASS), "step 3: get must not print the passphrase");
+    assert!(
+        out.contains("is set"),
+        "step 3: get should say the key is set: {out}"
+    );
+    assert!(
+        !out.contains(SECRET),
+        "step 3: get without --reveal must not print the value: {out}"
+    );
+    assert!(
+        !format!("{out}{err}").contains(PASS),
+        "step 3: get must not print the passphrase"
+    );
 
     // 4. get --reveal prints exactly the value; a missing key exits 1.
     let (ok, out, err) = sb.h1(&["secret", "get", "--reveal", "anthropic.api_key"]);
     assert!(ok, "step 4: secret get --reveal failed: {out} {err}");
-    assert_eq!(out.trim(), SECRET, "step 4: --reveal should print exactly the value: {out:?}");
+    assert_eq!(
+        out.trim(),
+        SECRET,
+        "step 4: --reveal should print exactly the value: {out:?}"
+    );
     let (ok, out, err) = sb.h1(&["secret", "get", "anthropic.missing"]);
-    assert!(!ok, "step 4: get of a missing key should exit 1: {out} {err}");
+    assert!(
+        !ok,
+        "step 4: get of a missing key should exit 1: {out} {err}"
+    );
     assert!(
         format!("{out}{err}").contains("is not in the store"),
         "step 4: missing key should say it is not in the store: {out} {err}"
@@ -157,18 +189,37 @@ fn credentials_flow_end_to_end() {
     // 6. list names the key and never prints the value; a second key joins it.
     let (ok, out, err) = sb.h1(&["secret", "list"]);
     assert!(ok, "step 6: secret list failed: {out} {err}");
-    assert!(out.contains("anthropic.api_key"), "step 6: list should name the key: {out}");
-    assert!(!out.contains(SECRET), "step 6: list must never print a value: {out}");
+    assert!(
+        out.contains("anthropic.api_key"),
+        "step 6: list should name the key: {out}"
+    );
+    assert!(
+        !out.contains(SECRET),
+        "step 6: list must never print a value: {out}"
+    );
     let (ok, out, err) = sb.run(&["secret", "set", "other.second_key"], Some(SECRET2));
     assert!(ok, "step 6: second set failed: {out} {err}");
     let (ok, out, err) = sb.h1(&["secret", "list"]);
     assert!(ok, "step 6: second list failed: {out} {err}");
-    assert!(out.contains("anthropic.api_key"), "step 6: list should still name the first key: {out}");
-    assert!(out.contains("other.second_key"), "step 6: list should name the second key: {out}");
-    assert!(!out.contains(SECRET) && !out.contains(SECRET2), "step 6: list must print no values: {out}");
+    assert!(
+        out.contains("anthropic.api_key"),
+        "step 6: list should still name the first key: {out}"
+    );
+    assert!(
+        out.contains("other.second_key"),
+        "step 6: list should name the second key: {out}"
+    );
+    assert!(
+        !out.contains(SECRET) && !out.contains(SECRET2),
+        "step 6: list must print no values: {out}"
+    );
     let (ok, out, err) = sb.h1(&["secret", "get", "--reveal", "other.second_key"]);
     assert!(ok, "step 6: second get --reveal failed: {out} {err}");
-    assert_eq!(out.trim(), SECRET2, "step 6: second --reveal should print its value: {out:?}");
+    assert_eq!(
+        out.trim(),
+        SECRET2,
+        "step 6: second --reveal should print its value: {out:?}"
+    );
 
     // 7. with the secret stored, the store vault reports ready and leaks nothing.
     let work = tempfile::tempdir().expect("work dir");
@@ -177,22 +228,43 @@ fn credentials_flow_end_to_end() {
     let bp_arg = bp.to_str().expect("utf-8 path");
     let (ok, out, err) = sb.h1(&["vault", "status", bp_arg]);
     assert!(ok, "step 7: vault status failed: {out} {err}");
-    assert!(out.contains("vault main (store): ready"), "step 7: vault should be ready: {out}");
-    assert!(!out.contains(SECRET), "step 7: vault status must not print the secret: {out}");
-    assert!(!format!("{out}{err}").contains(PASS), "step 7: vault status must not print the passphrase");
+    assert!(
+        out.contains("vault main (store): ready"),
+        "step 7: vault should be ready: {out}"
+    );
+    assert!(
+        !out.contains(SECRET),
+        "step 7: vault status must not print the secret: {out}"
+    );
+    assert!(
+        !format!("{out}{err}").contains(PASS),
+        "step 7: vault status must not print the passphrase"
+    );
 
     // 8. rm removes only that key: it is gone, the other key survives.
     let (ok, out, err) = sb.h1(&["secret", "rm", "anthropic.api_key"]);
     assert!(ok, "step 8: secret rm failed: {out} {err}");
-    assert!(out.contains("removed anthropic.api_key"), "step 8: rm should confirm the name: {out}");
+    assert!(
+        out.contains("removed anthropic.api_key"),
+        "step 8: rm should confirm the name: {out}"
+    );
     let (ok, _, _) = sb.h1(&["secret", "get", "anthropic.api_key"]);
     assert!(!ok, "step 8: removed key should no longer be gettable");
     let (ok, out, err) = sb.h1(&["secret", "list"]);
     assert!(ok, "step 8: list after rm failed: {out} {err}");
-    assert!(!out.contains("anthropic.api_key"), "step 8: list should no longer name the removed key: {out}");
-    assert!(out.contains("other.second_key"), "step 8: list should still name the surviving key: {out}");
+    assert!(
+        !out.contains("anthropic.api_key"),
+        "step 8: list should no longer name the removed key: {out}"
+    );
+    assert!(
+        out.contains("other.second_key"),
+        "step 8: list should still name the surviving key: {out}"
+    );
     let (ok, out, err) = sb.h1(&["secret", "rm", "anthropic.api_key"]);
-    assert!(!ok, "step 8: removing a missing key should exit 1: {out} {err}");
+    assert!(
+        !ok,
+        "step 8: removing a missing key should exit 1: {out} {err}"
+    );
 }
 
 // ---- the real first-time setup: store -> team file -> running lab -> clean again ----
@@ -207,7 +279,9 @@ struct Cleanup<'a> {
 
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
-        let _ = self.sandbox.h1(&["down", self.team.to_str().unwrap_or_default()]);
+        let _ = self
+            .sandbox
+            .h1(&["down", self.team.to_str().unwrap_or_default()]);
         let _ = self.sandbox.h1(&["gc"]);
     }
 }
@@ -234,9 +308,17 @@ fn files_containing(roots: &[&Path], skip: &[&Path], needle: &str) -> Vec<std::p
             continue;
         }
         if path.is_dir() {
-            stack.extend(std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
+            stack.extend(
+                std::fs::read_dir(&path)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path()),
+            );
         } else if let Ok(bytes) = std::fs::read(&path)
-            && bytes.windows(needle.len()).any(|window| window == needle.as_bytes())
+            && bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
         {
             found.push(path);
         }
@@ -247,7 +329,10 @@ fn files_containing(roots: &[&Path], skip: &[&Path], needle: &str) -> Vec<std::p
 fn nothing_runs_from(dir: &Path) -> bool {
     let begun = std::time::Instant::now();
     loop {
-        let status = Command::new("pgrep").args(["-f", &dir.display().to_string()]).output().expect("pgrep");
+        let status = Command::new("pgrep")
+            .args(["-f", &dir.display().to_string()])
+            .output()
+            .expect("pgrep");
         if status.status.code() == Some(1) {
             return true;
         }
@@ -263,10 +348,16 @@ fn fresh_setup_to_running_lab_and_back_to_clean() {
     let sb = Sandbox::new();
     let work = tempfile::tempdir().expect("work dir");
     let team = work.path().join("team.bp");
-    let _cleanup = Cleanup { sandbox: &sb, team: team.clone() };
+    let _cleanup = Cleanup {
+        sandbox: &sb,
+        team: team.clone(),
+    };
     let say = |(ok, out, err): &(bool, String, String), step: &str| {
         assert!(*ok, "{step}: {out} {err}");
-        assert!(!format!("{out}{err}").contains(LIVE_SECRET), "{step}: the secret leaked into output");
+        assert!(
+            !format!("{out}{err}").contains(LIVE_SECRET),
+            "{step}: the secret leaked into output"
+        );
     };
 
     // 1. a new store
@@ -280,11 +371,20 @@ fn fresh_setup_to_running_lab_and_back_to_clean() {
     }
 
     // 2. a secret goes in, and only --reveal gets it out
-    say(&sb.run(&["secret", "set", "anthropic.api_key"], Some(LIVE_SECRET)), "step 2: set");
+    say(
+        &sb.run(&["secret", "set", "anthropic.api_key"], Some(LIVE_SECRET)),
+        "step 2: set",
+    );
     say(&sb.h1(&["secret", "list"]), "step 2: list");
-    say(&sb.h1(&["secret", "get", "anthropic.api_key"]), "step 2: get without --reveal");
+    say(
+        &sb.h1(&["secret", "get", "anthropic.api_key"]),
+        "step 2: get without --reveal",
+    );
     let (ok, out, _) = sb.h1(&["secret", "get", "--reveal", "anthropic.api_key"]);
-    assert!(ok && out.trim() == LIVE_SECRET, "step 2: --reveal must print exactly the value: {out:?}");
+    assert!(
+        ok && out.trim() == LIVE_SECRET,
+        "step 2: --reveal must print exactly the value: {out:?}"
+    );
 
     // 3. a program that records what it can see, and a team that runs it with the secret
     let probe = work.path().join("probe.sh");
@@ -330,7 +430,11 @@ team "default" {
   graph = true
 }
 "#;
-    std::fs::write(&team, text.replace("<WORK>", &work.path().display().to_string())).unwrap();
+    std::fs::write(
+        &team,
+        text.replace("<WORK>", &work.path().display().to_string()),
+    )
+    .unwrap();
     let team_arg = team.to_str().unwrap();
 
     // 4. checking and planning never touch the secret
@@ -341,28 +445,54 @@ team "default" {
     // 5. up: the secret reaches the program, the passphrase does not
     let up = sb.h1(&["up", team_arg]);
     say(&up, "step 5: up");
-    let content = wait_for_file(&seen, std::time::Duration::from_secs(15)).expect("step 5: the program never wrote seen.txt");
-    assert_eq!(content, format!("{LIVE_SECRET}|unset"), "step 5: the program must see the secret and no passphrase");
+    let content = wait_for_file(&seen, std::time::Duration::from_secs(15))
+        .expect("step 5: the program never wrote seen.txt");
+    assert_eq!(
+        content,
+        format!("{LIVE_SECRET}|unset"),
+        "step 5: the program must see the secret and no passphrase"
+    );
 
     // 6. nothing on disk holds either, in any of the three directories
     let roots = [sb.h1_dir.path(), sb.cfg.path(), sb.home.path(), work.path()];
     let only_seen = [seen.as_path()];
     for needle in [LIVE_SECRET, PASS] {
         let holders = files_containing(&roots, &only_seen, needle);
-        assert!(holders.is_empty(), "step 6: {needle:?} found in {holders:?}");
+        assert!(
+            holders.is_empty(),
+            "step 6: {needle:?} found in {holders:?}"
+        );
     }
 
     // 7. the run and its session are visible
     let runs = sb.h1(&["runs"]);
     say(&runs, "step 7: runs");
-    assert!(runs.1.contains("default-"), "step 7: runs should list the run: {}", runs.1);
+    assert!(
+        runs.1.contains("default-"),
+        "step 7: runs should list the run: {}",
+        runs.1
+    );
     let listed = sb.h1(&["list"]);
-    assert!(listed.1.contains("worker"), "step 7: list should show the session: {}", listed.1);
+    assert!(
+        listed.1.contains("worker"),
+        "step 7: list should show the session: {}",
+        listed.1
+    );
 
     // 8. down leaves nothing behind
     say(&sb.h1(&["down", team_arg]), "step 8: down");
-    assert!(!sb.h1(&["list"]).1.contains("worker"), "step 8: a session survived down");
+    assert!(
+        !sb.h1(&["list"]).1.contains("worker"),
+        "step 8: a session survived down"
+    );
     let resources = sb.h1(&["resources"]);
-    assert!(resources.1.contains("no resources"), "step 8: resources left behind: {}", resources.1);
-    assert!(nothing_runs_from(work.path()), "step 8: a process from the work dir is still alive");
+    assert!(
+        resources.1.contains("no resources"),
+        "step 8: resources left behind: {}",
+        resources.1
+    );
+    assert!(
+        nothing_runs_from(work.path()),
+        "step 8: a process from the work dir is still alive"
+    );
 }

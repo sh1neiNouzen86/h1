@@ -101,5 +101,4 @@ mod tests {
         assert_eq!(scope.vaults, names(&["vault_b", "vault_a"]));
         assert_eq!(scope.harnesses, names(&["zeta", "alpha_h"]));
     }
-
 }

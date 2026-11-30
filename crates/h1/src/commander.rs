@@ -419,10 +419,35 @@ mod tests {
         assert!(re.is_match("LAB-CHECKPOINT x"));
         assert!(!re.is_match("prefix LAB-DONE result"));
         assert!(!re.is_match("LAB-DONE"));
-        assert_eq!(home_from(Some("/tmp/h1-home".into()), Some("/tmp/labctl-home".into()), Some("/tmp/home".into())), PathBuf::from("/tmp/h1-home"));
-        assert_eq!(home_from(None, Some("/tmp/labctl-home".into()), Some("/tmp/home".into())), PathBuf::from("/tmp/labctl-home"));
-        let current = after_last_prompt("LAB-DONE old\nquestion\nLAB-CHECKPOINT new", Some("question"));
-        assert_eq!(marker_regex().captures(&current).unwrap().get(1).unwrap().as_str(), "CHECKPOINT");
+        assert_eq!(
+            home_from(
+                Some("/tmp/h1-home".into()),
+                Some("/tmp/labctl-home".into()),
+                Some("/tmp/home".into())
+            ),
+            PathBuf::from("/tmp/h1-home")
+        );
+        assert_eq!(
+            home_from(
+                None,
+                Some("/tmp/labctl-home".into()),
+                Some("/tmp/home".into())
+            ),
+            PathBuf::from("/tmp/labctl-home")
+        );
+        let current = after_last_prompt(
+            "LAB-DONE old\nquestion\nLAB-CHECKPOINT new",
+            Some("question"),
+        );
+        assert_eq!(
+            marker_regex()
+                .captures(&current)
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .as_str(),
+            "CHECKPOINT"
+        );
         assert!(after_last_prompt("LAB-DONE old", Some("missing")).is_empty());
     }
 }

@@ -2298,26 +2298,25 @@ mod overlay_tests {
     #[test]
     fn overlay_helpers() {
         {
-        assert!(is_lead("manager"));
-        assert!(is_lead("builder"));
-        assert!(!is_lead("worker"));
-        assert!(!is_lead("commander"));
-        assert!(!is_lead(""));
+            assert!(is_lead("manager"));
+            assert!(is_lead("builder"));
+            assert!(!is_lead("worker"));
+            assert!(!is_lead("commander"));
+            assert!(!is_lead(""));
         }
         {
-        let area = Rect {
-            x: 0,
-            y: 0,
-            width: 20,
-            height: 10,
-        };
-        let r = centered(area, 30, 4);
-        assert_eq!((r.x, r.y, r.width, r.height), (0, 3, 20, 4));
-        let r = centered(area, 10, 2);
-        assert_eq!((r.x, r.y, r.width, r.height), (5, 4, 10, 2));
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 10,
+            };
+            let r = centered(area, 30, 4);
+            assert_eq!((r.x, r.y, r.width, r.height), (0, 3, 20, 4));
+            let r = centered(area, 10, 2);
+            assert_eq!((r.x, r.y, r.width, r.height), (5, 4, 10, 2));
         }
     }
-
 }
 
 fn draw_crumbs(frame: &mut Frame, area: Rect, app: &App) {
@@ -2887,126 +2886,126 @@ mod tests {
     #[test]
     fn labs_layout_views_and_table() {
         {
-        let labs = arrange(&fleet(), &HashMap::new());
-        let names: Vec<_> = labs.iter().map(|l| l.name().to_owned()).collect();
-        assert_eq!(names, ["mgr1", "w1", "w2", "mgr2", "w3", "orphan"]);
-        let role = |n: &str| labs.iter().find(|l| l.name() == n).unwrap().role.clone();
-        assert_eq!(role("mgr1"), "manager");
-        assert_eq!(role("mgr2"), "manager", "inferred from having children");
-        assert_eq!(role("w1"), "worker");
-        assert_eq!(
-            role("orphan"),
-            "worker",
-            "a parent that is not running does not hide the lab"
-        );
-        assert_eq!(labs[1].prefix, "├─ ");
-        assert_eq!(labs[2].prefix, "└─ ");
-        assert_eq!(labs[1].depth, 1);
-        // the orphan is a root: its parent is not in the registry
-        assert_eq!(labs[5].depth, 0);
+            let labs = arrange(&fleet(), &HashMap::new());
+            let names: Vec<_> = labs.iter().map(|l| l.name().to_owned()).collect();
+            assert_eq!(names, ["mgr1", "w1", "w2", "mgr2", "w3", "orphan"]);
+            let role = |n: &str| labs.iter().find(|l| l.name() == n).unwrap().role.clone();
+            assert_eq!(role("mgr1"), "manager");
+            assert_eq!(role("mgr2"), "manager", "inferred from having children");
+            assert_eq!(role("w1"), "worker");
+            assert_eq!(
+                role("orphan"),
+                "worker",
+                "a parent that is not running does not hide the lab"
+            );
+            assert_eq!(labs[1].prefix, "├─ ");
+            assert_eq!(labs[2].prefix, "└─ ");
+            assert_eq!(labs[1].depth, 1);
+            // the orphan is a root: its parent is not in the registry
+            assert_eq!(labs[5].depth, 0);
         }
         {
-        let looped = vec![
-            probe("a", Some("b"), None, "working", &["sh"], 1),
-            probe("b", Some("a"), None, "working", &["sh"], 2),
-        ];
-        let labs = arrange(&looped, &HashMap::new());
-        assert_eq!(labs.len(), 2);
+            let looped = vec![
+                probe("a", Some("b"), None, "working", &["sh"], 1),
+                probe("b", Some("a"), None, "working", &["sh"], 2),
+            ];
+            let labs = arrange(&looped, &HashMap::new());
+            assert_eq!(labs.len(), 2);
         }
         {
-        let labs = arrange(&fleet(), &HashMap::new());
-        let nodes = layout(&labs);
-        assert_eq!(nodes[0].lab, None);
-        assert_eq!(nodes[0].depth, 0);
-        let find = |name: &str| {
-            nodes
-                .iter()
-                .find(|n| n.lab.map(|l| labs[l].name() == name).unwrap_or(false))
-                .unwrap()
-        };
-        assert_eq!(find("mgr1").depth, 1);
-        assert_eq!(find("w1").depth, 2);
-        let (a, b) = (find("w1").row, find("w2").row);
-        assert!(a < b);
-        assert_eq!(find("mgr1").row, (a + b) / 2 - (a + b) / 2 % 2);
+            let labs = arrange(&fleet(), &HashMap::new());
+            let nodes = layout(&labs);
+            assert_eq!(nodes[0].lab, None);
+            assert_eq!(nodes[0].depth, 0);
+            let find = |name: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n.lab.map(|l| labs[l].name() == name).unwrap_or(false))
+                    .unwrap()
+            };
+            assert_eq!(find("mgr1").depth, 1);
+            assert_eq!(find("w1").depth, 2);
+            let (a, b) = (find("w1").row, find("w2").row);
+            assert!(a < b);
+            assert_eq!(find("mgr1").row, (a + b) / 2 - (a + b) / 2 % 2);
         }
         {
-        let roles = ["builder", "explorer", "advisor", "manager", "worker"];
-        let colours: Vec<Color> = roles.iter().map(|r| role_color(r)).collect();
-        for (i, a) in colours.iter().enumerate() {
-            for b in &colours[i + 1..] {
-                assert_ne!(a, b);
+            let roles = ["builder", "explorer", "advisor", "manager", "worker"];
+            let colours: Vec<Color> = roles.iter().map(|r| role_color(r)).collect();
+            for (i, a) in colours.iter().enumerate() {
+                for b in &colours[i + 1..] {
+                    assert_ne!(a, b);
+                }
+            }
+            assert_eq!(role_color("anything else"), GRAY);
+            assert!(is_lead("builder") && is_lead("manager") && !is_lead("explorer"));
+        }
+        {
+            assert_eq!(spark(&[0, 0, 0], 3), "···");
+            assert_eq!(spark(&[1, 8], 4), "  ▁█");
+            assert_eq!(spark(&[], 2), "  ");
+        }
+        {
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            let text = render_text(&mut app, 170, 30).unwrap();
+            for needle in [
+                "labs(all)[6]",
+                "mgr1",
+                "├─ w1",
+                "└─ w2",
+                "manager",
+                "muse/muse",
+                "opencode-cli/opencode/gpt-6-luna",
+                "◆ asking",
+                "<enter>",
+            ] {
+                assert!(text.contains(needle), "missing {needle:?} in\n{text}");
             }
         }
-        assert_eq!(role_color("anything else"), GRAY);
-        assert!(is_lead("builder") && is_lead("manager") && !is_lead("explorer"));
+        {
+            let mut app = App::new(View::Graph, 1000);
+            app.apply(fleet());
+            let text = render_text(&mut app, 150, 40).unwrap();
+            for needle in [
+                "◆ commander",
+                "● mgr1",
+                "◆ w2",
+                "◌ mgr2",
+                "─▶",
+                "graph(all)[6]",
+            ] {
+                assert!(text.contains(needle), "missing {needle:?} in\n{text}");
+            }
         }
         {
-        assert_eq!(spark(&[0, 0, 0], 3), "···");
-        assert_eq!(spark(&[1, 8], 4), "  ▁█");
-        assert_eq!(spark(&[], 2), "  ");
+            use crate::wire::{Edge, RelationKind};
+            let mut app = App::new(View::Graph, 1000);
+            app.apply(fleet());
+            // `apply` asks live hosts; the fleet is fake, so set the edges the overlay shows.
+            app.relations = vec![Edge {
+                from: "mgr1".into(),
+                kind: RelationKind::Supervises,
+                to: "w2".into(),
+                cascade: false,
+            }];
+            let before = render_text(&mut app, 150, 44).unwrap();
+            assert!(!before.contains("mgr1 supervises w2"));
+            app.show_relations = true;
+            let text = render_text(&mut app, 150, 44).unwrap();
+            assert!(
+                text.contains("relations[1]") || text.contains("relations(all)[1]"),
+                "{text}"
+            );
+            assert!(text.contains("mgr1 supervises w2"), "{text}");
+            app.view = View::Events;
+            let text = render_text(&mut app, 150, 44).unwrap();
+            assert!(text.contains("events("), "{text}");
+            assert!(text.contains("no events yet"), "{text}");
+            assert_eq!(View::parse("events"), Some(View::Events));
         }
         {
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        let text = render_text(&mut app, 170, 30).unwrap();
-        for needle in [
-            "labs(all)[6]",
-            "mgr1",
-            "├─ w1",
-            "└─ w2",
-            "manager",
-            "muse/muse",
-            "opencode-cli/opencode/gpt-6-luna",
-            "◆ asking",
-            "<enter>",
-        ] {
-            assert!(text.contains(needle), "missing {needle:?} in\n{text}");
-        }
-        }
-        {
-        let mut app = App::new(View::Graph, 1000);
-        app.apply(fleet());
-        let text = render_text(&mut app, 150, 40).unwrap();
-        for needle in [
-            "◆ commander",
-            "● mgr1",
-            "◆ w2",
-            "◌ mgr2",
-            "─▶",
-            "graph(all)[6]",
-        ] {
-            assert!(text.contains(needle), "missing {needle:?} in\n{text}");
-        }
-        }
-        {
-        use crate::wire::{Edge, RelationKind};
-        let mut app = App::new(View::Graph, 1000);
-        app.apply(fleet());
-        // `apply` asks live hosts; the fleet is fake, so set the edges the overlay shows.
-        app.relations = vec![Edge {
-            from: "mgr1".into(),
-            kind: RelationKind::Supervises,
-            to: "w2".into(),
-            cascade: false,
-        }];
-        let before = render_text(&mut app, 150, 44).unwrap();
-        assert!(!before.contains("mgr1 supervises w2"));
-        app.show_relations = true;
-        let text = render_text(&mut app, 150, 44).unwrap();
-        assert!(
-            text.contains("relations[1]") || text.contains("relations(all)[1]"),
-            "{text}"
-        );
-        assert!(text.contains("mgr1 supervises w2"), "{text}");
-        app.view = View::Events;
-        let text = render_text(&mut app, 150, 44).unwrap();
-        assert!(text.contains("events("), "{text}");
-        assert!(text.contains("no events yet"), "{text}");
-        assert_eq!(View::parse("events"), Some(View::Events));
-        }
-        {
-        let manifest: crate::bp_manifest::Manifest = serde_json::from_str(
+            let manifest: crate::bp_manifest::Manifest = serde_json::from_str(
             r#"{ "version": 1, "run": "run-1", "team": "alpha", "source": "team.bp", "root": "dry-a", "created_ms": 1,
               "nodes": [
                 { "name": "dry-a", "harness": "h", "role": "commander", "parent": null, "requested_model": "system-one", "model": "anthropic/claude-sonnet-5-5", "model_label": "sonnet", "pick": { "via": "system-one", "rule": "R3", "reason": "", "degraded_level": 0 }, "tools": [] },
@@ -3016,211 +3015,211 @@ mod tests {
               "edges": [ { "from": "dry-a", "to": "dry-b", "kind": "parent" }, { "from": "dry-a", "to": "dry-c", "kind": "parent" } ] }"#,
         )
         .unwrap();
-        let overlay = crate::bp_manifest::overlay(&["dry-a"], &[manifest]);
-        assert_eq!(overlay.planned.len(), 2);
-        let mut probes = vec![probe(
-            "dry-a",
-            None,
-            Some("commander"),
-            "working",
-            &["cat"],
-            1,
-        )];
-        for info in &overlay.planned {
-            probes.push(planned_probe(info));
-        }
-        let labs = arrange_with(&probes, &HashMap::new(), &overlay);
-        for width in [120u16, 150] {
-            let mut app = App::new(View::Graph, 1000);
-            app.labs = labs.clone();
-            app.overlay = overlay.clone();
-            let text = render_text(&mut app, width, 36).unwrap();
-            for needle in [
-                "claude-sonnet-5-5",
-                "s1 R3",
-                "claude-haiku-5-5",
-                "fallback",
-                "claude-opus-5-5",
-                "pinned",
-                "○ dry-b",
-                "○ dry-c",
-            ] {
-                assert!(
-                    text.contains(needle),
-                    "width {width}: missing {needle:?} in\n{text}"
-                );
+            let overlay = crate::bp_manifest::overlay(&["dry-a"], &[manifest]);
+            assert_eq!(overlay.planned.len(), 2);
+            let mut probes = vec![probe(
+                "dry-a",
+                None,
+                Some("commander"),
+                "working",
+                &["cat"],
+                1,
+            )];
+            for info in &overlay.planned {
+                probes.push(planned_probe(info));
             }
-            assert!(
-                !text.contains("anthropic/cla"),
-                "width {width}: model still truncated in\n{text}"
+            let labs = arrange_with(&probes, &HashMap::new(), &overlay);
+            for width in [120u16, 150] {
+                let mut app = App::new(View::Graph, 1000);
+                app.labs = labs.clone();
+                app.overlay = overlay.clone();
+                let text = render_text(&mut app, width, 36).unwrap();
+                for needle in [
+                    "claude-sonnet-5-5",
+                    "s1 R3",
+                    "claude-haiku-5-5",
+                    "fallback",
+                    "claude-opus-5-5",
+                    "pinned",
+                    "○ dry-b",
+                    "○ dry-c",
+                ] {
+                    assert!(
+                        text.contains(needle),
+                        "width {width}: missing {needle:?} in\n{text}"
+                    );
+                }
+                assert!(
+                    !text.contains("anthropic/cla"),
+                    "width {width}: model still truncated in\n{text}"
+                );
+                for needle in ["claude-sonnet-5-5", "s1 R3", "fallback", "pinned"] {
+                    let line = text.lines().find(|l| l.contains(needle)).unwrap();
+                    assert!(
+                        line.matches('│').count() >= 2,
+                        "width {width}: {needle:?} not inside a node box: {line:?}"
+                    );
+                }
+            }
+        }
+        {
+            let mut app = App::new(View::Models, 1000);
+            app.apply(fleet());
+            let text = render_text(&mut app, 150, 30).unwrap();
+            assert!(text.contains("muse/muse"), "{text}");
+            assert!(text.contains("opencode-cli/opencode/gpt-6-luna"), "{text}");
+        }
+        {
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            app.filter = "opencode".into();
+            app.reselect();
+            assert_eq!(app.visible().len(), 1);
+            assert_eq!(app.selected.as_deref(), Some("w2"));
+            app.filter = "nothing-matches".into();
+            app.reselect();
+            assert!(app.selected.is_none());
+            app.filter.clear();
+            app.sort = Sort::Name;
+            app.reselect();
+            assert_eq!(app.visible()[0].name(), "mgr1");
+            assert!(app.selected.is_some());
+        }
+        {
+            let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            app.key(key('j'));
+            assert_eq!(app.selected.as_deref(), Some("w1"));
+            app.key(key('/'));
+            for c in "mgr".chars() {
+                app.key(key(c));
+            }
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert_eq!(app.filter, "mgr");
+            assert_eq!(
+                app.visible().len(),
+                5,
+                "the filter also matches the parent column, so a manager's workers stay with it"
             );
-            for needle in ["claude-sonnet-5-5", "s1 R3", "fallback", "pinned"] {
-                let line = text.lines().find(|l| l.contains(needle)).unwrap();
-                assert!(
-                    line.matches('│').count() >= 2,
-                    "width {width}: {needle:?} not inside a node box: {line:?}"
-                );
+            app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(app.filter.is_empty() && !app.quit);
+            app.key(key(':'));
+            for c in "graph".chars() {
+                app.key(key(c));
             }
-        }
-        }
-        {
-        let mut app = App::new(View::Models, 1000);
-        app.apply(fleet());
-        let text = render_text(&mut app, 150, 30).unwrap();
-        assert!(text.contains("muse/muse"), "{text}");
-        assert!(text.contains("opencode-cli/opencode/gpt-6-luna"), "{text}");
-        }
-        {
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        app.filter = "opencode".into();
-        app.reselect();
-        assert_eq!(app.visible().len(), 1);
-        assert_eq!(app.selected.as_deref(), Some("w2"));
-        app.filter = "nothing-matches".into();
-        app.reselect();
-        assert!(app.selected.is_none());
-        app.filter.clear();
-        app.sort = Sort::Name;
-        app.reselect();
-        assert_eq!(app.visible()[0].name(), "mgr1");
-        assert!(app.selected.is_some());
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert_eq!(app.view, View::Graph);
+            app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+            assert!(matches!(app.mode, Mode::Confirm(_)));
+            app.key(key('n'));
+            assert_eq!(app.mode, Mode::Normal);
+            app.key(key('q'));
+            assert!(app.quit);
         }
         {
-        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        app.key(key('j'));
-        assert_eq!(app.selected.as_deref(), Some("w1"));
-        app.key(key('/'));
-        for c in "mgr".chars() {
-            app.key(key(c));
-        }
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.filter, "mgr");
-        assert_eq!(
-            app.visible().len(),
-            5,
-            "the filter also matches the parent column, so a manager's workers stay with it"
-        );
-        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(app.filter.is_empty() && !app.quit);
-        app.key(key(':'));
-        for c in "graph".chars() {
-            app.key(key(c));
-        }
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.view, View::Graph);
-        app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert!(matches!(app.mode, Mode::Confirm(_)));
-        app.key(key('n'));
-        assert_eq!(app.mode, Mode::Normal);
-        app.key(key('q'));
-        assert!(app.quit);
+            let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            assert_eq!(app.selected.as_deref(), Some("mgr1"));
+            app.key(key('R'));
+            assert!(
+                matches!(app.mode, Mode::ConfirmRenew(ref n) if n == "mgr1"),
+                "R must ask before renewing, got {:?}",
+                app.mode
+            );
+            let text = render_text(&mut app, 120, 30).unwrap();
+            assert!(
+                text.contains("Renew lab") && text.contains("mgr1") && text.contains("<y> renew"),
+                "{text}"
+            );
+            assert!(
+                text.contains("renew?"),
+                "crumb must name the renew overlay in\n{text}"
+            );
+            app.key(key('n'));
+            assert_eq!(app.mode, Mode::Normal);
+            app.key(key('?'));
+            let text = render_text(&mut app, 120, 30).unwrap();
+            assert!(
+                text.contains("renew the lab (asks first)"),
+                "help must list R in\n{text}"
+            );
         }
         {
-        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        assert_eq!(app.selected.as_deref(), Some("mgr1"));
-        app.key(key('R'));
-        assert!(
-            matches!(app.mode, Mode::ConfirmRenew(ref n) if n == "mgr1"),
-            "R must ask before renewing, got {:?}",
-            app.mode
-        );
-        let text = render_text(&mut app, 120, 30).unwrap();
-        assert!(
-            text.contains("Renew lab") && text.contains("mgr1") && text.contains("<y> renew"),
-            "{text}"
-        );
-        assert!(
-            text.contains("renew?"),
-            "crumb must name the renew overlay in\n{text}"
-        );
-        app.key(key('n'));
-        assert_eq!(app.mode, Mode::Normal);
-        app.key(key('?'));
-        let text = render_text(&mut app, 120, 30).unwrap();
-        assert!(
-            text.contains("renew the lab (asks first)"),
-            "help must list R in\n{text}"
-        );
-        }
-        {
-        let mut app = App::new(View::Graph, 1000);
-        app.apply(fleet());
-        app.selected = Some("w2".into());
-        app.walk_graph(true);
-        assert_eq!(app.selected.as_deref(), Some("mgr1"));
-        app.walk_graph(false);
-        assert_eq!(app.selected.as_deref(), Some("w1"));
+            let mut app = App::new(View::Graph, 1000);
+            app.apply(fleet());
+            app.selected = Some("w2".into());
+            app.walk_graph(true);
+            assert_eq!(app.selected.as_deref(), Some("mgr1"));
+            app.walk_graph(false);
+            assert_eq!(app.selected.as_deref(), Some("w1"));
         }
     }
 
     #[test]
     fn empty_peek_describe_and_agents_view() {
         {
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(Vec::new());
-        let text = render_text(&mut app, 140, 24).unwrap();
-        assert!(text.contains("No labs are running"), "{text}");
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(Vec::new());
+            let text = render_text(&mut app, 140, 24).unwrap();
+            assert!(text.contains("No labs are running"), "{text}");
         }
         {
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        app.mode = Mode::Peek;
-        let text = render_text(&mut app, 120, 30).unwrap();
-        assert!(
-            text.contains("mgr1 screen line") && text.contains("peek("),
-            "{text}"
-        );
-        app.mode = Mode::Describe;
-        let text = render_text(&mut app, 120, 30).unwrap();
-        assert!(
-            text.contains("Children:") && text.contains("w1, w2"),
-            "{text}"
-        );
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            app.mode = Mode::Peek;
+            let text = render_text(&mut app, 120, 30).unwrap();
+            assert!(
+                text.contains("mgr1 screen line") && text.contains("peek("),
+                "{text}"
+            );
+            app.mode = Mode::Describe;
+            let text = render_text(&mut app, 120, 30).unwrap();
+            assert!(
+                text.contains("Children:") && text.contains("w1, w2"),
+                "{text}"
+            );
         }
         {
-        let manifest_with: crate::bp_manifest::Manifest = serde_json::from_str(
+            let manifest_with: crate::bp_manifest::Manifest = serde_json::from_str(
             r#"{"version":1,"run":"run-1","team":"default","source":"/tmp/x.bp","root":"mgr1","created_ms":1,"nodes":[{"name":"mgr1","harness":"mgr","role":"manager","parent":null,"requested_model":"system-one","model":"anthropic/claude-sonnet-5-5","model_label":"sonnet","pick":{"via":"system-one","rule":"R3","reason":"","degraded_level":0},"tools":[],"vault_env":["FLEET_TOKEN","OTHER_TOKEN","FLEET_TOKEN=abc123xyz","sk-abc123xyz"]}],"edges":[]}"#,
         )
         .unwrap();
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        app.overlay = crate::bp_manifest::overlay(&["mgr1"], &[manifest_with]);
-        app.mode = Mode::Describe;
-        let text = render_text(&mut app, 150, 36).unwrap();
-        assert!(text.contains("Secrets (names only):"), "{text}");
-        assert!(
-            text.contains("FLEET_TOKEN") && text.contains("OTHER_TOKEN"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("abc123xyz"),
-            "value-shaped entry leaked in\n{text}"
-        );
-        let manifest_without: crate::bp_manifest::Manifest = serde_json::from_str(
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            app.overlay = crate::bp_manifest::overlay(&["mgr1"], &[manifest_with]);
+            app.mode = Mode::Describe;
+            let text = render_text(&mut app, 150, 36).unwrap();
+            assert!(text.contains("Secrets (names only):"), "{text}");
+            assert!(
+                text.contains("FLEET_TOKEN") && text.contains("OTHER_TOKEN"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("abc123xyz"),
+                "value-shaped entry leaked in\n{text}"
+            );
+            let manifest_without: crate::bp_manifest::Manifest = serde_json::from_str(
             r#"{"version":1,"run":"run-1","team":"default","source":"/tmp/x.bp","root":"mgr1","created_ms":1,"nodes":[{"name":"mgr1","harness":"mgr","role":"manager","parent":null,"requested_model":"system-one","model":"anthropic/claude-sonnet-5-5","model_label":"sonnet","pick":{"via":"system-one","rule":"R3","reason":"","degraded_level":0},"tools":[]}],"edges":[]}"#,
         )
         .unwrap();
-        let mut app = App::new(View::Labs, 1000);
-        app.apply(fleet());
-        app.overlay = crate::bp_manifest::overlay(&["mgr1"], &[manifest_without]);
-        app.mode = Mode::Describe;
-        let text = render_text(&mut app, 150, 36).unwrap();
-        assert!(
-            text.contains("Team:") && text.contains("Children:"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("Secrets"),
-            "no vault_env must render unchanged in\n{text}"
-        );
+            let mut app = App::new(View::Labs, 1000);
+            app.apply(fleet());
+            app.overlay = crate::bp_manifest::overlay(&["mgr1"], &[manifest_without]);
+            app.mode = Mode::Describe;
+            let text = render_text(&mut app, 150, 36).unwrap();
+            assert!(
+                text.contains("Team:") && text.contains("Children:"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("Secrets"),
+                "no vault_env must render unchanged in\n{text}"
+            );
         }
         {
-        let registry: Registry = serde_json::from_str(
+            let registry: Registry = serde_json::from_str(
             r#"{"generatedAt":"2026-11-03T06:00:00Z","agents":[
               {"kind":"pi","name":"worker-a","role":"worker","pid":11,"model":"muse/muse","status":"working","context":"12%/400k","uptime":"3m","last":"created redline.ts","managed":true},
               {"kind":"claude","name":"f0cedc99","role":"this session (commander)","pid":22,"model":"claude-sonnet-5-5","status":"working","context":"210k tok","uptime":"4h","thisSession":true},
@@ -3229,75 +3228,74 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let mut app = App::new(View::Agents, 1000);
-        app.agents.set(registry);
-        let text = render_text(&mut app, 170, 24).unwrap();
-        for needle in [
-            "agents(all)[4]",
-            "◆ f0cedc99",
-            "worker-a",
-            "opencode-33",
-            "claude 2",
-            "opencode 1",
-            "pi 1",
-            "created redline.ts",
-            "scanned",
-        ] {
-            assert!(text.contains(needle), "missing {needle:?} in\n{text}");
+            let mut app = App::new(View::Agents, 1000);
+            app.agents.set(registry);
+            let text = render_text(&mut app, 170, 24).unwrap();
+            for needle in [
+                "agents(all)[4]",
+                "◆ f0cedc99",
+                "worker-a",
+                "opencode-33",
+                "claude 2",
+                "opencode 1",
+                "pi 1",
+                "created redline.ts",
+                "scanned",
+            ] {
+                assert!(text.contains(needle), "missing {needle:?} in\n{text}");
+            }
+            let mine = text.lines().position(|l| l.contains("◆ f0cedc99")).unwrap();
+            let standalone = text
+                .lines()
+                .position(|l| l.contains("opencode-33"))
+                .unwrap();
+            let lab = text.lines().position(|l| l.contains("worker-a")).unwrap();
+            assert!(
+                mine < standalone && standalone < lab,
+                "this session, then people-started agents, then labs"
+            );
+            app.filter = "redline".into();
+            assert_eq!(app.visible_agents().len(), 1);
         }
-        let mine = text.lines().position(|l| l.contains("◆ f0cedc99")).unwrap();
-        let standalone = text
-            .lines()
-            .position(|l| l.contains("opencode-33"))
+        {
+            let mut app = App::new(View::Agents, 1000);
+            let text = render_text(&mut app, 150, 20).unwrap();
+            assert!(text.contains("Scanning for agents"), "{text}");
+            let directory = tempfile::tempdir().unwrap();
+            let broken = directory.path().join("broken.json");
+            fs::write(&broken, "{ not json").unwrap();
+            app.agents.error = scan_registry(&Some(broken), 8000).err();
+            let text = render_text(&mut app, 150, 20).unwrap();
+            assert!(text.contains("Could not read the agent registry"), "{text}");
+            let good = directory.path().join("good.json");
+            fs::write(
+                &good,
+                r#"{"agents":[{"kind":"codex","name":"c1","status":"idle"}]}"#,
+            )
             .unwrap();
-        let lab = text.lines().position(|l| l.contains("worker-a")).unwrap();
-        assert!(
-            mine < standalone && standalone < lab,
-            "this session, then people-started agents, then labs"
-        );
-        app.filter = "redline".into();
-        assert_eq!(app.visible_agents().len(), 1);
+            assert_eq!(scan_registry(&Some(good), 8000).unwrap().agents.len(), 1);
         }
         {
-        let mut app = App::new(View::Agents, 1000);
-        let text = render_text(&mut app, 150, 20).unwrap();
-        assert!(text.contains("Scanning for agents"), "{text}");
-        let directory = tempfile::tempdir().unwrap();
-        let broken = directory.path().join("broken.json");
-        fs::write(&broken, "{ not json").unwrap();
-        app.agents.error = scan_registry(&Some(broken), 8000).err();
-        let text = render_text(&mut app, 150, 20).unwrap();
-        assert!(text.contains("Could not read the agent registry"), "{text}");
-        let good = directory.path().join("good.json");
-        fs::write(
-            &good,
-            r#"{"agents":[{"kind":"codex","name":"c1","status":"idle"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(scan_registry(&Some(good), 8000).unwrap().agents.len(), 1);
-        }
-        {
-        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        let mut app = App::new(View::Labs, 1000);
-        app.key(key('4'));
-        assert_eq!(app.view, View::Agents);
-        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.view, View::Events);
-        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.view, View::Labs);
-        app.key(key(':'));
-        for c in "agents".chars() {
-            app.key(key(c));
-        }
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.view, View::Agents);
-        app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert_eq!(
-            app.mode,
-            Mode::Normal,
-            "the agents view cannot stop anything"
-        );
+            let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            let mut app = App::new(View::Labs, 1000);
+            app.key(key('4'));
+            assert_eq!(app.view, View::Agents);
+            app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+            assert_eq!(app.view, View::Events);
+            app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+            assert_eq!(app.view, View::Labs);
+            app.key(key(':'));
+            for c in "agents".chars() {
+                app.key(key(c));
+            }
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert_eq!(app.view, View::Agents);
+            app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+            assert_eq!(
+                app.mode,
+                Mode::Normal,
+                "the agents view cannot stop anything"
+            );
         }
     }
-
 }

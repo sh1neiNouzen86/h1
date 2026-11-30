@@ -96,7 +96,11 @@ pub(crate) fn parse_duration(text: &str) -> Result<Duration, String> {
         "s" => count,
         "m" => count.saturating_mul(60),
         "h" => count.saturating_mul(3600),
-        _ => return Err(format!("{text:?} is not a time: write 10s, 5m, 2h or seconds")),
+        _ => {
+            return Err(format!(
+                "{text:?} is not a time: write 10s, 5m, 2h or seconds"
+            ));
+        }
     };
     Ok(Duration::from_secs(seconds))
 }
@@ -106,7 +110,14 @@ pub(crate) fn reap(args: ReapArgs) -> Result<i32> {
         ttl: args.ttl,
         ..Policy::default()
     };
-    run_loop(&args.scope, Mode::Reap, policy, args.scope.dry_run, Duration::ZERO, Some(1))
+    run_loop(
+        &args.scope,
+        Mode::Reap,
+        policy,
+        args.scope.dry_run,
+        Duration::ZERO,
+        Some(1),
+    )
 }
 
 pub(crate) fn guard(args: GuardArgs) -> Result<i32> {
@@ -122,7 +133,14 @@ pub(crate) fn guard(args: GuardArgs) -> Result<i32> {
     } else {
         args.max_ticks
     };
-    run_loop(&args.scope, Mode::Guard, policy, args.scope.dry_run, args.interval, ticks)
+    run_loop(
+        &args.scope,
+        Mode::Guard,
+        policy,
+        args.scope.dry_run,
+        args.interval,
+        ticks,
+    )
 }
 
 /// The one loop: observe every session in scope, tick the supervisor, execute what it queued.
@@ -137,7 +155,11 @@ fn run_loop(
 ) -> Result<i32> {
     check_scope(scope)?;
     let log_path = scope.log.clone().unwrap_or_else(|| {
-        let file = if mode == Mode::Reap { "reap.log" } else { "guard.log" };
+        let file = if mode == Mode::Reap {
+            "reap.log"
+        } else {
+            "guard.log"
+        };
         session::session_dir().join(file)
     });
     let mut supervisor = Supervisor::new(policy);
@@ -237,13 +259,23 @@ fn look_at(entry: &session::Entry, policy: &Policy) -> Look {
     let socket = PathBuf::from(&entry.socket);
     let screen = request_with_timeout(&socket, json!({ "op": "screen" }), ASK)
         .ok()
-        .and_then(|answer| answer.get("screen").and_then(Value::as_str).map(str::to_owned));
+        .and_then(|answer| {
+            answer
+                .get("screen")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
     let host_alive = screen.is_some();
     let screen = screen.unwrap_or_default();
     let status = host_alive
         .then(|| request_with_timeout(&socket, json!({ "op": "status" }), ASK).ok())
         .flatten();
-    let field = |key: &str| status.as_ref().and_then(|s| s.get(key)).and_then(Value::as_u64);
+    let field = |key: &str| {
+        status
+            .as_ref()
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_u64)
+    };
     let process_alive = status
         .as_ref()
         .is_none_or(|s| s.get("running").and_then(Value::as_bool) != Some(false));
@@ -275,7 +307,8 @@ fn look_at(entry: &session::Entry, policy: &Policy) -> Look {
 fn read_tail(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES))).ok()?;
+    file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES)))
+        .ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -339,15 +372,31 @@ fn execute(effect: &Effect) -> Result<(), String> {
 }
 
 /// One line on stdout, one in the log, and (when something really happened) one event in the run's record.
-fn report(effect: &Effect, outcome: &Result<(), String>, dry_run: bool, scope: &ScopeArgs, log: &Path) {
+fn report(
+    effect: &Effect,
+    outcome: &Result<(), String>,
+    dry_run: bool,
+    scope: &ScopeArgs,
+    log: &Path,
+) {
     let result = match outcome {
         Ok(()) => String::new(),
         Err(reason) => format!(" -> failed: {reason}"),
     };
     let line = if dry_run {
-        format!("would {} {}: {}", effect.verb(), effect.name(), effect.detail())
+        format!(
+            "would {} {}: {}",
+            effect.verb(),
+            effect.name(),
+            effect.detail()
+        )
     } else {
-        format!("{} {}: {}{result}", effect.kind(), effect.name(), effect.detail())
+        format!(
+            "{} {}: {}{result}",
+            effect.kind(),
+            effect.name(),
+            effect.detail()
+        )
     };
     println!("{line}");
     if dry_run {
@@ -383,7 +432,18 @@ mod tests {
     #[test]
     fn durations_parse_with_units_and_reject_junk() {
         let secs = Duration::from_secs;
-        for (text, want) in [("10s", Some(secs(10))), ("5m", Some(secs(300))), ("2h", Some(secs(7200))), ("90", Some(secs(90))), (" 7s ", Some(secs(7))), ("", None), ("m", None), ("5x", None), ("-5s", None), ("1.5m", None)] {
+        for (text, want) in [
+            ("10s", Some(secs(10))),
+            ("5m", Some(secs(300))),
+            ("2h", Some(secs(7200))),
+            ("90", Some(secs(90))),
+            (" 7s ", Some(secs(7))),
+            ("", None),
+            ("m", None),
+            ("5x", None),
+            ("-5s", None),
+            ("1.5m", None),
+        ] {
             assert_eq!(parse_duration(text).ok(), want, "{text:?}");
         }
     }
@@ -406,9 +466,18 @@ mod tests {
 
     #[test]
     fn scope_is_required_and_the_tail_of_a_log_is_bounded() {
-        let none = ScopeArgs { run: None, names: vec![], all: false, dry_run: false, log: None };
+        let none = ScopeArgs {
+            run: None,
+            names: vec![],
+            all: false,
+            dry_run: false,
+            log: None,
+        };
         assert!(check_scope(&none).is_err());
-        let named = ScopeArgs { names: vec!["w".into()], ..none };
+        let named = ScopeArgs {
+            names: vec!["w".into()],
+            ..none
+        };
         assert!(check_scope(&named).is_ok());
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("r.log");

@@ -57,7 +57,11 @@ fn load(vault_blocks: &str) -> Spec {
 
 fn write_battleplan(dir: &Path, vault_blocks: &str) -> PathBuf {
     let file = dir.join("t.bp");
-    std::fs::write(&file, format!("battleplan 1\n{vault_blocks}{SKELETON_TAIL}")).unwrap();
+    std::fs::write(
+        &file,
+        format!("battleplan 1\n{vault_blocks}{SKELETON_TAIL}"),
+    )
+    .unwrap();
     file
 }
 

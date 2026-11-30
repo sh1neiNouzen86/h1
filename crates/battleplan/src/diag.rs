@@ -327,5 +327,4 @@ mod tests {
         assert_eq!(src_line.find("\"***\""), caret_line.find('^'));
         assert_eq!(caret_line.matches('^').count(), 5);
     }
-
 }

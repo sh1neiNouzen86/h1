@@ -286,13 +286,22 @@ mod tests {
         let (kind, data) = resolve_payload(None, None, None).unwrap();
         assert_eq!(kind, "json");
         assert_eq!(data, Value::Null);
-        let value = emit_request("data.ready", "text", Some("producer".into()), json!("ready")).unwrap();
+        let value = emit_request(
+            "data.ready",
+            "text",
+            Some("producer".into()),
+            json!("ready"),
+        )
+        .unwrap();
         assert_eq!(value["op"], "signal_emit");
         assert_eq!(value["signal"]["name"], "data.ready");
         assert_eq!(value["signal"]["type"], "text");
         assert_eq!(value["signal"]["from"], "producer");
         assert_eq!(value["signal"]["data"], "ready");
-        assert_eq!(resolve_from(Some("a".into()), Some("b".into())), Some("a".into()));
+        assert_eq!(
+            resolve_from(Some("a".into()), Some("b".into())),
+            Some("a".into())
+        );
         assert_eq!(resolve_from(None, Some("b".into())), Some("b".into()));
         assert_eq!(resolve_from(Some(String::new()), None), None);
     }

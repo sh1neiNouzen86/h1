@@ -592,13 +592,21 @@ impl Parser {
             }
         }
         if want_operand {
-            return Err(self.error(start, "Incomplete condition", "The condition ends where a value is expected."));
+            return Err(self.error(
+                start,
+                "Incomplete condition",
+                "The condition ends where a value is expected.",
+            ));
         }
         while let Some(top) = held.pop() {
             match top {
                 Held::Op(op) => out.push(CondItem::Op(op)),
                 Held::Paren => {
-                    return Err(self.error(start, "Unclosed parenthesis", "A \"(\" in this condition is never closed."));
+                    return Err(self.error(
+                        start,
+                        "Unclosed parenthesis",
+                        "A \"(\" in this condition is never closed.",
+                    ));
                 }
             }
         }
@@ -967,107 +975,107 @@ mod tests {
     fn canonical_fixture() {
         // was: canonical_fixture_structure
         {
-        let src = include_str!("../tests/fixtures/canonical.bp");
-        let f = ok(src);
-        assert_eq!(f.version, 1);
-        assert_eq!(f.name, "test.bp");
-        let kinds: Vec<&str> = f
-            .stmts
-            .iter()
-            .map(|s| match s {
-                Stmt::Block(b) => b.kind.as_str(),
-                Stmt::Assign(_) => "<assign>",
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            vec![
-                "variable",
-                "defaults",
-                "provider",
-                "model",
-                "system_one",
-                "api",
-                "harness",
-                "harness",
-                "team"
-            ]
-        );
-        let labels: Vec<Option<&str>> = f
-            .stmts
-            .iter()
-            .map(|s| match s {
-                Stmt::Block(b) => b.label.as_deref(),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(labels[0], Some("work_dir"));
-        assert_eq!(labels[1], None);
-        assert_eq!(labels[2], Some("anthropic"));
-        assert_eq!(labels[7], Some("builder"));
+            let src = include_str!("../tests/fixtures/canonical.bp");
+            let f = ok(src);
+            assert_eq!(f.version, 1);
+            assert_eq!(f.name, "test.bp");
+            let kinds: Vec<&str> = f
+                .stmts
+                .iter()
+                .map(|s| match s {
+                    Stmt::Block(b) => b.kind.as_str(),
+                    Stmt::Assign(_) => "<assign>",
+                })
+                .collect();
+            assert_eq!(
+                kinds,
+                vec![
+                    "variable",
+                    "defaults",
+                    "provider",
+                    "model",
+                    "system_one",
+                    "api",
+                    "harness",
+                    "harness",
+                    "team"
+                ]
+            );
+            let labels: Vec<Option<&str>> = f
+                .stmts
+                .iter()
+                .map(|s| match s {
+                    Stmt::Block(b) => b.label.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels[0], Some("work_dir"));
+            assert_eq!(labels[1], None);
+            assert_eq!(labels[2], Some("anthropic"));
+            assert_eq!(labels[7], Some("builder"));
         }
         // was: canonical_refs_lists_and_nested_open
         {
-        let src = include_str!("../tests/fixtures/canonical.bp");
-        let f = ok(src);
-        // provider api_key = env.ANTHROPIC_API_KEY
-        let provider = match &f.stmts[2] {
-            Stmt::Block(b) => b,
-            _ => panic!(),
-        };
-        assert_eq!(
-            provider.assign("api_key").unwrap().value.kind,
-            ExprKind::Ref(vec!["env".into(), "ANTHROPIC_API_KEY".into()])
-        );
-        // api command list, last item is a ref
-        let api = match &f.stmts[5] {
-            Stmt::Block(b) => b,
-            _ => panic!(),
-        };
-        let ExprKind::List(items) = &api.assign("command").unwrap().value.kind else {
-            panic!()
-        };
-        assert_eq!(items.len(), 4);
-        assert_eq!(
-            items[3].kind,
-            ExprKind::Ref(vec!["var".into(), "work_dir".into()])
-        );
-        // harness commander nested open block
-        let commander = match &f.stmts[6] {
-            Stmt::Block(b) => b,
-            _ => panic!(),
-        };
-        let open = commander.block("open").unwrap();
-        assert_eq!(open.label, None);
-        assert_eq!(
-            open.assign("cols").unwrap().value.kind,
-            ExprKind::Num(140.0)
-        );
-        assert_eq!(open.assign("rows").unwrap().value.kind, ExprKind::Num(40.0));
-        // builder open cwd = var.work_dir
-        let builder = match &f.stmts[7] {
-            Stmt::Block(b) => b,
-            _ => panic!(),
-        };
-        assert_eq!(
-            builder
-                .block("open")
-                .unwrap()
-                .assign("cwd")
-                .unwrap()
-                .value
-                .kind,
-            ExprKind::Ref(vec!["var".into(), "work_dir".into()])
-        );
-        // team graph = true
-        let team = match &f.stmts[8] {
-            Stmt::Block(b) => b,
-            _ => panic!(),
-        };
-        assert_eq!(
-            team.assign("graph").unwrap().value.kind,
-            ExprKind::Bool(true)
-        );
+            let src = include_str!("../tests/fixtures/canonical.bp");
+            let f = ok(src);
+            // provider api_key = env.ANTHROPIC_API_KEY
+            let provider = match &f.stmts[2] {
+                Stmt::Block(b) => b,
+                _ => panic!(),
+            };
+            assert_eq!(
+                provider.assign("api_key").unwrap().value.kind,
+                ExprKind::Ref(vec!["env".into(), "ANTHROPIC_API_KEY".into()])
+            );
+            // api command list, last item is a ref
+            let api = match &f.stmts[5] {
+                Stmt::Block(b) => b,
+                _ => panic!(),
+            };
+            let ExprKind::List(items) = &api.assign("command").unwrap().value.kind else {
+                panic!()
+            };
+            assert_eq!(items.len(), 4);
+            assert_eq!(
+                items[3].kind,
+                ExprKind::Ref(vec!["var".into(), "work_dir".into()])
+            );
+            // harness commander nested open block
+            let commander = match &f.stmts[6] {
+                Stmt::Block(b) => b,
+                _ => panic!(),
+            };
+            let open = commander.block("open").unwrap();
+            assert_eq!(open.label, None);
+            assert_eq!(
+                open.assign("cols").unwrap().value.kind,
+                ExprKind::Num(140.0)
+            );
+            assert_eq!(open.assign("rows").unwrap().value.kind, ExprKind::Num(40.0));
+            // builder open cwd = var.work_dir
+            let builder = match &f.stmts[7] {
+                Stmt::Block(b) => b,
+                _ => panic!(),
+            };
+            assert_eq!(
+                builder
+                    .block("open")
+                    .unwrap()
+                    .assign("cwd")
+                    .unwrap()
+                    .value
+                    .kind,
+                ExprKind::Ref(vec!["var".into(), "work_dir".into()])
+            );
+            // team graph = true
+            let team = match &f.stmts[8] {
+                Stmt::Block(b) => b,
+                _ => panic!(),
+            };
+            assert_eq!(
+                team.assign("graph").unwrap().value.kind,
+                ExprKind::Bool(true)
+            );
         }
     }
 
@@ -1075,19 +1083,19 @@ mod tests {
     fn header_errors() {
         // was: unsupported_version_battleplan_2
         {
-        let d = err1("battleplan 2");
-        assert_eq!(d.summary, "Unsupported version");
-        assert_eq!((d.line, d.col), (1, 12));
+            let d = err1("battleplan 2");
+            assert_eq!(d.summary, "Unsupported version");
+            assert_eq!((d.line, d.col), (1, 12));
         }
         // was: missing_header
         {
-        let d = err1("x = 1");
-        assert_eq!(d.summary, "Missing or unsupported header");
-        assert_eq!(
-            d.detail,
-            "The first non-comment line of a .bp file must be \"battleplan 1\"."
-        );
-        assert_eq!((d.line, d.col), (1, 1));
+            let d = err1("x = 1");
+            assert_eq!(d.summary, "Missing or unsupported header");
+            assert_eq!(
+                d.detail,
+                "The first non-comment line of a .bp file must be \"battleplan 1\"."
+            );
+            assert_eq!((d.line, d.col), (1, 1));
         }
     }
 
@@ -1095,84 +1103,84 @@ mod tests {
     fn value_forms() {
         // was: scalar_values
         {
-        let f = ok("battleplan 1\na = true\nb = false\nc = null\nd = -2.5\ne = \"hi\"");
-        let kinds: Vec<ExprKind> = f
-            .stmts
-            .iter()
-            .map(|s| match s {
-                Stmt::Assign(a) => a.value.kind.clone(),
-                _ => panic!(),
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            vec![
-                ExprKind::Bool(true),
-                ExprKind::Bool(false),
-                ExprKind::Null,
-                ExprKind::Num(-2.5),
-                ExprKind::Str(vec![StrPart::Lit("hi".into())])
-            ]
-        );
+            let f = ok("battleplan 1\na = true\nb = false\nc = null\nd = -2.5\ne = \"hi\"");
+            let kinds: Vec<ExprKind> = f
+                .stmts
+                .iter()
+                .map(|s| match s {
+                    Stmt::Assign(a) => a.value.kind.clone(),
+                    _ => panic!(),
+                })
+                .collect();
+            assert_eq!(
+                kinds,
+                vec![
+                    ExprKind::Bool(true),
+                    ExprKind::Bool(false),
+                    ExprKind::Null,
+                    ExprKind::Num(-2.5),
+                    ExprKind::Str(vec![StrPart::Lit("hi".into())])
+                ]
+            );
         }
         // was: interpolation_parts_and_span
         {
-        let f = ok("battleplan 1\nx = \"${env.A}-${var.b}\"");
-        let ExprKind::Str(parts) = &first_assign(&f).value.kind else {
-            panic!()
-        };
-        assert_eq!(parts.len(), 3);
-        assert_eq!(
-            parts[0],
-            StrPart::Interp(
-                vec!["env".into(), "A".into()],
-                Span {
-                    line: 2,
-                    col: 6,
-                    offset: 18,
-                    len: 8
-                }
-            )
-        );
-        assert_eq!(parts[1], StrPart::Lit("-".into()));
-        assert_eq!(
-            parts[2],
-            StrPart::Interp(
-                vec!["var".into(), "b".into()],
-                Span {
-                    line: 2,
-                    col: 15,
-                    offset: 27,
-                    len: 8
-                }
-            )
-        );
+            let f = ok("battleplan 1\nx = \"${env.A}-${var.b}\"");
+            let ExprKind::Str(parts) = &first_assign(&f).value.kind else {
+                panic!()
+            };
+            assert_eq!(parts.len(), 3);
+            assert_eq!(
+                parts[0],
+                StrPart::Interp(
+                    vec!["env".into(), "A".into()],
+                    Span {
+                        line: 2,
+                        col: 6,
+                        offset: 18,
+                        len: 8
+                    }
+                )
+            );
+            assert_eq!(parts[1], StrPart::Lit("-".into()));
+            assert_eq!(
+                parts[2],
+                StrPart::Interp(
+                    vec!["var".into(), "b".into()],
+                    Span {
+                        line: 2,
+                        col: 15,
+                        offset: 27,
+                        len: 8
+                    }
+                )
+            );
         }
         // was: lists_trailing_comma_and_ref_inside
         {
-        let f = ok("battleplan 1\nx = [1, \"a\", var.work_dir,]");
-        let ExprKind::List(items) = &first_assign(&f).value.kind else {
-            panic!()
-        };
-        assert_eq!(items.len(), 3);
-        assert_eq!(
-            items[2].kind,
-            ExprKind::Ref(vec!["var".into(), "work_dir".into()])
-        );
+            let f = ok("battleplan 1\nx = [1, \"a\", var.work_dir,]");
+            let ExprKind::List(items) = &first_assign(&f).value.kind else {
+                panic!()
+            };
+            assert_eq!(items.len(), 3);
+            assert_eq!(
+                items[2].kind,
+                ExprKind::Ref(vec!["var".into(), "work_dir".into()])
+            );
         }
         // was: map_commas_optional_and_nested_map
         {
-        let f = ok("battleplan 1\nx = { a = 1 b = { c = 2, d = 3 } e = 4 }");
-        let ExprKind::Map(entries) = &first_assign(&f).value.kind else {
-            panic!()
-        };
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].key, "a");
-        let ExprKind::Map(inner) = &entries[1].value.kind else {
-            panic!()
-        };
-        assert_eq!(inner.len(), 2);
-        assert_eq!(inner[1].key, "d");
+            let f = ok("battleplan 1\nx = { a = 1 b = { c = 2, d = 3 } e = 4 }");
+            let ExprKind::Map(entries) = &first_assign(&f).value.kind else {
+                panic!()
+            };
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0].key, "a");
+            let ExprKind::Map(inner) = &entries[1].value.kind else {
+                panic!()
+            };
+            assert_eq!(inner.len(), 2);
+            assert_eq!(inner[1].key, "d");
         }
     }
 
@@ -1197,20 +1205,20 @@ mod tests {
     fn blocks_and_nesting() {
         // was: labeled_and_unlabeled_blocks
         {
-        let f = ok("battleplan 1\nopen { x = 1 }");
-        assert_eq!(first_block(&f).label, None);
-        assert_eq!(first_block(&f).kind, "open");
-        let f2 = ok("battleplan 1\nharness \"b\" { x = 1 }");
-        assert_eq!(first_block(&f2).label, Some("b".into()));
+            let f = ok("battleplan 1\nopen { x = 1 }");
+            assert_eq!(first_block(&f).label, None);
+            assert_eq!(first_block(&f).kind, "open");
+            let f2 = ok("battleplan 1\nharness \"b\" { x = 1 }");
+            assert_eq!(first_block(&f2).label, Some("b".into()));
         }
         // was: deep_nesting
         {
-        let f = ok("battleplan 1\na { b { c { d { x = 1 } } } }");
-        let a = first_block(&f);
-        let b = a.block("b").unwrap();
-        let c = b.block("c").unwrap();
-        let d = c.block("d").unwrap();
-        assert_eq!(d.assign("x").unwrap().value.kind, ExprKind::Num(1.0));
+            let f = ok("battleplan 1\na { b { c { d { x = 1 } } } }");
+            let a = first_block(&f);
+            let b = a.block("b").unwrap();
+            let c = b.block("c").unwrap();
+            let d = c.block("d").unwrap();
+            assert_eq!(d.assign("x").unwrap().value.kind, ExprKind::Num(1.0));
         }
     }
 
@@ -1220,7 +1228,11 @@ mod tests {
         // (source, what the diagnostic is about); each ran the parser off the stack before the cap.
         let cases = [
             (format!("battleplan 1\nx = {}{}\n", "[".repeat(n), "]".repeat(n))),
-            (format!("battleplan 1\nx = {}1{}\n", "{ k = ".repeat(n), "}".repeat(n))),
+            (format!(
+                "battleplan 1\nx = {}1{}\n",
+                "{ k = ".repeat(n),
+                "}".repeat(n)
+            )),
             (format!("battleplan 1\n{}{}\n", "a { ".repeat(n), "}".repeat(n))),
         ];
         for src in cases {
@@ -1231,10 +1243,19 @@ mod tests {
                 .unwrap()
                 .join()
                 .expect("the parser overflowed its stack");
-            assert!(diag.0.iter().any(|d| d.summary == "Nesting too deep"), "{diag:?}");
+            assert!(
+                diag.0.iter().any(|d| d.summary == "Nesting too deep"),
+                "{diag:?}"
+            );
         }
         // the cap itself: 64 levels parse, 65 do not.
-        let at = |depth: usize| format!("battleplan 1\nx = {}{}\n", "[".repeat(depth), "]".repeat(depth));
+        let at = |depth: usize| {
+            format!(
+                "battleplan 1\nx = {}{}\n",
+                "[".repeat(depth),
+                "]".repeat(depth)
+            )
+        };
         assert!(parse("ok.bp", &at(64)).is_ok());
         assert!(parse("deep.bp", &at(65)).is_err());
     }
@@ -1243,28 +1264,28 @@ mod tests {
     fn error_reporting() {
         // was: unclosed_block_points_at_opener
         {
-        let d = err1("battleplan 1\nopen {\n x = 1\n");
-        assert_eq!(d.summary, "Unclosed block");
-        assert_eq!((d.line, d.col), (2, 6));
+            let d = err1("battleplan 1\nopen {\n x = 1\n");
+            assert_eq!(d.summary, "Unclosed block");
+            assert_eq!((d.line, d.col), (2, 6));
         }
         // was: lexer_error_propagates_through_parse
         {
-        let d = err1("battleplan 1\nx = \"unterminated");
-        assert_eq!(d.summary, "Unterminated string");
-        assert_eq!((d.line, d.col), (2, 5));
+            let d = err1("battleplan 1\nx = \"unterminated");
+            assert_eq!(d.summary, "Unterminated string");
+            assert_eq!((d.line, d.col), (2, 5));
         }
         // was: three_syntax_errors_all_reported
         {
-        // One bad value at top level, one inside a block, one after the block:
-        // recovery must report all three, not stop at the first.
-        let src = "battleplan 1\na = = 1\nblk {\n  b = = 2\n  ok = 3\n}\nc = = 4\n";
-        let d = parse("test.bp", src).unwrap_err();
-        assert_eq!(d.0.len(), 3, "{d:?}");
-        assert!(d.0.iter().all(|x| x.summary == "Expected value"), "{d:?}");
-        assert_eq!(
-            d.0.iter().map(|x| x.line).collect::<Vec<_>>(),
-            vec![2, 4, 7]
-        );
+            // One bad value at top level, one inside a block, one after the block:
+            // recovery must report all three, not stop at the first.
+            let src = "battleplan 1\na = = 1\nblk {\n  b = = 2\n  ok = 3\n}\nc = = 4\n";
+            let d = parse("test.bp", src).unwrap_err();
+            assert_eq!(d.0.len(), 3, "{d:?}");
+            assert!(d.0.iter().all(|x| x.summary == "Expected value"), "{d:?}");
+            assert_eq!(
+                d.0.iter().map(|x| x.line).collect::<Vec<_>>(),
+                vec![2, 4, 7]
+            );
         }
     }
 

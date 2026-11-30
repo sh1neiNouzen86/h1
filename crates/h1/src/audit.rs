@@ -185,7 +185,10 @@ pub(crate) fn run(args: AuditArgs) -> Result<i32> {
     if claimed {
         code = audit_files(&manifest.nodes, &args.root)?;
     } else {
-        println!("no harness of run {} declares `owns`: nothing to compare", args.run);
+        println!(
+            "no harness of run {} declares `owns`: nothing to compare",
+            args.run
+        );
     }
     if args.accept {
         code = code.max(accept(&manifest.nodes, &args.root, args.timeout));
@@ -255,11 +258,23 @@ fn run_command(command: &str, root: &Path, limit: Duration) -> Result<(), String
     let result = loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break Ok(()),
-            Ok(Some(status)) => break Err(format!("exit {}{}", status.code().map_or_else(|| "by signal".to_owned(), |c| c.to_string()), tail(&log))),
+            Ok(Some(status)) => {
+                break Err(format!(
+                    "exit {}{}",
+                    status
+                        .code()
+                        .map_or_else(|| "by signal".to_owned(), |c| c.to_string()),
+                    tail(&log)
+                ));
+            }
             Ok(None) if begun.elapsed() >= limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(format!("no end after {}s, killed{}", limit.as_secs(), tail(&log)));
+                break Err(format!(
+                    "no end after {}s, killed{}",
+                    limit.as_secs(),
+                    tail(&log)
+                ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(error) => break Err(error.to_string()),
@@ -321,20 +336,34 @@ mod tests {
         assert!(!claims("crates/h1-reap", "crates/h1-reap-extra/x"));
         // a hostile pattern costs pattern x path, not exponential time.
         let started = Instant::now();
-        assert!(!glob_match(&"*a".repeat(40), &"a".repeat(200).replace("aaaa", "aaab")));
+        assert!(!glob_match(
+            &"*a".repeat(40),
+            &"a".repeat(200).replace("aaaa", "aaab")
+        ));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
     fn status_output_yields_every_changed_path() {
         let rows: [(&[u8], &[&str]); 4] = [
-            (b" M src/a.rs\0?? new file.txt\0", &["src/a.rs", "new file.txt"]),
-            (b"R  to.rs\0from.rs\0 M other\0", &["to.rs", "from.rs", "other"]),
+            (
+                b" M src/a.rs\0?? new file.txt\0",
+                &["src/a.rs", "new file.txt"],
+            ),
+            (
+                b"R  to.rs\0from.rs\0 M other\0",
+                &["to.rs", "from.rs", "other"],
+            ),
             (b"A  x\0D  y\0", &["x", "y"]),
             (b"", &[]),
         ];
         for (bytes, want) in rows {
-            assert_eq!(parse_status(bytes), want, "{}", String::from_utf8_lossy(bytes));
+            assert_eq!(
+                parse_status(bytes),
+                want,
+                "{}",
+                String::from_utf8_lossy(bytes)
+            );
         }
     }
 }

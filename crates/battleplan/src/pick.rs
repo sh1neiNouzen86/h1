@@ -327,7 +327,10 @@ pub fn locate_system_one_from(
         let start = if battleplan.is_dir() {
             battleplan.to_path_buf()
         } else {
-            battleplan.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+            battleplan
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default()
         };
         if !start.as_os_str().is_empty() {
             looked.push(format!("upward from {}", start.display()));
@@ -932,8 +935,8 @@ mod tests {
         // was: system_one_success_carries_rule_reason_and_degraded
         {
             let spec = one_harness_spec("coder", None);
-            let resolved =
-                resolve_all(&spec, &FixedPicker(decision("claude-sonnet-5-5"))).expect("pick resolves");
+            let resolved = resolve_all(&spec, &FixedPicker(decision("claude-sonnet-5-5")))
+                .expect("pick resolves");
             let r = &resolved[0];
             assert_eq!(r.via, Via::SystemOne);
             assert_eq!(r.requested, "system-one");
@@ -954,8 +957,6 @@ mod tests {
             assert_eq!(r.rule, None);
         }
     }
-
-
 
     #[test]
     fn missing_and_multiple_unresolvable() {
@@ -1035,7 +1036,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn request_carries_full_catalog_and_no_images() {
         let picker = RecordingPicker {
@@ -1063,7 +1063,6 @@ mod tests {
             .collect();
         assert_eq!(types, vec!["anthropic", "anthropic", "openai"]);
     }
-
 
     fn make_system_one_tree(root: &Path) -> PathBuf {
         let dir = root.join("packages").join("system-one");
@@ -1106,7 +1105,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn config_dir_priority_is_h1_then_appdata_then_xdg_then_home() {
         let home = Path::new("/home/u");
@@ -1128,5 +1126,4 @@ mod tests {
         );
         assert_eq!(config_dir_from(None, None, None, None), None);
     }
-
 }

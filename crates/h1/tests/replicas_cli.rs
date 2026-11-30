@@ -96,7 +96,19 @@ fn one_block_sizes_the_fleet_and_a_false_when_removes_the_reviewers() {
     // (--var workers, --var tier, the sessions a run opens)
     let rows: [(&str, &str, Vec<String>); 4] = [
         ("1", "full", labels(&["lead", "reviewer-1", "worker-1"])),
-        ("3", "full", labels(&["lead", "reviewer-1", "reviewer-2", "reviewer-3", "worker-1", "worker-2", "worker-3"])),
+        (
+            "3",
+            "full",
+            labels(&[
+                "lead",
+                "reviewer-1",
+                "reviewer-2",
+                "reviewer-3",
+                "worker-1",
+                "worker-2",
+                "worker-3",
+            ]),
+        ),
         ("0", "full", labels(&["lead"])),
         ("2", "lite", labels(&["lead", "worker-1", "worker-2"])),
     ];
@@ -109,9 +121,16 @@ fn one_block_sizes_the_fleet_and_a_false_when_removes_the_reviewers() {
         let (ok, plan, err) = lab.h1(&plan_args);
         assert!(ok, "plan workers={workers} tier={tier}: {err}");
         for name in &want {
-            assert!(plan.contains(&format!("h1 open -n {name} ")), "plan misses {name}: {plan}");
+            assert!(
+                plan.contains(&format!("h1 open -n {name} ")),
+                "plan misses {name}: {plan}"
+            );
         }
-        assert_eq!(plan.matches("h1 open -n ").count(), want.len(), "plan lists extra sessions: {plan}");
+        assert_eq!(
+            plan.matches("h1 open -n ").count(),
+            want.len(),
+            "plan lists extra sessions: {plan}"
+        );
 
         let (ok, out, err) = lab.h1(&args);
         assert!(ok, "up workers={workers} tier={tier}: {out} {err}");
@@ -124,11 +143,16 @@ fn one_block_sizes_the_fleet_and_a_false_when_removes_the_reviewers() {
     }
 
     // a harness that names a reviewer the condition removed is refused, and the message says why.
-    let orphan = format!("{TEAM}harness \"auditor\" {{ kind = \"h1\" role = \"auditor\" parent = \"reviewer-1\" model = \"system-one\" open {{ command = [\"cat\"] }} }}\n");
+    let orphan = format!(
+        "{TEAM}harness \"auditor\" {{ kind = \"h1\" role = \"auditor\" parent = \"reviewer-1\" model = \"system-one\" open {{ command = [\"cat\"] }} }}\n"
+    );
     let bad = work.path().join("orphan.bp");
     fs::write(&bad, orphan).unwrap();
     let (ok, _, err) = lab.h1(&["check", bad.to_str().unwrap(), "--var", "tier=lite"]);
-    assert!(!ok && err.contains("Parent removed by a condition") && err.contains("when"), "{err}");
+    assert!(
+        !ok && err.contains("Parent removed by a condition") && err.contains("when"),
+        "{err}"
+    );
     // the same file is fine while the condition holds.
     let (ok, out, err) = lab.h1(&["check", bad.to_str().unwrap()]);
     assert!(ok, "{out} {err}");

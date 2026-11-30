@@ -205,7 +205,11 @@ pub enum BudgetError {
     /// The session limit was reached.
     Sessions { limit: usize, live: usize },
     /// A plan of `new` sessions would take the total past the session limit.
-    Plan { limit: usize, live: usize, new: usize },
+    Plan {
+        limit: usize,
+        live: usize,
+        new: usize,
+    },
     /// The token limit was reached.
     Tokens { limit: u64, used: u64 },
 }
@@ -263,7 +267,6 @@ impl Budget {
         Ok(())
     }
 }
-
 
 /// Which command is driving the supervisor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,7 +415,9 @@ impl Supervisor {
                 track.active_since = None;
                 if mode == Mode::Reap {
                     track.finished = true;
-                    self.queue.push_back(Effect::Stop { name: name.to_owned() });
+                    self.queue.push_back(Effect::Stop {
+                        name: name.to_owned(),
+                    });
                 }
             }
             Verdict::Failed(reason) => {
@@ -527,34 +532,243 @@ mod tests {
         let o = base_obs;
         // (what the row checks, observation, policy, expected verdict)
         let rows: Vec<(&str, Observation<'static>, Policy, Verdict)> = vec![
-            ("finished", Observation { log_tail: "work complete LAB-DONE", idle: secs(600), ..o() }, def, finished.clone()),
-            ("api error", Observation { screen: "working\nError: API request failed", ..o() }, def, Verdict::Failed(ApiError)),
-            ("proxy, lowercase", Observation { screen: "Error: proxy unreachable", ..o() }, def, Verdict::Failed(ApiError)),
+            (
+                "finished",
+                Observation {
+                    log_tail: "work complete LAB-DONE",
+                    idle: secs(600),
+                    ..o()
+                },
+                def,
+                finished.clone(),
+            ),
+            (
+                "api error",
+                Observation {
+                    screen: "working\nError: API request failed",
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ApiError),
+            ),
+            (
+                "proxy, lowercase",
+                Observation {
+                    screen: "Error: proxy unreachable",
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ApiError),
+            ),
             // "capital" contains "api" but is not the word; the second line is unrelated to the error.
-            ("whole words: capital", Observation { screen: "Error: build failed\nthe capital of France", ..o() }, def, active.clone()),
-            ("whole words: unrelated line", Observation { screen: "Error: build failed\nAPI docs are open in another tab", ..o() }, def, active.clone()),
-            ("whole words: rapid", Observation { screen: "rapid progress, Error: none", ..o() }, def, active.clone()),
+            (
+                "whole words: capital",
+                Observation {
+                    screen: "Error: build failed\nthe capital of France",
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
+            (
+                "whole words: unrelated line",
+                Observation {
+                    screen: "Error: build failed\nAPI docs are open in another tab",
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
+            (
+                "whole words: rapid",
+                Observation {
+                    screen: "rapid progress, Error: none",
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
             // the proxy's own wording counts too, without the `Error:` prefix.
-            ("api error: 529", Observation { screen: "API Error: 529 overloaded", ..o() }, def, Verdict::Failed(ApiError)),
-            ("proxy wording", Observation { screen: "Muse communication failed", ..o() }, def, Verdict::Failed(ApiError)),
-            ("proxy wording, odd case", Observation { screen: "  muse Communication Failed (retrying)", ..o() }, def, Verdict::Failed(ApiError)),
-            ("error outside the last 20 lines", Observation { screen: long_screen, ..o() }, def, active.clone()),
-            ("process exited", Observation { process_alive: false, ..o() }, def, Verdict::Failed(ProcessExited)),
-            ("host gone", Observation { record_present: true, host_alive: false, ..o() }, def, Verdict::Failed(HostGone)),
-            ("stalled", Observation { screen: "- [ ] finish the report", idle: secs(1801), ..o() }, def, Verdict::Failed(Stalled)),
+            (
+                "api error: 529",
+                Observation {
+                    screen: "API Error: 529 overloaded",
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ApiError),
+            ),
+            (
+                "proxy wording",
+                Observation {
+                    screen: "Muse communication failed",
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ApiError),
+            ),
+            (
+                "proxy wording, odd case",
+                Observation {
+                    screen: "  muse Communication Failed (retrying)",
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ApiError),
+            ),
+            (
+                "error outside the last 20 lines",
+                Observation {
+                    screen: long_screen,
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
+            (
+                "process exited",
+                Observation {
+                    process_alive: false,
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ProcessExited),
+            ),
+            (
+                "host gone",
+                Observation {
+                    record_present: true,
+                    host_alive: false,
+                    ..o()
+                },
+                def,
+                Verdict::Failed(HostGone),
+            ),
+            (
+                "stalled",
+                Observation {
+                    screen: "- [ ] finish the report",
+                    idle: secs(1801),
+                    ..o()
+                },
+                def,
+                Verdict::Failed(Stalled),
+            ),
             ("active", o(), def, active.clone()),
-            ("finished beats api error", Observation { log_tail: "LAB-DONE", screen: "Error: API failed", idle: secs(600), ..o() }, def, finished.clone()),
-            ("done with an open todo is not finished", Observation { log_tail: "DONE", screen: "[ ] still open", idle: secs(600), ..o() }, def, active.clone()),
-            ("UNDONE is not done", Observation { log_tail: "UNDONE", idle: secs(600), ..o() }, def, active.clone()),
-            ("idle just below the ttl", Observation { log_tail: "LAB-DONE", idle: secs(599), ..o() }, def, active.clone()),
-            ("done and gone is finished, not failed", Observation { log_tail: "LAB-DONE", process_alive: false, ..o() }, def, finished),
-            ("done and gone with an open todo is a failure", Observation { log_tail: "LAB-DONE", screen: "[ ] still open", process_alive: false, ..o() }, def, Verdict::Failed(ProcessExited)),
+            (
+                "finished beats api error",
+                Observation {
+                    log_tail: "LAB-DONE",
+                    screen: "Error: API failed",
+                    idle: secs(600),
+                    ..o()
+                },
+                def,
+                finished.clone(),
+            ),
+            (
+                "done with an open todo is not finished",
+                Observation {
+                    log_tail: "DONE",
+                    screen: "[ ] still open",
+                    idle: secs(600),
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
+            (
+                "UNDONE is not done",
+                Observation {
+                    log_tail: "UNDONE",
+                    idle: secs(600),
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
+            (
+                "idle just below the ttl",
+                Observation {
+                    log_tail: "LAB-DONE",
+                    idle: secs(599),
+                    ..o()
+                },
+                def,
+                active.clone(),
+            ),
+            (
+                "done and gone is finished, not failed",
+                Observation {
+                    log_tail: "LAB-DONE",
+                    process_alive: false,
+                    ..o()
+                },
+                def,
+                finished,
+            ),
+            (
+                "done and gone with an open todo is a failure",
+                Observation {
+                    log_tail: "LAB-DONE",
+                    screen: "[ ] still open",
+                    process_alive: false,
+                    ..o()
+                },
+                def,
+                Verdict::Failed(ProcessExited),
+            ),
             // spinning: a busy screen, no edit for longer than the limit, and the check switched on.
-            ("spinning", Observation { since_edit: Some(secs(901)), idle: secs(5), ..o() }, spin, Verdict::Failed(Spinning)),
-            ("spin limit not passed", Observation { since_edit: Some(secs(900)), idle: secs(5), ..o() }, spin, active.clone()),
-            ("quiet is not spinning", Observation { since_edit: Some(secs(901)), idle: secs(61), ..o() }, spin, active.clone()),
-            ("unknown edit time", Observation { since_edit: None, idle: secs(5), ..o() }, spin, active.clone()),
-            ("spin check off", Observation { since_edit: Some(secs(99_999)), idle: secs(5), ..o() }, def, active),
+            (
+                "spinning",
+                Observation {
+                    since_edit: Some(secs(901)),
+                    idle: secs(5),
+                    ..o()
+                },
+                spin,
+                Verdict::Failed(Spinning),
+            ),
+            (
+                "spin limit not passed",
+                Observation {
+                    since_edit: Some(secs(900)),
+                    idle: secs(5),
+                    ..o()
+                },
+                spin,
+                active.clone(),
+            ),
+            (
+                "quiet is not spinning",
+                Observation {
+                    since_edit: Some(secs(901)),
+                    idle: secs(61),
+                    ..o()
+                },
+                spin,
+                active.clone(),
+            ),
+            (
+                "unknown edit time",
+                Observation {
+                    since_edit: None,
+                    idle: secs(5),
+                    ..o()
+                },
+                spin,
+                active.clone(),
+            ),
+            (
+                "spin check off",
+                Observation {
+                    since_edit: Some(secs(99_999)),
+                    idle: secs(5),
+                    ..o()
+                },
+                def,
+                active,
+            ),
         ];
         for (what, obs, policy, want) in rows {
             assert_eq!(classify(&obs, &policy), want, "{what}");
@@ -563,7 +777,13 @@ mod tests {
 
     #[test]
     fn signals_backoff_caps_and_defaults() {
-        for open in ["[ ] task", "  - [ ] task", "\t* [ ] task", "☐ task", "  ☐ task"] {
+        for open in [
+            "[ ] task",
+            "  - [ ] task",
+            "\t* [ ] task",
+            "☐ task",
+            "  ☐ task",
+        ] {
             assert!(has_open_todo(open), "{open:?}");
         }
         for closed in ["[x] done", "- [x] done", "no todos here", ""] {
@@ -575,7 +795,16 @@ mod tests {
         for not_done in ["DONEZO", "UNDONE", "done", "lab-done", "queue 1 open", ""] {
             assert!(!log_says_done(not_done), "{not_done:?}");
         }
-        for (attempt, want) in [(0, 5), (1, 10), (2, 20), (3, 40), (6, 320), (7, 600), (100, 600), (u32::MAX, 600)] {
+        for (attempt, want) in [
+            (0, 5),
+            (1, 10),
+            (2, 20),
+            (3, 40),
+            (6, 320),
+            (7, 600),
+            (100, 600),
+            (u32::MAX, 600),
+        ] {
             assert_eq!(backoff(attempt), secs(want), "attempt {attempt}");
         }
         let policy = Policy::default();
@@ -590,25 +819,59 @@ mod tests {
 
     #[test]
     fn budget_rules() {
-        let unlimited = Budget { max_sessions: None, max_tokens: None };
+        let unlimited = Budget {
+            max_sessions: None,
+            max_tokens: None,
+        };
         assert!(unlimited.check_spawn(100, 1_000_000).is_ok());
         assert!(Budget::default().check_plan(100, 100).is_ok());
 
-        let sessions = Budget { max_sessions: Some(4), max_tokens: None };
-        assert_eq!(sessions.check_spawn(4, 0), Err(BudgetError::Sessions { limit: 4, live: 4 }));
+        let sessions = Budget {
+            max_sessions: Some(4),
+            max_tokens: None,
+        };
+        assert_eq!(
+            sessions.check_spawn(4, 0),
+            Err(BudgetError::Sessions { limit: 4, live: 4 })
+        );
         assert!(sessions.check_spawn(3, 0).is_ok());
         // a plan is refused as a whole, counting what is already live.
         assert!(sessions.check_plan(1, 3).is_ok());
         let refused = sessions.check_plan(2, 3).unwrap_err();
-        assert_eq!(refused, BudgetError::Plan { limit: 4, live: 2, new: 3 });
-        assert_eq!(refused.to_string(), "session limit 4: 2 live + 3 to open is 5");
+        assert_eq!(
+            refused,
+            BudgetError::Plan {
+                limit: 4,
+                live: 2,
+                new: 3
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "session limit 4: 2 live + 3 to open is 5"
+        );
 
-        let tokens = Budget { max_sessions: None, max_tokens: Some(1000) };
-        assert_eq!(tokens.check_spawn(0, 1000), Err(BudgetError::Tokens { limit: 1000, used: 1000 }));
+        let tokens = Budget {
+            max_sessions: None,
+            max_tokens: Some(1000),
+        };
+        assert_eq!(
+            tokens.check_spawn(0, 1000),
+            Err(BudgetError::Tokens {
+                limit: 1000,
+                used: 1000
+            })
+        );
         assert!(tokens.check_spawn(0, 999).is_ok());
 
-        let both = Budget { max_sessions: Some(4), max_tokens: Some(1000) };
-        assert_eq!(both.check_spawn(4, 1000), Err(BudgetError::Sessions { limit: 4, live: 4 }));
+        let both = Budget {
+            max_sessions: Some(4),
+            max_tokens: Some(1000),
+        };
+        assert_eq!(
+            both.check_spawn(4, 1000),
+            Err(BudgetError::Sessions { limit: 4, live: 4 })
+        );
         assert_eq!(
             format!("{}", BudgetError::Sessions { limit: 4, live: 4 }),
             "session limit 4 reached (4 live)"
@@ -642,17 +905,36 @@ mod tests {
     fn reap_stops_once_never_rearms_and_the_queue_is_capped() {
         // guard never stops anything; reap stops a finished session exactly once.
         let mut reaper = Supervisor::new(Policy::default());
-        assert!(reaper.tick(secs(0), Mode::Guard, &state(Verdict::Finished)).is_empty());
+        assert!(
+            reaper
+                .tick(secs(0), Mode::Guard, &state(Verdict::Finished))
+                .is_empty()
+        );
         let stop = reaper.tick(secs(1), Mode::Reap, &state(Verdict::Finished));
         assert_eq!(stop, vec![Effect::Stop { name: "w".into() }]);
-        assert!(reaper.tick(secs(2), Mode::Reap, &state(Verdict::Finished)).is_empty());
-        assert!(reaper.tick(secs(3), Mode::Reap, &failed(FailReason::Stalled)).is_empty());
+        assert!(
+            reaper
+                .tick(secs(2), Mode::Reap, &state(Verdict::Finished))
+                .is_empty()
+        );
+        assert!(
+            reaper
+                .tick(secs(3), Mode::Reap, &failed(FailReason::Stalled))
+                .is_empty()
+        );
         // a reaped session is never re-armed, even by a guard sharing the supervisor.
-        assert!(reaper.tick(secs(4), Mode::Guard, &failed(FailReason::HostGone)).is_empty());
+        assert!(
+            reaper
+                .tick(secs(4), Mode::Guard, &failed(FailReason::HostGone))
+                .is_empty()
+        );
         assert!(reaper.settled());
 
         // a tick hands out at most max_effects and keeps the rest queued.
-        let mut sup = Supervisor::new(Policy { max_effects: 2, ..Policy::default() });
+        let mut sup = Supervisor::new(Policy {
+            max_effects: 2,
+            ..Policy::default()
+        });
         let seen: Vec<(String, Verdict)> = (0..5)
             .map(|i| (format!("w{i}"), Verdict::Failed(FailReason::ApiError)))
             .collect();

@@ -181,5 +181,4 @@ mod tests {
         );
         assert!(Stage::Compile < Stage::Plan && Stage::Plan < Stage::Apply);
     }
-
 }

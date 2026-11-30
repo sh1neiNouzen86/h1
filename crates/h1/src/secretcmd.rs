@@ -136,7 +136,9 @@ fn set(path: PathBuf, reference: &str) -> Result<i32> {
     }
     let mut store = open(&path)?;
     store.set(namespace, key, &value);
-    store.save().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    store
+        .save()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     println!("set {reference}");
     Ok(0)
 }
@@ -179,7 +181,9 @@ fn rm(path: PathBuf, reference: &str) -> Result<i32> {
         eprintln!("{reference} is not in the store");
         return Ok(1);
     }
-    store.save().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    store
+        .save()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     println!("removed {reference}");
     Ok(0)
 }

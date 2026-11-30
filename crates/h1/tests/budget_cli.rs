@@ -57,17 +57,38 @@ fn a_team_past_the_session_limit_is_refused_before_anything_opens() {
     assert!(ok, "{err}");
     // the flag lowers the limit; the file's own limit is still honoured without it.
     let (ok, _, err) = h1(dir.path(), &["plan", file, "--max-sessions", "1"]);
-    assert!(!ok && err.contains("session limit 1: 0 live + 2 to open is 2"), "{err}");
-    let (ok, _, err) = h1(dir.path(), &["up", file, "--dry-run", "--max-sessions", "1"]);
+    assert!(
+        !ok && err.contains("session limit 1: 0 live + 2 to open is 2"),
+        "{err}"
+    );
+    let (ok, _, err) = h1(
+        dir.path(),
+        &["up", file, "--dry-run", "--max-sessions", "1"],
+    );
     assert!(!ok && err.contains("refusing to open anything"), "{err}");
 
     // one session already live: 1 + 2 > 2, so `up` refuses and opens nothing, writes no manifest.
-    let (ok, out, err) = h1(dir.path(), &["open", "-n", "already", "--detached", "--", "cat"]);
+    let (ok, out, err) = h1(
+        dir.path(),
+        &["open", "-n", "already", "--detached", "--", "cat"],
+    );
     assert!(ok, "{out} {err}");
     let _cleanup = StopOnDrop(dir.path());
     let (ok, _, err) = h1(dir.path(), &["up", file]);
-    assert!(!ok && err.contains("session limit 2: 1 live + 2 to open is 3"), "{err}");
+    assert!(
+        !ok && err.contains("session limit 2: 1 live + 2 to open is 3"),
+        "{err}"
+    );
     let listed = h1(dir.path(), &["list"]).1;
-    assert!(listed.contains("already") && !listed.contains(" a ") && !listed.contains("\nb "), "{listed}");
-    assert!(!dir.path().join("graphs").exists() || fs::read_dir(dir.path().join("graphs")).unwrap().next().is_none());
+    assert!(
+        listed.contains("already") && !listed.contains(" a ") && !listed.contains("\nb "),
+        "{listed}"
+    );
+    assert!(
+        !dir.path().join("graphs").exists()
+            || fs::read_dir(dir.path().join("graphs"))
+                .unwrap()
+                .next()
+                .is_none()
+    );
 }

@@ -522,18 +522,33 @@ fn leaked_line(registry_dir: &Path) -> Option<String> {
     ))
 }
 
-fn diagnose_inner(
-    registry_dir: &Path,
-    home: &Path,
-    temp_dir: &Path,
-    path_dirs: &[PathBuf],
-    gui_ports: &[u16],
-    probe: &dyn Fn(u16) -> bool,
-    processes: &[String],
-    local_roots: &[PathBuf],
+/// What `diagnose_inner` looks at: the machine as the caller found it, before anything is judged.
+struct Sources<'a> {
+    registry_dir: &'a Path,
+    home: &'a Path,
+    temp_dir: &'a Path,
+    path_dirs: &'a [PathBuf],
+    gui_ports: &'a [u16],
+    probe: &'a dyn Fn(u16) -> bool,
+    processes: &'a [String],
+    local_roots: &'a [PathBuf],
     fix_hints: bool,
-    system_one_lines: &[String],
-) -> Report {
+    system_one_lines: &'a [String],
+}
+
+fn diagnose_inner(sources: Sources<'_>) -> Report {
+    let Sources {
+        registry_dir,
+        home,
+        temp_dir,
+        path_dirs,
+        gui_ports,
+        probe,
+        processes,
+        local_roots,
+        fix_hints,
+        system_one_lines,
+    } = sources;
     let old_registry_dir = home.join(OLD_REGISTRY_DIR_NAME);
     let old_temp_registry_dir = temp_dir.join(OLD_TEMP_REGISTRY_DIR_NAME);
     let skill_dirs = [
@@ -605,7 +620,7 @@ fn diagnose(
     processes: &[String],
     local_roots: &[PathBuf],
 ) -> Report {
-    diagnose_inner(
+    diagnose_inner(Sources {
         registry_dir,
         home,
         temp_dir,
@@ -614,9 +629,9 @@ fn diagnose(
         probe,
         processes,
         local_roots,
-        false,
-        &[],
-    )
+        fix_hints: false,
+        system_one_lines: &[],
+    })
 }
 
 #[test]
@@ -680,18 +695,18 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
             quiet.lines
         );
     }
-    let report = diagnose_inner(
-        &registry,
-        &home,
-        &temp,
-        &[],
-        &[],
-        &|_| false,
-        &[],
-        &[],
-        true,
-        &[],
-    );
+    let report = diagnose_inner(Sources {
+        registry_dir: &registry,
+        home: &home,
+        temp_dir: &temp,
+        path_dirs: &[],
+        gui_ports: &[],
+        probe: &|_| false,
+        processes: &[],
+        local_roots: &[],
+        fix_hints: true,
+        system_one_lines: &[],
+    });
     for path in [&skill, &tool] {
         let hint = format!("  rm {}", path.display());
         assert!(
@@ -750,18 +765,18 @@ pub fn run(fix_hints: bool, set_system_one: Option<&Path>) -> Result<i32> {
         .unwrap_or(4317);
     let local_roots = local_gui_roots();
     let system_one_lines = crate::battleplan::pick::doctor_report(None);
-    let report = diagnose_inner(
-        &crate::session::session_dir(),
-        &home,
-        &env::temp_dir(),
-        &path_dirs,
-        &[gui_port],
-        &probe_port,
-        &process_list(),
-        &local_roots,
+    let report = diagnose_inner(Sources {
+        registry_dir: &crate::session::session_dir(),
+        home: &home,
+        temp_dir: &env::temp_dir(),
+        path_dirs: &path_dirs,
+        gui_ports: &[gui_port],
+        probe: &probe_port,
+        processes: &process_list(),
+        local_roots: &local_roots,
         fix_hints,
-        &system_one_lines,
-    );
+        system_one_lines: &system_one_lines,
+    });
     for line in &report.lines {
         println!("{line}");
     }
@@ -778,7 +793,6 @@ mod tests {
         fs::create_dir_all(&root).expect("create temp root");
         root
     }
-
 
     #[test]
     fn old_registries_clean_setup_and_system_one() {
@@ -908,18 +922,18 @@ mod tests {
         fs::create_dir_all(&bin).expect("bin");
         fs::write(bin.join("h1"), "fake").expect("fake h1");
         let sys_lines = vec!["system-one: not found (looked: H1_SYSTEM_ONE_DIR (unset))".to_string(), "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one unavailable: boom)".to_string()];
-        let report = diagnose_inner(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-            false,
-            &sys_lines,
-        );
+        let report = diagnose_inner(Sources {
+            registry_dir: &registry,
+            home: &home,
+            temp_dir: &root.join("tmp"),
+            path_dirs: &[bin],
+            gui_ports: &[4317],
+            probe: &|_| false,
+            processes: &[],
+            local_roots: &[],
+            fix_hints: false,
+            system_one_lines: &sys_lines,
+        });
         assert!(!report.attention, "lines: {:?}", report.lines);
         assert!(
             report
@@ -1005,18 +1019,18 @@ mod tests {
             "21800 node /Users/x/Downloads/agent-toolkit/packages/lab-gui/server.mjs --open"
                 .to_string(),
         ];
-        let report = diagnose_inner(
-            &registry,
-            &home,
-            &tmp,
-            std::slice::from_ref(&bin),
-            &[4317],
-            &|_| false,
-            &processes,
-            &[],
-            true,
-            &[],
-        );
+        let report = diagnose_inner(Sources {
+            registry_dir: &registry,
+            home: &home,
+            temp_dir: &tmp,
+            path_dirs: std::slice::from_ref(&bin),
+            gui_ports: &[4317],
+            probe: &|_| false,
+            processes: &processes,
+            local_roots: &[],
+            fix_hints: true,
+            system_one_lines: &[],
+        });
         assert!(report.attention, "lines: {:?}", report.lines);
         for expected in [
             "fix hints (print only, not executed):".to_string(),
@@ -1096,18 +1110,18 @@ mod tests {
         let bin = root.join("bin");
         fs::create_dir_all(&bin).expect("bin");
         fs::write(bin.join("h1"), "fake").expect("fake h1");
-        let report = diagnose_inner(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-            true,
-            &[],
-        );
+        let report = diagnose_inner(Sources {
+            registry_dir: &registry,
+            home: &home,
+            temp_dir: &root.join("tmp"),
+            path_dirs: &[bin],
+            gui_ports: &[4317],
+            probe: &|_| false,
+            processes: &[],
+            local_roots: &[],
+            fix_hints: true,
+            system_one_lines: &[],
+        });
         assert!(report.attention, "lines: {:?}", report.lines);
         assert!(
             report
@@ -1261,4 +1275,3 @@ mod tests {
         )
     }
 }
-

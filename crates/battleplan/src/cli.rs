@@ -527,10 +527,7 @@ fn render_steps(req: &UpRequest) -> Result<(Vec<RenderedStep>, Vec<String>), Str
             let t = &step.argv[i];
             let secret_pair = t.display() == "--env"
                 && step.argv.get(i + 1).is_some_and(|n| {
-                    n.has_vault()
-                        || n.0
-                            .iter()
-                            .any(|p| matches!(p, crate::spec::Part::Env(_)))
+                    n.has_vault() || n.0.iter().any(|p| matches!(p, crate::spec::Part::Env(_)))
                 });
             if secret_pair {
                 let from_vault = step.argv[i + 1].has_vault();
@@ -1440,7 +1437,11 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
             let plan = build_plan(&spec, &team, &resolved, opts)?;
             let runner = ProcessRunner::from_env();
             // A dry run opens nothing, so only the plan itself is counted; a real run adds what is live.
-            let live = if dry_run { 0 } else { runner.list_names()?.len() };
+            let live = if dry_run {
+                0
+            } else {
+                runner.list_names()?.len()
+            };
             check_budget(&spec, &args, live, plan.steps.len())?;
             let nodes = build_nodes(&spec.harnesses, &plan, &resolved).map_err(|e| err(&e))?;
             let env_files = load_env_files(&args)?;
@@ -1465,8 +1466,7 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                 vault: &vault_fn,
             };
             if dry_run {
-                up_dry_run_core(&req)
-                    .map_err(|e| err(&crate::vault::scrub(&e, &vaults.values())))
+                up_dry_run_core(&req).map_err(|e| err(&crate::vault::scrub(&e, &vaults.values())))
             } else {
                 up_core(&req, &runner)
                     .map(|o| o.output)

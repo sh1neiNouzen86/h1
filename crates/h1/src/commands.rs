@@ -1238,109 +1238,109 @@ mod tests {
     #[test]
     fn commands_helpers() {
         {
-        let plain = TypingArgs::default().resolve();
-        assert_eq!(plain.chunk, 0);
-        assert!(plain.enter_delay.is_zero());
-        let paced = TypingArgs {
-            paced: true,
-            ..Default::default()
-        }
-        .resolve();
-        assert_eq!(
-            (paced.chunk, paced.pause, paced.enter_delay),
-            (50, Duration::from_millis(150), Duration::from_millis(800))
-        );
-        let custom = TypingArgs {
-            paced: true,
-            chunk: Some(10),
-            pause_ms: Some(5),
-            enter_delay_ms: Some(0),
-        }
-        .resolve();
-        assert_eq!(
-            (custom.chunk, custom.pause, custom.enter_delay),
-            (10, Duration::from_millis(5), Duration::ZERO)
-        );
-        }
-        {
-        assert_eq!(human_duration(900), "0s");
-        assert_eq!(human_duration(12_300), "12s");
-        assert_eq!(human_duration(125_000), "2m 5s");
-        assert_eq!(human_duration(3_900_000), "1h 5m");
+            let plain = TypingArgs::default().resolve();
+            assert_eq!(plain.chunk, 0);
+            assert!(plain.enter_delay.is_zero());
+            let paced = TypingArgs {
+                paced: true,
+                ..Default::default()
+            }
+            .resolve();
+            assert_eq!(
+                (paced.chunk, paced.pause, paced.enter_delay),
+                (50, Duration::from_millis(150), Duration::from_millis(800))
+            );
+            let custom = TypingArgs {
+                paced: true,
+                chunk: Some(10),
+                pause_ms: Some(5),
+                enter_delay_ms: Some(0),
+            }
+            .resolve();
+            assert_eq!(
+                (custom.chunk, custom.pause, custom.enter_delay),
+                (10, Duration::from_millis(5), Duration::ZERO)
+            );
         }
         {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("brief.txt");
-        fs::write(&path, "line one\r\nline two\r\n\r\n").unwrap();
-        assert_eq!(
-            text_argument("ignored", &Some(path)).unwrap(),
-            "line one\r\nline two"
-        );
-        assert_eq!(text_argument("typed", &None).unwrap(), "typed");
-        assert!(text_argument("", &Some(directory.path().join("missing.txt"))).is_err());
+            assert_eq!(human_duration(900), "0s");
+            assert_eq!(human_duration(12_300), "12s");
+            assert_eq!(human_duration(125_000), "2m 5s");
+            assert_eq!(human_duration(3_900_000), "1h 5m");
         }
         {
-        let idle = "report done\nusage 12%  resets in 3h17\n";
-        let later = "report done\nusage 13%  resets in 3h16\n";
-        assert_eq!(screen_signature(idle), screen_signature(later));
-        assert_ne!(
-            screen_signature(idle),
-            screen_signature("a new report\nusage 12%  resets in 3h17\n")
-        );
-        assert_ne!(screen_signature(idle), screen_signature(""));
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("brief.txt");
+            fs::write(&path, "line one\r\nline two\r\n\r\n").unwrap();
+            assert_eq!(
+                text_argument("ignored", &Some(path)).unwrap(),
+                "line one\r\nline two"
+            );
+            assert_eq!(text_argument("typed", &None).unwrap(), "typed");
+            assert!(text_argument("", &Some(directory.path().join("missing.txt"))).is_err());
         }
         {
-        assert_eq!(pad("abc", 5), "abc  ");
-        assert_eq!(pad("abcdefgh", 5), "abcd…");
+            let idle = "report done\nusage 12%  resets in 3h17\n";
+            let later = "report done\nusage 13%  resets in 3h16\n";
+            assert_eq!(screen_signature(idle), screen_signature(later));
+            assert_ne!(
+                screen_signature(idle),
+                screen_signature("a new report\nusage 12%  resets in 3h17\n")
+            );
+            assert_ne!(screen_signature(idle), screen_signature(""));
         }
         {
-        let mut quiet = Quiet::new();
-        quiet.observe("a");
-        thread::sleep(Duration::from_millis(30));
-        assert!(quiet.observe("a") >= 25);
-        assert!(quiet.observe("b") < 25);
+            assert_eq!(pad("abc", 5), "abc  ");
+            assert_eq!(pad("abcdefgh", 5), "abcd…");
         }
         {
-        // Working -> Stalled, entry allows it, not yet fired, flag on: fire.
-        assert!(should_rearm(
-            Some(State::Working),
-            State::Stalled,
-            true,
-            false,
-            true
-        ));
-        // Asking -> Stalled is also a fresh stall.
-        assert!(should_rearm(
-            Some(State::Asking),
-            State::Stalled,
-            true,
-            false,
-            true
-        ));
-        // Still stalled and already fired for this episode: do not fire again.
-        assert!(!should_rearm(
-            Some(State::Stalled),
-            State::Stalled,
-            true,
-            true,
-            true
-        ));
-        // Entry without auto_rearm: never fire.
-        assert!(!should_rearm(
-            Some(State::Working),
-            State::Stalled,
-            false,
-            false,
-            true
-        ));
-        // Without --rearm: never fire.
-        assert!(!should_rearm(
-            Some(State::Working),
-            State::Stalled,
-            true,
-            false,
-            false
-        ));
+            let mut quiet = Quiet::new();
+            quiet.observe("a");
+            thread::sleep(Duration::from_millis(30));
+            assert!(quiet.observe("a") >= 25);
+            assert!(quiet.observe("b") < 25);
+        }
+        {
+            // Working -> Stalled, entry allows it, not yet fired, flag on: fire.
+            assert!(should_rearm(
+                Some(State::Working),
+                State::Stalled,
+                true,
+                false,
+                true
+            ));
+            // Asking -> Stalled is also a fresh stall.
+            assert!(should_rearm(
+                Some(State::Asking),
+                State::Stalled,
+                true,
+                false,
+                true
+            ));
+            // Still stalled and already fired for this episode: do not fire again.
+            assert!(!should_rearm(
+                Some(State::Stalled),
+                State::Stalled,
+                true,
+                true,
+                true
+            ));
+            // Entry without auto_rearm: never fire.
+            assert!(!should_rearm(
+                Some(State::Working),
+                State::Stalled,
+                false,
+                false,
+                true
+            ));
+            // Without --rearm: never fire.
+            assert!(!should_rearm(
+                Some(State::Working),
+                State::Stalled,
+                true,
+                false,
+                false
+            ));
         }
     }
 }

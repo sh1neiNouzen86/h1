@@ -255,10 +255,16 @@ mod tests {
         assert_eq!(manifest.nodes[1].pick_tag(), "fallback");
         assert_eq!(manifest.edges[0].kind, EdgeKind::Parent);
         let over = overlay(&["cmdr"], std::slice::from_ref(&manifest));
-        assert_eq!(over.get("cmdr").unwrap().node.model, "anthropic/claude-sonnet-5-5");
+        assert_eq!(
+            over.get("cmdr").unwrap().node.model,
+            "anthropic/claude-sonnet-5-5"
+        );
         assert_eq!(over.planned.len(), 1);
         assert_eq!(over.planned[0].node.name, "builder");
-        assert_eq!(over.header().as_deref(), Some("team alpha \u{00b7} run run-1 \u{00b7} 1/2 up"));
+        assert_eq!(
+            over.header().as_deref(),
+            Some("team alpha \u{00b7} run run-1 \u{00b7} 1/2 up")
+        );
         let stale = overlay(&["someone-else"], &[manifest]);
         assert!(stale.by_name.is_empty() && stale.planned.is_empty() && stale.active.is_empty());
         let dir = std::env::temp_dir().join(format!("battleplan-test-{}", std::process::id()));

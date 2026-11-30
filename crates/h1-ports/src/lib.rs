@@ -132,7 +132,9 @@ fn inode_pid_map() -> HashMap<u64, u32> {
                 continue;
             };
             let target = target.to_string_lossy();
-            if let Some(inner) = target.strip_prefix("socket:[").and_then(|s| s.strip_suffix(']'))
+            if let Some(inner) = target
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
                 && let Ok(inode) = inner.parse::<u64>()
             {
                 map.insert(inode, pid);

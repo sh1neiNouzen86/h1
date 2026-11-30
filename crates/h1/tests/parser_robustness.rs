@@ -167,6 +167,7 @@ fn valid_sources_still_load() {
     // green robustness run cannot be an artefact of everything erroring.
     let overrides: BTreeMap<String, String> = BTreeMap::new();
     let src = include_str!("fixtures/canonical.bp");
-    let spec = h1::battleplan::load::load_str("canonical.bp", src, &overrides).expect("canonical loads");
+    let spec =
+        h1::battleplan::load::load_str("canonical.bp", src, &overrides).expect("canonical loads");
     assert_eq!(spec.version, 1);
 }

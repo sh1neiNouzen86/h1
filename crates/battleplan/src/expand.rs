@@ -29,10 +29,14 @@ pub fn expand(mut file: File) -> Result<File, Diagnostics> {
                 let label = block.label.clone().unwrap_or_default();
                 match keep(&file.name, &block, &label) {
                     Ok(true) => {
-                        out.extend(stamp(&file.name, block, &mut diags).into_iter().map(Stmt::Block));
+                        out.extend(
+                            stamp(&file.name, block, &mut diags)
+                                .into_iter()
+                                .map(Stmt::Block),
+                        );
                     }
                     Ok(false) => dropped.push(label),
-                    Err(d) => diags.push(d),
+                    Err(d) => diags.push(*d),
                 }
             }
             other => out.push(other),
@@ -40,7 +44,11 @@ pub fn expand(mut file: File) -> Result<File, Diagnostics> {
     }
     reject_orphans(&file.name, &out, &dropped, &mut diags);
     file.stmts = out;
-    if diags.is_empty() { Ok(file) } else { Err(diags) }
+    if diags.is_empty() {
+        Ok(file)
+    } else {
+        Err(diags)
+    }
 }
 
 /// True when `name` is a removed harness, or one of the numbered harnesses a removed block would have stamped.
@@ -63,7 +71,10 @@ fn reject_orphans(file: &str, stmts: &[Stmt], dropped: &[String], diags: &mut Di
         let Stmt::Block(block) = stmt else { continue };
         if block.kind == "team" {
             let label = block.label.clone().unwrap_or_default();
-            let named = block.assign("root").into_iter().chain(block.assign("members"));
+            let named = block
+                .assign("root")
+                .into_iter()
+                .chain(block.assign("members"));
             for assign in named {
                 let items: Vec<&Expr> = match &assign.value.kind {
                     ExprKind::List(items) => items.iter().collect(),
@@ -79,7 +90,9 @@ fn reject_orphans(file: &str, stmts: &[Stmt], dropped: &[String], diags: &mut Di
                                 file,
                                 item.span,
                                 "Team names a harness removed by a condition",
-                                format!("The team {label:?} names {name:?}, which its \"when\" removes."),
+                                format!(
+                                    "The team {label:?} names {name:?}, which its \"when\" removes."
+                                ),
                             )
                             .with_context(format!("team {label:?}"))
                             .with_hint("Remove it from the team, or keep the harness."),
@@ -92,9 +105,15 @@ fn reject_orphans(file: &str, stmts: &[Stmt], dropped: &[String], diags: &mut Di
         if block.kind != "harness" {
             continue;
         }
-        let Some(parent) = block.assign("parent") else { continue };
-        let ExprKind::Str(parts) = &parent.value.kind else { continue };
-        let [StrPart::Lit(name)] = &parts[..] else { continue };
+        let Some(parent) = block.assign("parent") else {
+            continue;
+        };
+        let ExprKind::Str(parts) = &parent.value.kind else {
+            continue;
+        };
+        let [StrPart::Lit(name)] = &parts[..] else {
+            continue;
+        };
         if removed(name, dropped) {
             let label = block.label.clone().unwrap_or_default();
             diags.push(
@@ -102,7 +121,9 @@ fn reject_orphans(file: &str, stmts: &[Stmt], dropped: &[String], diags: &mut Di
                     file,
                     parent.value.span,
                     "Parent removed by a condition",
-                    format!("The harness {label:?} has parent {name:?}, which its \"when\" removes."),
+                    format!(
+                        "The harness {label:?} has parent {name:?}, which its \"when\" removes."
+                    ),
                     &label,
                 )
                 .with_hint("Give this harness the same \"when\", or change its parent."),
@@ -118,7 +139,9 @@ fn error(file: &str, span: Span, summary: &str, detail: String, label: &str) -> 
 /// A whole non-negative number written as a number, or None.
 fn whole(expr: &Expr) -> Option<u32> {
     match expr.kind {
-        ExprKind::Num(n) if n >= 0.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => Some(n as u32),
+        ExprKind::Num(n) if n >= 0.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => {
+            Some(n as u32)
+        }
         _ => None,
     }
 }
@@ -128,7 +151,9 @@ fn stamp(file: &str, block: Block, diags: &mut Diagnostics) -> Vec<Block> {
     let Some(count_assign) = block.assign("count") else {
         reject_leftovers(file, &block, &label, diags);
         let mut block = block;
-        block.body.retain(|st| !matches!(st, Stmt::Assign(a) if a.key == "when"));
+        block
+            .body
+            .retain(|st| !matches!(st, Stmt::Assign(a) if a.key == "when"));
         return vec![block];
     };
     let span = count_assign.value.span;
@@ -148,18 +173,36 @@ fn stamp(file: &str, block: Block, diags: &mut Diagnostics) -> Vec<Block> {
     if let Some(max_assign) = block.assign("count_max") {
         match whole(&max_assign.value) {
             Some(max) if count > max => {
-                diags.push(error(file, span, "Count above its limit", format!("\"count\" is {count}, above \"count_max\" {max}."), &label));
+                diags.push(error(
+                    file,
+                    span,
+                    "Count above its limit",
+                    format!("\"count\" is {count}, above \"count_max\" {max}."),
+                    &label,
+                ));
                 return Vec::new();
             }
             Some(_) => {}
             None => {
-                diags.push(error(file, max_assign.value.span, "Invalid value", "\"count_max\" must be a whole number.".to_owned(), &label));
+                diags.push(error(
+                    file,
+                    max_assign.value.span,
+                    "Invalid value",
+                    "\"count_max\" must be a whole number.".to_owned(),
+                    &label,
+                ));
                 return Vec::new();
             }
         }
     }
     if count > MAX_COUNT {
-        diags.push(error(file, span, "Count too large", format!("\"count\" is {count}; one block stamps at most {MAX_COUNT} harnesses."), &label));
+        diags.push(error(
+            file,
+            span,
+            "Count too large",
+            format!("\"count\" is {count}; one block stamps at most {MAX_COUNT} harnesses."),
+            &label,
+        ));
         return Vec::new();
     }
     let mut stamped = Vec::with_capacity(count as usize);
@@ -208,7 +251,7 @@ impl Visitor for Stamp {
 }
 
 /// Whether a harness stays: true without a `when`, else what its condition says.
-fn keep(file: &str, block: &Block, label: &str) -> Result<bool, Diagnostic> {
+fn keep(file: &str, block: &Block, label: &str) -> Result<bool, Box<Diagnostic>> {
     let Some(when) = block.assign("when") else {
         return Ok(true);
     };
@@ -216,7 +259,15 @@ fn keep(file: &str, block: &Block, label: &str) -> Result<bool, Diagnostic> {
         ExprKind::Cond(items) => evaluate(items),
         _ => operand(&when.value).and_then(truth),
     };
-    outcome.map_err(|reason| error(file, when.value.span, "Invalid condition", reason, label))
+    outcome.map_err(|reason| {
+        Box::new(error(
+            file,
+            when.value.span,
+            "Invalid condition",
+            reason,
+            label,
+        ))
+    })
 }
 
 /// A value inside a condition.
@@ -244,7 +295,10 @@ fn operand(expr: &Expr) -> Result<Val, String> {
         )),
         ExprKind::Ref(path) => match Reference::parse(path) {
             Ok(Reference::Env(name)) => Ok(Val::Str(std::env::var(name).unwrap_or_default())),
-            _ => Err(format!("\"{}\" cannot be used in a condition; use var.NAME or env.NAME.", path.join("."))),
+            _ => Err(format!(
+                "\"{}\" cannot be used in a condition; use var.NAME or env.NAME.",
+                path.join(".")
+            )),
         },
         _ => Err("a condition takes references, strings, numbers and true/false.".to_owned()),
     }
@@ -263,7 +317,10 @@ fn truth(value: Val) -> Result<bool, String> {
 fn number(value: Val) -> Result<f64, String> {
     match value {
         Val::Num(n) => Ok(n),
-        Val::Str(s) => s.trim().parse().map_err(|_| format!("{s:?} is not a number.")),
+        Val::Str(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| format!("{s:?} is not a number.")),
         Val::Bool(_) => Err("a bool is not a number.".to_owned()),
     }
 }
@@ -324,7 +381,10 @@ impl Visitor for Leftovers {
         if let ExprKind::Str(parts) = &expr.kind {
             for part in parts {
                 if let StrPart::Interp(path, span) = part
-                    && matches!(Reference::parse(path), Ok(Reference::Index | Reference::Count))
+                    && matches!(
+                        Reference::parse(path),
+                        Ok(Reference::Index | Reference::Count)
+                    )
                     && self.0.is_none()
                 {
                     self.0 = Some((path.join("."), *span));
@@ -353,7 +413,6 @@ fn reject_leftovers(file: &str, block: &Block, label: &str, diags: &mut Diagnost
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -364,7 +423,11 @@ mod tests {
     /// the worker block, `lead` inside the lead block, `open_extra` inside the lead's `open`.
     fn plan(worker: &str, lead: &str, open_extra: &str) -> String {
         // `${index}` is only legal in a block that stamps.
-        let title = if worker.contains("count") { r#"title = "w ${index}/${count}""# } else { "" };
+        let title = if worker.contains("count") {
+            r#"title = "w ${index}/${count}""#
+        } else {
+            ""
+        };
         format!(
             r#"battleplan 1
 variable "n" {{ type = "number" default = 3 }}
@@ -381,18 +444,31 @@ team "default" {{ root = "lead" }}
     }
 
     fn load(src: &str, vars: &[(&str, &str)]) -> Result<crate::spec::Spec, String> {
-        let vars: BTreeMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        load_str("x.bp", src, &vars).map_err(|d| d.0.iter().map(|x| format!("{}: {}", x.summary, x.detail)).collect::<Vec<_>>().join("; "))
+        let vars: BTreeMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        load_str("x.bp", src, &vars).map_err(|d| {
+            d.0.iter()
+                .map(|x| format!("{}: {}", x.summary, x.detail))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
     }
 
     fn workers(spec: &crate::spec::Spec) -> Vec<String> {
-        spec.harnesses.iter().map(|h| h.name.clone()).filter(|n| n.starts_with("worker")).collect()
+        spec.harnesses
+            .iter()
+            .map(|h| h.name.clone())
+            .filter(|n| n.starts_with("worker"))
+            .collect()
     }
 
     #[test]
     fn count_stamps_numbered_harnesses_with_index_and_count() {
         // (worker body, --var, expected worker labels)
-        let rows: [(&str, &[(&str, &str)], &[&str]); 4] = [
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+        let rows: [Row; 4] = [
             ("count = 3", &[], &["worker-1", "worker-2", "worker-3"]),
             ("count = var.n", &[("n", "2")], &["worker-1", "worker-2"]),
             ("count = 0", &[], &[]),
@@ -402,12 +478,25 @@ team "default" {{ root = "lead" }}
             let spec = load(&plan(body, "", ""), vars).unwrap_or_else(|e| panic!("{body}: {e}"));
             assert_eq!(workers(&spec), want, "{body}");
             let team = &spec.teams[0].members;
-            assert!(want.iter().all(|w| team.iter().any(|m| m == w)), "the team owns the stamped tree: {team:?}");
+            assert!(
+                want.iter().all(|w| team.iter().any(|m| m == w)),
+                "the team owns the stamped tree: {team:?}"
+            );
             for (i, name) in want.iter().enumerate() {
-                let title = spec.harness(name).unwrap().open.title.as_ref().unwrap().display();
+                let title = spec
+                    .harness(name)
+                    .unwrap()
+                    .open
+                    .title
+                    .as_ref()
+                    .unwrap()
+                    .display();
                 assert_eq!(title, format!("w {}/{}", i + 1, want.len()), "{name}");
             }
-            assert!(spec.harness("worker").is_none(), "the unstamped label does not exist");
+            assert!(
+                spec.harness("worker").is_none(),
+                "the unstamped label does not exist"
+            );
         }
     }
 
@@ -415,7 +504,8 @@ team "default" {{ root = "lead" }}
     fn when_keeps_or_removes_a_harness_and_a_replicated_one_goes_whole() {
         let none: &[(&str, &str)] = &[];
         // (condition, --var, worker stays?)  defaults: n = 3, tier = "light", review = false
-        let rows: [(&str, &[(&str, &str)], bool); 20] = [
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+        let rows: [Row; 20] = [
             ("true", none, true),
             ("false", none, false),
             ("var.review", none, false),
@@ -435,13 +525,24 @@ team "default" {{ root = "lead" }}
             // && binds tighter than ||, and parentheses override it
             ("true || false && false", none, true),
             ("(true || false) && false", none, false),
-            ("((var.n > 1) && (var.tier == \"light\")) || var.review", none, true),
+            (
+                "((var.n > 1) && (var.tier == \"light\")) || var.review",
+                none,
+                true,
+            ),
             ("var.review == false", none, true),
         ];
         for (cond, vars, stays) in rows {
             for body in [format!("when = {cond}"), format!("when = {cond} count = 2")] {
-                let spec = load(&plan(&body, "", ""), vars).unwrap_or_else(|e| panic!("{body}: {e}"));
-                let want = if !stays { 0 } else if body.contains("count") { 2 } else { 1 };
+                let spec =
+                    load(&plan(&body, "", ""), vars).unwrap_or_else(|e| panic!("{body}: {e}"));
+                let want = if !stays {
+                    0
+                } else if body.contains("count") {
+                    2
+                } else {
+                    1
+                };
                 assert_eq!(workers(&spec).len(), want, "{body} {vars:?}");
             }
         }
@@ -459,14 +560,22 @@ team "default" {{ root = "lead" }}
             ("when = var.tier", "", "is not true or false"),
             ("when = var.n == \"x\"", "", "is not a number"),
             ("when = var.tier < 2", "", "is not a number"),
-            ("when = true == 1", "", "cannot compare a number with a bool"),
+            (
+                "when = true == 1",
+                "",
+                "cannot compare a number with a bool",
+            ),
             ("when = true &&", "", "Expected a value"),
             ("when =", "", "Expected a value"),
             ("when = (true", "", "Unclosed parenthesis"),
             ("when = true )", "", "Expected"),
             ("when = [true]", "", "Expected a value"),
             ("when = var.n ==== 3", "", "Expected a value"),
-            ("when = harnesses.lead.model == \"x\"", "", "cannot be used in a condition"),
+            (
+                "when = harnesses.lead.model == \"x\"",
+                "",
+                "cannot be used in a condition",
+            ),
             ("", "when = var.review", "Parent removed by a condition"),
             ("when = var.review", "", ""),
             ("", "when = var.review", "Team names a harness removed"),
@@ -483,13 +592,28 @@ team "default" {{ root = "lead" }}
         }
         // `${index}` and `${count}` outside a block that stamps are refused, wherever they are.
         let stray = plan("", "", r#"title = "${index}""#);
-        assert!(load(&stray, &[]).expect_err("stray").contains("Reference outside a replicated harness"));
+        assert!(
+            load(&stray, &[])
+                .expect_err("stray")
+                .contains("Reference outside a replicated harness")
+        );
         // the paren cap: 32 levels parse, 33 do not.
-        let nested = |depth: usize| format!("when = {}true{}", "(".repeat(depth), ")".repeat(depth));
+        let nested =
+            |depth: usize| format!("when = {}true{}", "(".repeat(depth), ")".repeat(depth));
         assert!(load(&plan(&nested(32), "", ""), &[]).is_ok());
-        assert!(load(&plan(&nested(33), "", ""), &[]).expect_err("33").contains("Nesting too deep"));
+        assert!(
+            load(&plan(&nested(33), "", ""), &[])
+                .expect_err("33")
+                .contains("Nesting too deep")
+        );
         // a reference to a stamped label is accepted when it exists, and refused when it does not.
-        let env = |label: &str| plan("count = 2", "", &format!("env = {{ M = \"${{harnesses.{label}.model}}\" }}"));
+        let env = |label: &str| {
+            plan(
+                "count = 2",
+                "",
+                &format!("env = {{ M = \"${{harnesses.{label}.model}}\" }}"),
+            )
+        };
         assert!(load(&env("worker-2"), &[]).is_ok());
         assert!(load(&env("worker-3"), &[]).is_err());
     }
@@ -499,16 +623,27 @@ team "default" {{ root = "lead" }}
         let rows = [
             ("var.n>2&&!var.review", "var.n > 2 && !var.review"),
             ("( var.n > 2 )", "var.n > 2"),
-            ("!(var.review||var.tier==\"x\")", "!(var.review || var.tier == \"x\")"),
+            (
+                "!(var.review||var.tier==\"x\")",
+                "!(var.review || var.tier == \"x\")",
+            ),
             ("(true||false)&&false", "(true || false) && false"),
             ("true||(false&&false)", "true || false && false"),
             ("((true))", "true"),
         ];
         for (written, canonical) in rows {
             let src = format!("battleplan 1\nharness \"h\" {{\n  when = {written}\n}}\n");
-            let once = crate::cli::format_source("x.bp", &src).unwrap_or_else(|e| panic!("{written}: {e}"));
-            assert!(once.contains(&format!("when = {canonical}\n")), "{written} -> {once}");
-            assert_eq!(crate::cli::format_source("x.bp", &once).unwrap(), once, "{written} is not stable");
+            let once = crate::cli::format_source("x.bp", &src)
+                .unwrap_or_else(|e| panic!("{written}: {e}"));
+            assert!(
+                once.contains(&format!("when = {canonical}\n")),
+                "{written} -> {once}"
+            );
+            assert_eq!(
+                crate::cli::format_source("x.bp", &once).unwrap(),
+                once,
+                "{written} is not stable"
+            );
         }
     }
 }

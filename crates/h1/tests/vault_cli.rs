@@ -400,7 +400,11 @@ fn json_status_no_vaults_is_an_empty_list_and_ok() {
 
 fn write_battleplan(dir: &Path, vault_block: &str) -> std::path::PathBuf {
     let battleplan = dir.join("team.bp");
-    std::fs::write(&battleplan, format!("battleplan 1\n{vault_block}{SKELETON_TAIL}")).unwrap();
+    std::fs::write(
+        &battleplan,
+        format!("battleplan 1\n{vault_block}{SKELETON_TAIL}"),
+    )
+    .unwrap();
     battleplan
 }
 

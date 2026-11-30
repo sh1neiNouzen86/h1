@@ -113,9 +113,8 @@ fn setup(provider: &str, dir: &Path, secret: &str) -> (Vault, EnvFn) {
             store.save().unwrap();
             v.path = Some(path.to_string_lossy().into_owned());
             v.secrets = vec![("TOKEN".into(), "anthropic.api_key".into())];
-            let env: EnvFn = Box::new(|name| {
-                (name == "H1_STORE_PASSPHRASE").then(|| "test-pass".to_owned())
-            });
+            let env: EnvFn =
+                Box::new(|name| (name == "H1_STORE_PASSPHRASE").then(|| "test-pass".to_owned()));
             (v, env)
         }
         other => {
@@ -273,9 +272,18 @@ fn run_one(provider: &str) {
     }
     if provider == "store" {
         // The passphrase unlocks every credential: it must be as absent as the secret itself.
-        assert!(!argv.contains("test-pass"), "store: passphrase leaked into argv:\n{argv}");
-        assert!(!env_rec.contains("test-pass"), "store: passphrase leaked into the lab environment:\n{env_rec}");
-        assert!(!out.output.contains("test-pass"), "store: passphrase leaked into up output");
+        assert!(
+            !argv.contains("test-pass"),
+            "store: passphrase leaked into argv:\n{argv}"
+        );
+        assert!(
+            !env_rec.contains("test-pass"),
+            "store: passphrase leaked into the lab environment:\n{env_rec}"
+        );
+        assert!(
+            !out.output.contains("test-pass"),
+            "store: passphrase leaked into up output"
+        );
         for d in [&home, &manifests] {
             assert!(
                 !all_files_text(d).contains("test-pass"),

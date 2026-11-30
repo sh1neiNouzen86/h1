@@ -80,7 +80,10 @@ fn open_tmp(path: &Path) -> io::Result<fs::File> {
 /// Opens the temporary file on non-unix platforms.
 #[cfg(not(unix))]
 fn open_tmp(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create_new(true).open(path)
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 /// An encrypted credential store backed by a single file.
@@ -320,7 +323,11 @@ mod tests {
         let file_mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(file_mode, 0o600);
         let parent = path.parent().expect("parent");
-        let dir_mode = fs::metadata(parent).expect("dir metadata").permissions().mode() & 0o777;
+        let dir_mode = fs::metadata(parent)
+            .expect("dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(dir_mode, 0o700);
     }
 
@@ -342,7 +349,6 @@ mod tests {
         let bytes = fs::read(&path).expect("read file");
         assert!(!bytes.windows(12).any(|w| w == b"s3cret-value"));
     }
-
 
     /// Merged lifecycle and error cases: round-trip, create-existing, scope-missing, open-missing, no-leftover-tmp and stale-tmp.
     #[test]
@@ -389,7 +395,9 @@ mod tests {
                     (String::from("a.x"), String::from("s3cret-value")),
                 ]
             );
-            let err = store.scope(&[("a", "x"), ("a", "nope")]).expect_err("missing scope");
+            let err = store
+                .scope(&[("a", "x"), ("a", "nope")])
+                .expect_err("missing scope");
             let msg = format!("{err}");
             match err {
                 StoreError::MissingRefs(names) => assert_eq!(names, vec![String::from("a.nope")]),
@@ -424,8 +432,14 @@ mod tests {
             store.save().expect("save over a stale tmp");
             assert!(!tmp.exists(), "tmp is renamed away");
             let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "the saved file is private even after a stale 0644 tmp");
-            assert_eq!(Store::open(&path, TEST_PASS).expect("open").get("ns", "k"), Some("v"));
+            assert_eq!(
+                mode, 0o600,
+                "the saved file is private even after a stale 0644 tmp"
+            );
+            assert_eq!(
+                Store::open(&path, TEST_PASS).expect("open").get("ns", "k"),
+                Some("v")
+            );
         }
     }
 }

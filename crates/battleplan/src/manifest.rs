@@ -235,7 +235,10 @@ mod tests {
         }
         let kept = read_events("r1");
         assert_eq!((kept.len(), kept[0].at_ms), (MAX_EVENTS, 3));
-        assert!(Manifest::list().is_empty(), "events must not look like a manifest");
+        assert!(
+            Manifest::list().is_empty(),
+            "events must not look like a manifest"
+        );
         Manifest::remove("r1").unwrap();
         assert!(read_events("r1").is_empty());
     }

@@ -844,7 +844,6 @@ mod tests {
         }
     }
 
-
     fn manual_step(argv: Vec<Templ>) -> OpenStep {
         OpenStep {
             harness: "h".to_owned(),
@@ -883,9 +882,6 @@ mod tests {
             assert!(err.contains("SECRET"), "{err}");
         }
     }
-
-
-
 
     #[test]
     fn build_errors() {
@@ -953,11 +949,6 @@ mod tests {
         }
     }
 
-
-
-
-
-
     #[test]
     fn harness_model_reference_is_substituted_now() {
         let (mut s, _) = basic();
@@ -1007,5 +998,4 @@ mod tests {
         assert_eq!(node.tools, vec!["fs".to_owned()]);
         assert_eq!(m.edges, plan.edges);
     }
-
 }

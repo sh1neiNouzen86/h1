@@ -1437,9 +1437,7 @@ pub(crate) fn run(args: AgentsArgs) -> Result<i32> {
 }
 
 #[cfg(test)]
-
 mod tests {
-
     use super::*;
 
     const PS: &str = "\
@@ -1526,537 +1524,543 @@ mod tests {
     #[test]
     fn parsing_and_detection() {
         {
-        assert_eq!(parse_etime("05:09"), Some(309));
-        assert_eq!(parse_etime("02:49:03"), Some(10_143));
-        assert_eq!(parse_etime("17-00:23:55"), Some(17 * 86_400 + 1435));
-        assert_eq!(parse_etime("nope"), None);
+            assert_eq!(parse_etime("05:09"), Some(309));
+            assert_eq!(parse_etime("02:49:03"), Some(10_143));
+            assert_eq!(parse_etime("17-00:23:55"), Some(17 * 86_400 + 1435));
+            assert_eq!(parse_etime("nope"), None);
         }
         {
-        let procs = parse_ps(PS);
-        assert_eq!(procs.len(), 13);
-        let host = procs.iter().find(|p| p.pid == 12412).unwrap();
-        assert_eq!((host.ppid, host.age_secs), (1, 10_143));
-        assert!(
-            host.command.ends_with("--no-session")
-                && host.command.contains("--title cmdr-expense (muse)")
-        );
+            let procs = parse_ps(PS);
+            assert_eq!(procs.len(), 13);
+            let host = procs.iter().find(|p| p.pid == 12412).unwrap();
+            assert_eq!((host.ppid, host.age_secs), (1, 10_143));
+            assert!(
+                host.command.ends_with("--no-session")
+                    && host.command.contains("--title cmdr-expense (muse)")
+            );
         }
         {
-        let procs = parse_ps("9301 1 00:10 0.5 pts/0 pi\n9302 1 00:10 0.5 ? pi --flag\n");
-        assert_eq!(procs.len(), 2);
-        assert_eq!(procs[0].tty.as_deref(), Some("pts/0"));
-        assert_eq!(procs[0].command, "pi");
-        assert_eq!(procs[1].tty, None);
-        assert_eq!(procs[1].command, "pi --flag");
+            let procs = parse_ps("9301 1 00:10 0.5 pts/0 pi\n9302 1 00:10 0.5 ? pi --flag\n");
+            assert_eq!(procs.len(), 2);
+            assert_eq!(procs[0].tty.as_deref(), Some("pts/0"));
+            assert_eq!(procs[0].command, "pi");
+            assert_eq!(procs[1].tty, None);
+            assert_eq!(procs[1].command, "pi --flag");
         }
 
         {
-        assert_eq!(program_of("claude"), Some(Program::Claude));
-        assert_eq!(
-            program_of("/Users/me/.local/bin/claude --chrome-native-host"),
-            None
-        );
-        assert_eq!(program_of("claude mcp serve"), None);
-        assert_eq!(program_of("pi"), Some(Program::Pi));
-        assert_eq!(
-            program_of("node /usr/lib/node_modules/opencode run"),
-            Some(Program::Opencode)
-        );
-        assert_eq!(
-            program_of("/opt/homebrew/bin/opencode run -m x"),
-            Some(Program::Opencode)
-        );
-        assert_eq!(program_of("h1 host --name x -- pi"), Some(Program::LabHost));
-        assert_eq!(program_of("h1 list"), None);
-        assert_eq!(program_of("python3 pi.py"), None);
-        assert_eq!(program_of("/Applications/Zed.app/Contents/MacOS/zed"), None);
-        }
-        {
-        let rules = builtin_rules();
-        assert_eq!(
-            detect_kind_with("python3 /home/me/.venv/lib/aider/main.py --model x", &rules)
-                .as_deref(),
-            Some("aider")
-        );
-        assert_eq!(
-            detect_kind_with(
-                "node /usr/local/lib/node_modules/@qwen-code/qwen-code/cli.js",
-                &rules
-            )
-            .as_deref(),
-            Some("qwen")
-        );
-        assert_eq!(detect_kind_with("amp chat", &rules), None);
-        assert_eq!(
-            detect_kind_with("/opt/homebrew/bin/amp chat", &rules).as_deref(),
-            Some("amp")
-        );
-        assert_eq!(detect_kind_with("goose run", &rules), None);
-        }
-        {
-        let rules = parse_harness_rules(
-            "[[harness]]\nkind = \"myagent\"\nexe_names = [\"myagent\"]\nscript_keywords = [\"myagent/run.js\"]\nexclude_argv = [\"--daemon\"]\n",
-        );
-        assert_eq!(rules.len(), 1);
-        assert_eq!(
-            detect_kind_with("myagent chat", &rules).as_deref(),
-            Some("myagent")
-        );
-        assert_eq!(
-            detect_kind_with("node /opt/tools/myagent/run.js", &rules).as_deref(),
-            Some("myagent")
-        );
-        assert_eq!(detect_kind_with("myagent --daemon", &rules), None);
-        assert!(
-            parse_harness_rules("kind = \"orphan\"\n[[harness]]\nexe_names = [\"x\"]\n").is_empty()
-        );
-        }
-        {
-        let rules = builtin_rules();
-        let cases: &[(&str, &str)] = &[
-            (
-                "claude",
-                "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-            ),
-            (
-                "pi",
-                "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
-            ),
-            ("opencode", "node /usr/lib/node_modules/opencode/bin/cli.js"),
-            ("codex", "node /usr/lib/node_modules/@openai/codex/cli.js"),
-            (
-                "gemini",
-                "node /usr/lib/node_modules/@google/gemini-cli/bundle/gemini.js",
-            ),
-            ("aider", "python3 -m aider"),
-            (
-                "cursor-agent",
-                "node /usr/lib/node_modules/cursor-agent/dist/cli.js",
-            ),
-            ("goose", "node /opt/tools/goose/dist/cli.js"),
-            ("amp", "node /usr/lib/node_modules/@sourcegraph/amp/cli.js"),
-            (
-                "crush",
-                "node /usr/lib/node_modules/@charmland/crush/cli.js",
-            ),
-            ("qwen", "bun /opt/tools/@qwen-code/qwen-code/cli.js"),
-            (
-                "kimi",
-                "node /usr/lib/node_modules/@moonshot-ai/kimi-code/cli.js",
-            ),
-            ("droid", "node /usr/lib/node_modules/droid/cli.js"),
-            ("copilot-cli", "node /usr/lib/node_modules/copilot/cli.js"),
-            ("cline", "node /usr/lib/node_modules/@cline/sdk/cli.js"),
-            (
-                "continue",
-                "node /usr/lib/node_modules/@continuedev/continue/cli.js",
-            ),
-            (
-                "cody",
-                "node /usr/lib/node_modules/@sourcegraph/cody/cli.js",
-            ),
-        ];
-        assert_eq!(rules.len(), cases.len(), "one fixture per builtin rule");
-        for (kind, command) in cases {
+            assert_eq!(program_of("claude"), Some(Program::Claude));
             assert_eq!(
-                detect_kind_with(command, &rules).as_deref(),
-                Some(*kind),
-                "{command}"
+                program_of("/Users/me/.local/bin/claude --chrome-native-host"),
+                None
+            );
+            assert_eq!(program_of("claude mcp serve"), None);
+            assert_eq!(program_of("pi"), Some(Program::Pi));
+            assert_eq!(
+                program_of("node /usr/lib/node_modules/opencode run"),
+                Some(Program::Opencode)
+            );
+            assert_eq!(
+                program_of("/opt/homebrew/bin/opencode run -m x"),
+                Some(Program::Opencode)
+            );
+            assert_eq!(program_of("h1 host --name x -- pi"), Some(Program::LabHost));
+            assert_eq!(program_of("h1 list"), None);
+            assert_eq!(program_of("python3 pi.py"), None);
+            assert_eq!(program_of("/Applications/Zed.app/Contents/MacOS/zed"), None);
+        }
+        {
+            let rules = builtin_rules();
+            assert_eq!(
+                detect_kind_with("python3 /home/me/.venv/lib/aider/main.py --model x", &rules)
+                    .as_deref(),
+                Some("aider")
+            );
+            assert_eq!(
+                detect_kind_with(
+                    "node /usr/local/lib/node_modules/@qwen-code/qwen-code/cli.js",
+                    &rules
+                )
+                .as_deref(),
+                Some("qwen")
+            );
+            assert_eq!(detect_kind_with("amp chat", &rules), None);
+            assert_eq!(
+                detect_kind_with("/opt/homebrew/bin/amp chat", &rules).as_deref(),
+                Some("amp")
+            );
+            assert_eq!(detect_kind_with("goose run", &rules), None);
+        }
+        {
+            let rules = parse_harness_rules(
+                "[[harness]]\nkind = \"myagent\"\nexe_names = [\"myagent\"]\nscript_keywords = [\"myagent/run.js\"]\nexclude_argv = [\"--daemon\"]\n",
+            );
+            assert_eq!(rules.len(), 1);
+            assert_eq!(
+                detect_kind_with("myagent chat", &rules).as_deref(),
+                Some("myagent")
+            );
+            assert_eq!(
+                detect_kind_with("node /opt/tools/myagent/run.js", &rules).as_deref(),
+                Some("myagent")
+            );
+            assert_eq!(detect_kind_with("myagent --daemon", &rules), None);
+            assert!(
+                parse_harness_rules("kind = \"orphan\"\n[[harness]]\nexe_names = [\"x\"]\n")
+                    .is_empty()
             );
         }
+        {
+            let rules = builtin_rules();
+            let cases: &[(&str, &str)] = &[
+                (
+                    "claude",
+                    "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                ),
+                (
+                    "pi",
+                    "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+                ),
+                ("opencode", "node /usr/lib/node_modules/opencode/bin/cli.js"),
+                ("codex", "node /usr/lib/node_modules/@openai/codex/cli.js"),
+                (
+                    "gemini",
+                    "node /usr/lib/node_modules/@google/gemini-cli/bundle/gemini.js",
+                ),
+                ("aider", "python3 -m aider"),
+                (
+                    "cursor-agent",
+                    "node /usr/lib/node_modules/cursor-agent/dist/cli.js",
+                ),
+                ("goose", "node /opt/tools/goose/dist/cli.js"),
+                ("amp", "node /usr/lib/node_modules/@sourcegraph/amp/cli.js"),
+                (
+                    "crush",
+                    "node /usr/lib/node_modules/@charmland/crush/cli.js",
+                ),
+                ("qwen", "bun /opt/tools/@qwen-code/qwen-code/cli.js"),
+                (
+                    "kimi",
+                    "node /usr/lib/node_modules/@moonshot-ai/kimi-code/cli.js",
+                ),
+                ("droid", "node /usr/lib/node_modules/droid/cli.js"),
+                ("copilot-cli", "node /usr/lib/node_modules/copilot/cli.js"),
+                ("cline", "node /usr/lib/node_modules/@cline/sdk/cli.js"),
+                (
+                    "continue",
+                    "node /usr/lib/node_modules/@continuedev/continue/cli.js",
+                ),
+                (
+                    "cody",
+                    "node /usr/lib/node_modules/@sourcegraph/cody/cli.js",
+                ),
+            ];
+            assert_eq!(rules.len(), cases.len(), "one fixture per builtin rule");
+            for (kind, command) in cases {
+                assert_eq!(
+                    detect_kind_with(command, &rules).as_deref(),
+                    Some(*kind),
+                    "{command}"
+                );
+            }
         }
         {
-        let rules = builtin_rules();
-        for command in [
-            "/Applications/Cursor.app/Contents/MacOS/Cursor /w",
-            "node /usr/lib/vscode/extensions/codex/dist/extensionHost.js",
-            "node /opt/tools/@modelcontextprotocol/server-filesystem/index.js /tmp",
-            "node /opt/tools/claude-mcp-server/index.js",
-            "/opt/homebrew/bin/claude --chrome-native-host",
-            "codex --version",
-            "gemini --help",
-            "opencode --version",
-            "aider --help",
-            "h1 agents --json",
-            "h1 status",
-            "/x/target/debug/h1 screen -n w1",
-            "node /usr/lib/node_modules/typescript/bin/tsserver",
-            "node /srv/app/server.js",
-            "bun run dev",
-            "crush run",
-            "droid chat",
-            "cline chat",
-            "cody chat",
-            "cn chat",
-        ] {
-            assert_eq!(detect_kind_with(command, &rules), None, "{command}");
-        }
+            let rules = builtin_rules();
+            for command in [
+                "/Applications/Cursor.app/Contents/MacOS/Cursor /w",
+                "node /usr/lib/vscode/extensions/codex/dist/extensionHost.js",
+                "node /opt/tools/@modelcontextprotocol/server-filesystem/index.js /tmp",
+                "node /opt/tools/claude-mcp-server/index.js",
+                "/opt/homebrew/bin/claude --chrome-native-host",
+                "codex --version",
+                "gemini --help",
+                "opencode --version",
+                "aider --help",
+                "h1 agents --json",
+                "h1 status",
+                "/x/target/debug/h1 screen -n w1",
+                "node /usr/lib/node_modules/typescript/bin/tsserver",
+                "node /srv/app/server.js",
+                "bun run dev",
+                "crush run",
+                "droid chat",
+                "cline chat",
+                "cody chat",
+                "cn chat",
+            ] {
+                assert_eq!(detect_kind_with(command, &rules), None, "{command}");
+            }
         }
     }
 
     #[test]
     fn build_dedup_and_host_options() {
         {
-        let procs = vec![
-            Proc {
-                pid: 500,
-                ppid: 1,
-                age_secs: 60,
-                cpu: 0.0,
-                command: "pi".into(),
-                tty: Some("ttys001".into()),
-            },
-            Proc {
-                pid: 501,
-                ppid: 500,
-                age_secs: 60,
-                cpu: 0.0,
-                command: "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
-                    .into(),
-                tty: None,
-            },
-        ];
-        let tail = |_: &str| -> Option<Tail> { None };
-        let records = build(
-            &procs,
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &tail,
-            &Me::default(),
-        );
-        let pis: Vec<&AgentRec> = records
-            .iter()
-            .filter(|r| r.kind.as_deref() == Some("pi"))
-            .collect();
-        assert_eq!(pis.len(), 1);
-        assert_eq!(pis[0].pid, Some(500));
-        assert_eq!(pis[0].tty.as_deref(), Some("ttys001"));
+            let procs = vec![
+                Proc {
+                    pid: 500,
+                    ppid: 1,
+                    age_secs: 60,
+                    cpu: 0.0,
+                    command: "pi".into(),
+                    tty: Some("ttys001".into()),
+                },
+                Proc {
+                    pid: 501,
+                    ppid: 500,
+                    age_secs: 60,
+                    cpu: 0.0,
+                    command:
+                        "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+                            .into(),
+                    tty: None,
+                },
+            ];
+            let tail = |_: &str| -> Option<Tail> { None };
+            let records = build(
+                &procs,
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &tail,
+                &Me::default(),
+            );
+            let pis: Vec<&AgentRec> = records
+                .iter()
+                .filter(|r| r.kind.as_deref() == Some("pi"))
+                .collect();
+            assert_eq!(pis.len(), 1);
+            assert_eq!(pis[0].pid, Some(500));
+            assert_eq!(pis[0].tty.as_deref(), Some("ttys001"));
         }
         {
-        let procs = parse_ps(
-            "9101 1 00:10 0.5 ttys001 claude\n9102 1 00:10 0.5 ttys002 pi\n9103 1 00:10 0.5 ttys003 opencode\n9104 1 00:10 0.5 ttys004 codex\n9105 1 00:10 0.5 ttys005 gemini\n9106 1 00:10 0.5 ttys006 aider\n9107 1 00:10 0.5 ttys007 cursor-agent chat\n9108 1 00:10 0.5 ttys008 /opt/homebrew/bin/goose session\n9109 1 00:10 0.5 ttys009 /opt/homebrew/bin/amp threads\n9110 1 00:10 0.5 ttys010 /opt/homebrew/bin/crush\n9111 1 00:10 0.5 ttys011 qwen\n9112 1 00:10 0.5 ttys012 kimi\n9113 1 00:10 0.5 ttys013 /opt/homebrew/bin/droid\n9114 1 00:10 0.5 ttys014 copilot\n9115 1 00:10 0.5 ttys015 /opt/homebrew/bin/cline\n9116 1 00:10 0.5 ttys016 /opt/homebrew/bin/cn\n9117 1 00:10 0.5 ttys017 /opt/homebrew/bin/cody\n9118 9102 00:09 0.0 ttys002 node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js\n9119 9104 00:09 0.0 ttys004 node /usr/lib/node_modules/@openai/codex/cli.js\n9120 9101 00:09 0.0 ?? /Users/me/.local/bin/claude --chrome-native-host\n9121 1 00:09 0.0 ?? node /opt/tools/@modelcontextprotocol/server-filesystem/index.js\n9122 1 00:09 0.0 ?? h1 agents --json\n9123 1 00:09 0.0 ttys018 codex --version\n",
-        );
-        let tail = |_: &str| -> Option<Tail> { None };
-        let found = build(
-            &procs,
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &tail,
-            &Me::default(),
-        );
-        let mut kinds: Vec<&str> = found.iter().filter_map(|r| r.kind.as_deref()).collect();
-        kinds.sort_unstable();
-        assert_eq!(
-            kinds,
-            vec![
-                "aider",
-                "amp",
-                "claude",
-                "cline",
-                "codex",
-                "cody",
-                "continue",
-                "copilot-cli",
-                "crush",
-                "cursor-agent",
-                "droid",
-                "gemini",
-                "goose",
-                "kimi",
-                "opencode",
-                "pi",
-                "qwen"
-            ]
-        );
-        assert_eq!(found.len(), 17, "{found:#?}");
-        assert!(
-            found
-                .iter()
-                .any(|r| r.pid == Some(9102) && r.tty.as_deref() == Some("ttys002"))
-        );
-        assert!(
-            !found
-                .iter()
-                .any(|r| r.pid == Some(9118) || r.pid == Some(9119)),
-            "same-kind children deduped"
-        );
-        assert!(
-            !found
-                .iter()
-                .any(|r| (9120..=9123).contains(&r.pid.unwrap_or_default())),
-            "false positives excluded"
-        );
+            let procs = parse_ps(
+                "9101 1 00:10 0.5 ttys001 claude\n9102 1 00:10 0.5 ttys002 pi\n9103 1 00:10 0.5 ttys003 opencode\n9104 1 00:10 0.5 ttys004 codex\n9105 1 00:10 0.5 ttys005 gemini\n9106 1 00:10 0.5 ttys006 aider\n9107 1 00:10 0.5 ttys007 cursor-agent chat\n9108 1 00:10 0.5 ttys008 /opt/homebrew/bin/goose session\n9109 1 00:10 0.5 ttys009 /opt/homebrew/bin/amp threads\n9110 1 00:10 0.5 ttys010 /opt/homebrew/bin/crush\n9111 1 00:10 0.5 ttys011 qwen\n9112 1 00:10 0.5 ttys012 kimi\n9113 1 00:10 0.5 ttys013 /opt/homebrew/bin/droid\n9114 1 00:10 0.5 ttys014 copilot\n9115 1 00:10 0.5 ttys015 /opt/homebrew/bin/cline\n9116 1 00:10 0.5 ttys016 /opt/homebrew/bin/cn\n9117 1 00:10 0.5 ttys017 /opt/homebrew/bin/cody\n9118 9102 00:09 0.0 ttys002 node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js\n9119 9104 00:09 0.0 ttys004 node /usr/lib/node_modules/@openai/codex/cli.js\n9120 9101 00:09 0.0 ?? /Users/me/.local/bin/claude --chrome-native-host\n9121 1 00:09 0.0 ?? node /opt/tools/@modelcontextprotocol/server-filesystem/index.js\n9122 1 00:09 0.0 ?? h1 agents --json\n9123 1 00:09 0.0 ttys018 codex --version\n",
+            );
+            let tail = |_: &str| -> Option<Tail> { None };
+            let found = build(
+                &procs,
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &tail,
+                &Me::default(),
+            );
+            let mut kinds: Vec<&str> = found.iter().filter_map(|r| r.kind.as_deref()).collect();
+            kinds.sort_unstable();
+            assert_eq!(
+                kinds,
+                vec![
+                    "aider",
+                    "amp",
+                    "claude",
+                    "cline",
+                    "codex",
+                    "cody",
+                    "continue",
+                    "copilot-cli",
+                    "crush",
+                    "cursor-agent",
+                    "droid",
+                    "gemini",
+                    "goose",
+                    "kimi",
+                    "opencode",
+                    "pi",
+                    "qwen"
+                ]
+            );
+            assert_eq!(found.len(), 17, "{found:#?}");
+            assert!(
+                found
+                    .iter()
+                    .any(|r| r.pid == Some(9102) && r.tty.as_deref() == Some("ttys002"))
+            );
+            assert!(
+                !found
+                    .iter()
+                    .any(|r| r.pid == Some(9118) || r.pid == Some(9119)),
+                "same-kind children deduped"
+            );
+            assert!(
+                !found
+                    .iter()
+                    .any(|r| (9120..=9123).contains(&r.pid.unwrap_or_default())),
+                "false positives excluded"
+            );
         }
         {
-        let mut rules = builtin_rules();
-        rules.extend(parse_harness_rules(
-            "[[harness]]\nkind = \"myagent\"\nexe_names = [\"myagent\"]\n",
-        ));
-        assert_eq!(
-            detect_kind_with("myagent chat", &rules).as_deref(),
-            Some("myagent")
-        );
-        assert_eq!(detect_kind_with("pi", &rules).as_deref(), Some("pi"));
-        let tail = |_: &str| -> Option<Tail> { None };
-        let procs = parse_ps("9201 1 00:10 0.5 ttys001 pi\n9202 1 00:10 0.5 ttys002 opencode\n");
-        let mut found = build(
-            &procs,
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &tail,
-            &Me::default(),
-        );
-        found.retain(|agent| agent.kind.as_deref() == Some("opencode"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].pid, Some(9202));
-        let mut custom = vec![AgentRec {
-            kind: Some("myagent".into()),
-            ..AgentRec::default()
-        }];
-        custom.retain(|agent| agent.kind.as_deref() == Some("myagent"));
-        assert_eq!(custom.len(), 1);
-        custom.retain(|agent| agent.kind.as_deref() == Some("nosuchagent"));
-        assert!(custom.is_empty());
+            let mut rules = builtin_rules();
+            rules.extend(parse_harness_rules(
+                "[[harness]]\nkind = \"myagent\"\nexe_names = [\"myagent\"]\n",
+            ));
+            assert_eq!(
+                detect_kind_with("myagent chat", &rules).as_deref(),
+                Some("myagent")
+            );
+            assert_eq!(detect_kind_with("pi", &rules).as_deref(), Some("pi"));
+            let tail = |_: &str| -> Option<Tail> { None };
+            let procs =
+                parse_ps("9201 1 00:10 0.5 ttys001 pi\n9202 1 00:10 0.5 ttys002 opencode\n");
+            let mut found = build(
+                &procs,
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &tail,
+                &Me::default(),
+            );
+            found.retain(|agent| agent.kind.as_deref() == Some("opencode"));
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].pid, Some(9202));
+            let mut custom = vec![AgentRec {
+                kind: Some("myagent".into()),
+                ..AgentRec::default()
+            }];
+            custom.retain(|agent| agent.kind.as_deref() == Some("myagent"));
+            assert_eq!(custom.len(), 1);
+            custom.retain(|agent| agent.kind.as_deref() == Some("nosuchagent"));
+            assert!(custom.is_empty());
         }
 
         {
-        let spec = parse_host(
-            "/x/h1 host --name w1 --role worker --parent mgr --model muse/muse -C 150 --title a b -- pi --provider other --model hosted",
-        );
-        assert_eq!(
-            (
-                spec.name.as_deref(),
-                spec.role.as_deref(),
-                spec.parent.as_deref(),
-                spec.model.as_deref()
-            ),
-            (Some("w1"), Some("worker"), Some("mgr"), Some("muse/muse"))
-        );
-        assert_eq!(spec.hosted_model().as_deref(), Some("other/hosted"));
-        let legacy = parse_host("h1 host -s /var/T/aws-deploy.sock -r log.jsonl -- pi");
-        assert_eq!(legacy.lab_name().as_deref(), Some("aws-deploy"));
-        let short = parse_host("h1 host -s abac-mgr -C 150 -- pi");
-        assert_eq!(short.lab_name().as_deref(), Some("abac-mgr"));
-        assert!(
-            short
-                .socket_candidates()
-                .iter()
-                .any(|p| p.to_string_lossy().ends_with("abac-mgr.sock"))
-        );
+            let spec = parse_host(
+                "/x/h1 host --name w1 --role worker --parent mgr --model muse/muse -C 150 --title a b -- pi --provider other --model hosted",
+            );
+            assert_eq!(
+                (
+                    spec.name.as_deref(),
+                    spec.role.as_deref(),
+                    spec.parent.as_deref(),
+                    spec.model.as_deref()
+                ),
+                (Some("w1"), Some("worker"), Some("mgr"), Some("muse/muse"))
+            );
+            assert_eq!(spec.hosted_model().as_deref(), Some("other/hosted"));
+            let legacy = parse_host("h1 host -s /var/T/aws-deploy.sock -r log.jsonl -- pi");
+            assert_eq!(legacy.lab_name().as_deref(), Some("aws-deploy"));
+            let short = parse_host("h1 host -s abac-mgr -C 150 -- pi");
+            assert_eq!(short.lab_name().as_deref(), Some("abac-mgr"));
+            assert!(
+                short
+                    .socket_candidates()
+                    .iter()
+                    .any(|p| p.to_string_lossy().ends_with("abac-mgr.sock"))
+            );
         }
     }
 
     #[test]
     fn records_ancestors_and_sessions() {
         {
-        let found = records(Me::default());
-        let expense = find(&found, "cmdr-expense");
-        assert_eq!(expense.kind.as_deref(), Some("pi"));
-        assert_eq!(
-            (expense.role.as_deref(), expense.parent.as_deref()),
-            (Some("commander"), Some("boss"))
-        );
-        assert_eq!(expense.model.as_deref(), Some("muse/muse"));
-        assert_eq!(
-            (expense.status.as_deref(), expense.context.as_deref()),
-            (Some("working"), Some("12.3%/400k"))
-        );
-        assert_eq!((expense.pid, expense.host_pid), (Some(12413), Some(12412)));
-        assert!(expense.managed);
-        let aws = find(&found, "aws");
-        assert_eq!(aws.kind.as_deref(), Some("claude"));
-        assert_eq!(
-            aws.session_id.as_deref(),
-            Some("74dc4afc-cccc"),
-            "the lab's Claude session is joined by pid"
-        );
-        // the hosted agents are not listed a second time
-        assert_eq!(
-            found
-                .iter()
-                .filter(|r| r.pid == Some(12413) || r.pid == Some(65060) || r.pid == Some(25040))
-                .count(),
-            3
-        );
-        assert_eq!(found.iter().filter(|r| r.managed).count(), 4);
-        assert_eq!(
-            find(&found, "abac-mgr").status.as_deref(),
-            Some("up"),
-            "a lab nobody could probe is still listed"
-        );
+            let found = records(Me::default());
+            let expense = find(&found, "cmdr-expense");
+            assert_eq!(expense.kind.as_deref(), Some("pi"));
+            assert_eq!(
+                (expense.role.as_deref(), expense.parent.as_deref()),
+                (Some("commander"), Some("boss"))
+            );
+            assert_eq!(expense.model.as_deref(), Some("muse/muse"));
+            assert_eq!(
+                (expense.status.as_deref(), expense.context.as_deref()),
+                (Some("working"), Some("12.3%/400k"))
+            );
+            assert_eq!((expense.pid, expense.host_pid), (Some(12413), Some(12412)));
+            assert!(expense.managed);
+            let aws = find(&found, "aws");
+            assert_eq!(aws.kind.as_deref(), Some("claude"));
+            assert_eq!(
+                aws.session_id.as_deref(),
+                Some("74dc4afc-cccc"),
+                "the lab's Claude session is joined by pid"
+            );
+            // the hosted agents are not listed a second time
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|r| r.pid == Some(12413)
+                        || r.pid == Some(65060)
+                        || r.pid == Some(25040))
+                    .count(),
+                3
+            );
+            assert_eq!(found.iter().filter(|r| r.managed).count(), 4);
+            assert_eq!(
+                find(&found, "abac-mgr").status.as_deref(),
+                Some("up"),
+                "a lab nobody could probe is still listed"
+            );
         }
         {
-        let found = records(Me {
-            ancestors: HashSet::from([76581]),
-            session_id: None,
-        });
-        let mine = find(&found, "ghostty commander");
-        assert!(mine.this_session && !mine.managed);
-        assert_eq!(mine.role.as_deref(), Some("this session (commander)"));
-        assert_eq!(
-            (
-                mine.model.as_deref(),
-                mine.context.as_deref(),
-                mine.last.as_deref()
-            ),
-            (
-                Some("claude-sonnet-5-5"),
-                Some("210k tok"),
-                Some("running the sweep")
-            )
-        );
-        assert_eq!(mine.status.as_deref(), Some("working"));
-        assert_eq!(
-            found[0].name.as_deref(),
-            Some("ghostty commander"),
-            "listed first"
-        );
-        let other = find(&found, "downloads-9b");
-        assert!(!other.this_session);
-        assert_eq!(
-            (other.role.as_deref(), other.status.as_deref()),
-            (Some("interactive session"), Some("idle"))
-        );
-        assert!(
-            found.iter().all(|r| r.pid != Some(80511)),
-            "the browser native host is not an agent"
-        );
+            let found = records(Me {
+                ancestors: HashSet::from([76581]),
+                session_id: None,
+            });
+            let mine = find(&found, "ghostty commander");
+            assert!(mine.this_session && !mine.managed);
+            assert_eq!(mine.role.as_deref(), Some("this session (commander)"));
+            assert_eq!(
+                (
+                    mine.model.as_deref(),
+                    mine.context.as_deref(),
+                    mine.last.as_deref()
+                ),
+                (
+                    Some("claude-sonnet-5-5"),
+                    Some("210k tok"),
+                    Some("running the sweep")
+                )
+            );
+            assert_eq!(mine.status.as_deref(), Some("working"));
+            assert_eq!(
+                found[0].name.as_deref(),
+                Some("ghostty commander"),
+                "listed first"
+            );
+            let other = find(&found, "downloads-9b");
+            assert!(!other.this_session);
+            assert_eq!(
+                (other.role.as_deref(), other.status.as_deref()),
+                (Some("interactive session"), Some("idle"))
+            );
+            assert!(
+                found.iter().all(|r| r.pid != Some(80511)),
+                "the browser native host is not an agent"
+            );
         }
         {
-        let found = records(Me {
-            ancestors: HashSet::new(),
-            session_id: Some("e41979bd-bbbb".into()),
-        });
-        assert!(find(&found, "downloads-9b").this_session);
-        assert!(!find(&found, "ghostty commander").this_session);
+            let found = records(Me {
+                ancestors: HashSet::new(),
+                session_id: Some("e41979bd-bbbb".into()),
+            });
+            assert!(find(&found, "downloads-9b").this_session);
+            assert!(!find(&found, "ghostty commander").this_session);
         }
         {
-        let found = records(Me::default());
-        let editor = found.iter().find(|r| r.pid == Some(8284)).unwrap();
-        assert_eq!(
-            (
-                editor.kind.as_deref(),
-                editor.name.as_deref(),
-                editor.role.as_deref()
-            ),
-            (Some("pi"), Some("pi (editor)"), Some("editor agent"))
-        );
-        assert_eq!(editor.status.as_deref(), Some("working"), "busy by CPU");
-        let open = found.iter().find(|r| r.pid == Some(4001)).unwrap();
-        assert_eq!(
-            (
-                open.kind.as_deref(),
-                open.model.as_deref(),
-                open.status.as_deref()
-            ),
-            (Some("opencode"), Some("opencode/big-pickle"), Some("idle"))
-        );
+            let found = records(Me::default());
+            let editor = found.iter().find(|r| r.pid == Some(8284)).unwrap();
+            assert_eq!(
+                (
+                    editor.kind.as_deref(),
+                    editor.name.as_deref(),
+                    editor.role.as_deref()
+                ),
+                (Some("pi"), Some("pi (editor)"), Some("editor agent"))
+            );
+            assert_eq!(editor.status.as_deref(), Some("working"), "busy by CPU");
+            let open = found.iter().find(|r| r.pid == Some(4001)).unwrap();
+            assert_eq!(
+                (
+                    open.kind.as_deref(),
+                    open.model.as_deref(),
+                    open.status.as_deref()
+                ),
+                (Some("opencode"), Some("opencode/big-pickle"), Some("idle"))
+            );
         }
 
         {
-        let procs = parse_ps(
-            "76581 1 01:00:00 1.0 claude\n300 76581 00:10 0.0 zsh\n301 300 00:05 0.0 h1 agents\n",
-        );
-        assert_eq!(ancestors_of(301, &procs), HashSet::from([300, 76581]));
+            let procs = parse_ps(
+                "76581 1 01:00:00 1.0 claude\n300 76581 00:10 0.0 zsh\n301 300 00:05 0.0 h1 agents\n",
+            );
+            assert_eq!(ancestors_of(301, &procs), HashSet::from([300, 76581]));
         }
         {
-        let a = parse_session_file(r#"{"pid":76581,"sessionId":"s1","cwd":"/w","name":"n","kind":"interactive","status":"busy"}"#).unwrap();
-        assert_eq!(
-            (a.pid, a.session_id.as_deref(), a.status.as_deref()),
-            (76581, Some("s1"), Some("busy"))
-        );
-        assert_eq!(
-            parse_session_file(r#"{"pid":"23317","sessionId":"s2"}"#)
-                .unwrap()
-                .pid,
-            23317
-        );
-        assert!(parse_session_file("{ broken").is_none());
-        assert_eq!(claude_status(Some("busy")), "working");
-        assert_eq!(claude_status(Some("shell")), "working");
-        assert_eq!(claude_status(Some("idle")), "idle");
-        assert_eq!(claude_status(Some("permission")), "asking");
-        assert_eq!(claude_status(None), "up");
+            let a = parse_session_file(r#"{"pid":76581,"sessionId":"s1","cwd":"/w","name":"n","kind":"interactive","status":"busy"}"#).unwrap();
+            assert_eq!(
+                (a.pid, a.session_id.as_deref(), a.status.as_deref()),
+                (76581, Some("s1"), Some("busy"))
+            );
+            assert_eq!(
+                parse_session_file(r#"{"pid":"23317","sessionId":"s2"}"#)
+                    .unwrap()
+                    .pid,
+                23317
+            );
+            assert!(parse_session_file("{ broken").is_none());
+            assert_eq!(claude_status(Some("busy")), "working");
+            assert_eq!(claude_status(Some("shell")), "working");
+            assert_eq!(claude_status(Some("idle")), "idle");
+            assert_eq!(claude_status(Some("permission")), "asking");
+            assert_eq!(claude_status(None), "up");
         }
     }
 
     #[test]
     fn tails_and_table() {
         {
-        // token-shaped strings are assembled at run time so no secret-looking literal sits in the source
-        let fake_token = ["ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat();
-        let leaky = r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Pushed with token FAKETOKEN and   spaces"}],"usage":{"input_tokens":3,"cache_read_input_tokens":200000,"cache_creation_input_tokens":400,"output_tokens":9}}}"#.replace("FAKETOKEN", &fake_token);
-        let lines = [
-            r#"{"type":"user","message":{"role":"user","content":"hello"}}"#,
-            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"older reply"}],"usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":5}}}"#,
-            &leaky,
-            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}"#,
-            "not json at all",
-        ];
-        let tail = tail_of_lines(&lines);
-        assert_eq!(tail.model.as_deref(), Some("claude-sonnet-5-5"));
-        assert_eq!(tail.tokens, Some(200_403));
-        let last = tail.last.unwrap();
-        assert!(
-            last.contains("[redacted]") && !last.contains("ghp_") && last.contains("and spaces"),
-            "{last}"
-        );
-        assert_eq!(tokens_label(200_403), "200k tok");
-        assert_eq!(tokens_label(850), "850 tok");
+            // token-shaped strings are assembled at run time so no secret-looking literal sits in the source
+            let fake_token = ["ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat();
+            let leaky = r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Pushed with token FAKETOKEN and   spaces"}],"usage":{"input_tokens":3,"cache_read_input_tokens":200000,"cache_creation_input_tokens":400,"output_tokens":9}}}"#.replace("FAKETOKEN", &fake_token);
+            let lines = [
+                r#"{"type":"user","message":{"role":"user","content":"hello"}}"#,
+                r#"{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"older reply"}],"usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":5}}}"#,
+                &leaky,
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}"#,
+                "not json at all",
+            ];
+            let tail = tail_of_lines(&lines);
+            assert_eq!(tail.model.as_deref(), Some("claude-sonnet-5-5"));
+            assert_eq!(tail.tokens, Some(200_403));
+            let last = tail.last.unwrap();
+            assert!(
+                last.contains("[redacted]")
+                    && !last.contains("ghp_")
+                    && last.contains("and spaces"),
+                "{last}"
+            );
+            assert_eq!(tokens_label(200_403), "200k tok");
+            assert_eq!(tokens_label(850), "850 tok");
         }
         {
-        assert_eq!(
-            snippet("use Bearer abcdefghijklmnop1234 now", 80),
-            "use [redacted] now"
-        );
-        let aws_key = ["AKIA", "ABCDEFGHIJKLMNOP"].concat();
-        assert_eq!(
-            snippet(&format!("key {aws_key} end"), 80),
-            "key [redacted] end"
-        );
-        let long = "word ".repeat(60);
-        assert!(snippet(&long, 30).ends_with('…') && snippet(&long, 30).chars().count() <= 30);
+            assert_eq!(
+                snippet("use Bearer abcdefghijklmnop1234 now", 80),
+                "use [redacted] now"
+            );
+            let aws_key = ["AKIA", "ABCDEFGHIJKLMNOP"].concat();
+            assert_eq!(
+                snippet(&format!("key {aws_key} end"), 80),
+                "key [redacted] end"
+            );
+            let long = "word ".repeat(60);
+            assert!(snippet(&long, 30).ends_with('…') && snippet(&long, 30).chars().count() <= 30);
         }
         {
-        let screen = " editing src/redline.ts now\n────────────\n                                  12.3%/400k (auto)   (muse) muse\n  esc to interrupt\n";
-        assert_eq!(footer_context(screen).as_deref(), Some("12.3%/400k"));
-        assert_eq!(
-            last_screen_line(screen).as_deref(),
-            Some("editing src/redline.ts now")
-        );
-        assert_eq!(footer_context("nothing here"), None);
+            let screen = " editing src/redline.ts now\n────────────\n                                  12.3%/400k (auto)   (muse) muse\n  esc to interrupt\n";
+            assert_eq!(footer_context(screen).as_deref(), Some("12.3%/400k"));
+            assert_eq!(
+                last_screen_line(screen).as_deref(),
+                Some("editing src/redline.ts now")
+            );
+            assert_eq!(footer_context("nothing here"), None);
         }
 
         {
-        let registry = registry_now(records(Me {
-            ancestors: HashSet::from([76581]),
-            session_id: None,
-        }));
-        let table = render_table(&registry);
-        assert!(table.starts_with("8 agent instances"), "{table}");
-        for needle in [
-            "◆ ghostty commander",
-            "cmdr-expense",
-            "claude",
-            "opencode",
-            "pi (editor)",
-        ] {
-            assert!(table.contains(needle), "{needle} missing in\n{table}");
-        }
-        let json = serde_json::to_value(&registry).unwrap();
-        assert!(json["generatedAt"].as_str().unwrap().ends_with('Z'));
-        assert_eq!(json["agents"].as_array().unwrap().len(), 8);
-        assert_eq!(json["agents"][0]["thisSession"], true);
-        let back: Registry = serde_json::from_value(json).unwrap();
-        assert_eq!(back.agents.len(), 8);
+            let registry = registry_now(records(Me {
+                ancestors: HashSet::from([76581]),
+                session_id: None,
+            }));
+            let table = render_table(&registry);
+            assert!(table.starts_with("8 agent instances"), "{table}");
+            for needle in [
+                "◆ ghostty commander",
+                "cmdr-expense",
+                "claude",
+                "opencode",
+                "pi (editor)",
+            ] {
+                assert!(table.contains(needle), "{needle} missing in\n{table}");
+            }
+            let json = serde_json::to_value(&registry).unwrap();
+            assert!(json["generatedAt"].as_str().unwrap().ends_with('Z'));
+            assert_eq!(json["agents"].as_array().unwrap().len(), 8);
+            assert_eq!(json["agents"][0]["thisSession"], true);
+            let back: Registry = serde_json::from_value(json).unwrap();
+            assert_eq!(back.agents.len(), 8);
         }
         {
-        assert_eq!(civil_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(civil_utc(1_793_685_967), "2026-11-03T06:06:07Z");
+            assert_eq!(civil_utc(0), "1970-01-01T00:00:00Z");
+            assert_eq!(civil_utc(1_793_685_967), "2026-11-03T06:06:07Z");
         }
     }
-
 }

@@ -70,7 +70,11 @@ fn two_runs_share_a_port_range_without_collisions() {
         }
     }
     let all: HashSet<u16> = a_ports.iter().chain(&b_ports).copied().collect();
-    assert_eq!(all.len(), 6, "step 1: six allocations must be distinct: {all:?}");
+    assert_eq!(
+        all.len(),
+        6,
+        "step 1: six allocations must be distinct: {all:?}"
+    );
     assert_eq!(a_ports.len(), 3, "step 1: run A must have 3 ports");
     assert_eq!(b_ports.len(), 3, "step 1: run B must have 3 ports");
 
@@ -129,8 +133,14 @@ fn two_runs_share_a_port_range_without_collisions() {
             "step 4: ports list missing claimed port {port}: {out}"
         );
     }
-    assert!(out.contains(run_a), "step 4: ports list missing {run_a}: {out}");
-    assert!(out.contains(run_b), "step 4: ports list missing {run_b}: {out}");
+    assert!(
+        out.contains(run_a),
+        "step 4: ports list missing {run_a}: {out}"
+    );
+    assert!(
+        out.contains(run_b),
+        "step 4: ports list missing {run_b}: {out}"
+    );
 
     // 5. Check on one of A's ports: exit 1, mentions flow-run-a.
     let (ok, out, err) = sb.h1(&["ports", "check", &a_ports[0].to_string()]);
@@ -203,7 +213,10 @@ fn two_runs_share_a_port_range_without_collisions() {
         "--range",
         &single_range,
     ]);
-    assert!(ok, "step 8: first alloc in {single_range} failed: {out} {err}");
+    assert!(
+        ok,
+        "step 8: first alloc in {single_range} failed: {out} {err}"
+    );
     assert_eq!(
         out.trim().parse::<u16>(),
         Ok(p),

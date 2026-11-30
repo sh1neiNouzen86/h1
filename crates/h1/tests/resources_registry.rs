@@ -269,6 +269,9 @@ fn alloc_port_refuses_a_port_another_run_claimed() {
     let (_, ok) = h1(h1_dir.path(), &["alloc", "port", "41999", "--run", "r1"]);
     assert!(ok, "a run may claim its own port again");
     let (listing, _) = h1(h1_dir.path(), &["resources", "--run", "r2"]);
-    assert!(listing.contains("no resources"), "the refused claim recorded nothing: {listing}");
+    assert!(
+        listing.contains("no resources"),
+        "the refused claim recorded nothing: {listing}"
+    );
     let _ = h1(h1_dir.path(), &["release"]);
 }

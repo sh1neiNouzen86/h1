@@ -375,5 +375,4 @@ mod tests {
         let back: Entry = serde_json::from_str(&json).unwrap();
         assert_eq!(back, renewable);
     }
-
 }

@@ -73,7 +73,8 @@ fn status_follows_the_store_file() {
     let work = tempfile::tempdir().expect("work dir");
     let bp = work.path().join("team.bp");
     let bp_arg = bp.to_str().expect("utf-8 path");
-    let status = |env: &[(&str, &str)]| h1(run.path(), cfg.path(), env, &["vault", "status", bp_arg]);
+    let status =
+        |env: &[(&str, &str)]| h1(run.path(), cfg.path(), env, &["vault", "status", bp_arg]);
 
     // (a) default location, no store yet: not ready, and it says where it looked.
     write_bp(&bp, "");
@@ -91,9 +92,15 @@ fn status_follows_the_store_file() {
     assert!(ok, "b: secret init failed:\n{out}");
     let (ok, out) = status(&[]);
     assert!(ok, "b: an existing store is ready:\n{out}");
-    assert!(out.contains("vault main (store): ready"), "b: ready line:\n{out}");
+    assert!(
+        out.contains("vault main (store): ready"),
+        "b: ready line:\n{out}"
+    );
     assert!(!out.contains("not ready"), "b: not 'not ready':\n{out}");
-    assert!(!out.contains("test-pass"), "b: the passphrase must never be printed:\n{out}");
+    assert!(
+        !out.contains("test-pass"),
+        "b: the passphrase must never be printed:\n{out}"
+    );
 
     // (c) a custom `path`, relative to the .bp file: missing, then present.
     write_bp(&bp, r#"  path = "custom/s.age""#);
@@ -106,19 +113,36 @@ fn status_follows_the_store_file() {
     );
     std::fs::create_dir_all(work.path().join("custom")).expect("custom dir");
     let custom_arg = custom.to_str().expect("utf-8 path");
-    let (ok, out) = h1(run.path(), cfg.path(), &[], &["secret", "--store", custom_arg, "init"]);
+    let (ok, out) = h1(
+        run.path(),
+        cfg.path(),
+        &[],
+        &["secret", "--store", custom_arg, "init"],
+    );
     assert!(ok, "c: secret init --store failed:\n{out}");
     let (ok, out) = status(&[]);
     assert!(ok, "c: a custom store is ready:\n{out}");
-    assert!(out.contains("vault main (store): ready"), "c: ready line:\n{out}");
+    assert!(
+        out.contains("vault main (store): ready"),
+        "c: ready line:\n{out}"
+    );
 
     // (d) no `path` line: $H1_STORE decides, and without it the (now absent) default is not ready.
     write_bp(&bp, "");
     std::fs::remove_file(&default_store).expect("remove default store");
     let (ok, out) = status(&[("H1_STORE", custom_arg)]);
     assert!(ok, "d: $H1_STORE points at an existing store:\n{out}");
-    assert!(out.contains("vault main (store): ready"), "d: ready line:\n{out}");
+    assert!(
+        out.contains("vault main (store): ready"),
+        "d: ready line:\n{out}"
+    );
     let (ok, out) = status(&[]);
-    assert!(!ok, "d: without $H1_STORE the default is missing again:\n{out}");
-    assert!(!out.contains("test-pass"), "d: the passphrase must never be printed:\n{out}");
+    assert!(
+        !ok,
+        "d: without $H1_STORE the default is missing again:\n{out}"
+    );
+    assert!(
+        !out.contains("test-pass"),
+        "d: the passphrase must never be printed:\n{out}"
+    );
 }
