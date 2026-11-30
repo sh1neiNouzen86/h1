@@ -1,0 +1,63 @@
+battleplan 1
+
+// demo.bp - harmless: try h1 up with no agent installed.
+// The hosted program is plain cat, every lab is detached, and no
+// command ever runs a model; system_one still needs a fallback
+// label, so a single small model block is declared.
+
+defaults {
+  model_policy = "system-one"
+  sandbox = "local"
+}
+
+provider "anthropic" {
+  type = "anthropic"
+}
+
+model "haiku" {
+  provider = "anthropic"
+  id = "claude-haiku-5-5"
+  capabilities = ["chat"]
+}
+
+system_one {
+  fallback = "haiku"
+}
+
+harness "alpha" {
+  kind = "h1"
+  role = "demo"
+  model = "system-one"
+  open {
+    command = ["cat"]
+    detached = true
+  }
+}
+
+harness "beta" {
+  kind = "h1"
+  role = "demo"
+  parent = "alpha"
+  model = "system-one"
+  open {
+    command = ["cat"]
+    detached = true
+  }
+}
+
+harness "gamma" {
+  kind = "h1"
+  role = "demo"
+  parent = "alpha"
+  model = "system-one"
+  open {
+    command = ["cat"]
+    detached = true
+  }
+}
+
+team "demo" {
+  root = "alpha"
+  members = ["beta", "gamma"]
+  graph = true
+}

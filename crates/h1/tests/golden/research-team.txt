@@ -1,0 +1,17 @@
+=== check ===
+ok: 4 harnesses, 1 teams
+=== plan ===
+# harness planner: anthropic/claude-sonnet-5-5 (pinned: pinned in examples/research-team.bp:48)
+h1 open -n planner --role planner --model anthropic/claude-sonnet-5-5 -C 140 -R 40 -- pi --provider claude-cli --model claude-sonnet-5-5 --no-session
+# harness researcher: anthropic/claude-sonnet-5-5 (via system-one STUDENT: validated student proposal; level 0)
+h1 open -n researcher --role researcher --parent planner --model anthropic/claude-sonnet-5-5 --cwd ./work -- pi --provider claude-cli --model claude-sonnet-5-5 --no-session
+# harness builder: anthropic/claude-haiku-5-5 (via system-one R3: validator fallback: strict constraints)
+h1 open -n builder --role builder --parent planner --model anthropic/claude-haiku-5-5 --cwd ./work -- pi --provider claude-cli --model claude-haiku-5-5 --no-session
+# harness reviewer: anthropic/claude-haiku-5-5 (via system-one R3: validator fallback: strict constraints)
+h1 open -n reviewer --role reviewer --parent planner --model anthropic/claude-haiku-5-5 --cwd ./work -- pi --provider claude-cli --model claude-haiku-5-5 --no-session
+=== graph ===
+team research (root planner)
+planner  [planner]  anthropic/claude-sonnet-5-5  (pinned)
+├─▶ researcher  [researcher]  anthropic/claude-sonnet-5-5  (system-one STUDENT)
+├─▶ builder  [builder]  anthropic/claude-haiku-5-5  (system-one R3)
+└─▶ reviewer  [reviewer]  anthropic/claude-haiku-5-5  (system-one R3)

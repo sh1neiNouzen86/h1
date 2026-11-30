@@ -1,0 +1,101 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Graphspec",
+  "scopeName": "source.bp",
+  "fileTypes": ["bp"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#header" },
+    { "include": "#block-label" },
+    { "include": "#keyword" },
+    { "include": "#constant" },
+    { "include": "#number" },
+    { "include": "#string-raw" },
+    { "include": "#string" },
+    { "include": "#reference" },
+    { "include": "#key" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "//[^\\n]*",
+      "name": "comment.line.double-slash.bp"
+    },
+    "header": {
+      "match": "^\\s*(battleplan)\\s+(\\d+)\\b",
+      "captures": {
+        "1": { "name": "keyword.control.header.bp" },
+        "2": { "name": "constant.numeric.version.bp" }
+      }
+    },
+    "block-label": {
+      "match": "\\b(variable|defaults|provider|model|system_one|image|api|harness|team|workflow|output|vault)\\s+(\u0022)([^\u0022]*)(\u0022)",
+      "captures": {
+        "1": { "name": "keyword.other.block.bp" },
+        "2": { "name": "punctuation.definition.string.begin.bp" },
+        "3": { "name": "entity.name.type.block.bp" },
+        "4": { "name": "punctuation.definition.string.end.bp" }
+      }
+    },
+    "keyword": {
+      "match": "\\b(variable|defaults|provider|model|system_one|image|api|harness|team|workflow|output|vault|open)\\b",
+      "name": "keyword.other.block.bp"
+    },
+    "constant": {
+      "match": "\\b(true|false|null)\\b",
+      "name": "constant.language.bp"
+    },
+    "number": {
+      "match": "\\b\\d+(\\.\\d+)?\\b",
+      "name": "constant.numeric.bp"
+    },
+    "string-raw": {
+      "begin": "`",
+      "end": "`",
+      "name": "string.quoted.backtick.bp",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.bp" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.bp" } }
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.bp",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.bp" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.bp" } },
+      "patterns": [
+        { "include": "#interpolation" },
+        { "match": "\\\\.", "name": "constant.character.escape.bp" }
+      ]
+    },
+    "interpolation": {
+      "begin": "\\$\\{",
+      "end": "\\}",
+      "name": "variable.other.interpolation.bp",
+      "beginCaptures": { "0": { "name": "punctuation.definition.interpolation.begin.bp" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.interpolation.end.bp" } },
+      "patterns": [
+        { "match": "\\b(env|var|harnesses|vault)\\b", "name": "support.variable.bp" },
+        { "match": "[A-Za-z_][A-Za-z0-9_-]*", "name": "variable.other.bp" },
+        { "match": "\\.", "name": "punctuation.accessor.bp" }
+      ]
+    },
+    "reference": {
+      "match": "\\b(env|var|harnesses|vault)(\\.)([A-Za-z_][A-Za-z0-9_-]*)((\\.)([A-Za-z_][A-Za-z0-9_-]*))?",
+      "captures": {
+        "1": { "name": "support.variable.bp" },
+        "2": { "name": "punctuation.accessor.bp" },
+        "3": { "name": "variable.other.reference.bp" },
+        "5": { "name": "punctuation.accessor.bp" },
+        "6": { "name": "variable.other.reference.bp" }
+      }
+    },
+    "key": {
+      "match": "[A-Za-z_][A-Za-z0-9_-]*(?=\\s*=)",
+      "name": "variable.other.key.bp"
+    },
+    "punctuation": {
+      "match": "[{}[\\],=]",
+      "name": "punctuation.bp"
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "team": "default",
+  "source": "examples/renewable-team.bp",
+  "root": "commander",
+  "prefix": null,
+  "nodes": [
+    {
+      "name": "commander",
+      "harness": "commander",
+      "role": "commander",
+      "parent": null,
+      "requested_model": "system-one",
+      "model": null,
+      "model_label": null,
+      "model_status": "pending",
+      "tools": [],
+      "cwd": null,
+      "env": [],
+      "open_command": "h1 open -n commander --role commander --model system-one -C 140 -R 40 -- pi --provider claude-cli --model system-one --no-session"
+    },
+    {
+      "name": "builder",
+      "harness": "builder",
+      "role": "builder",
+      "parent": "commander",
+      "requested_model": "system-one",
+      "model": null,
+      "model_label": null,
+      "model_status": "pending",
+      "tools": [],
+      "cwd": "./work",
+      "env": [],
+      "open_command": "h1 open -n builder --role builder --parent commander --model system-one --cwd ./work --brief briefs/builder.md --resume-log status/builder.log --auto-rearm -- pi --provider claude-cli --model system-one --no-session"
+    }
+  ],
+  "edges": [
+    {
+      "from": "commander",
+      "to": "builder",
+      "kind": "parent"
+    }
+  ],
+  "warnings": [
+    {
+      "severity": "warn",
+      "code": "missing_cwd",
+      "node": "builder",
+      "message": "cwd \"./work\" does not exist"
+    }
+  ]
+}
