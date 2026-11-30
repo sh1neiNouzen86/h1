@@ -1236,7 +1236,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn typing_is_one_write_unless_paced() {
+    fn commands_helpers() {
+        {
         let plain = TypingArgs::default().resolve();
         assert_eq!(plain.chunk, 0);
         assert!(plain.enter_delay.is_zero());
@@ -1260,18 +1261,14 @@ mod tests {
             (custom.chunk, custom.pause, custom.enter_delay),
             (10, Duration::from_millis(5), Duration::ZERO)
         );
-    }
-
-    #[test]
-    fn durations_are_short_and_readable() {
+        }
+        {
         assert_eq!(human_duration(900), "0s");
         assert_eq!(human_duration(12_300), "12s");
         assert_eq!(human_duration(125_000), "2m 5s");
         assert_eq!(human_duration(3_900_000), "1h 5m");
-    }
-
-    #[test]
-    fn a_file_loses_only_its_final_line_break() {
+        }
+        {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("brief.txt");
         fs::write(&path, "line one\r\nline two\r\n\r\n").unwrap();
@@ -1281,10 +1278,8 @@ mod tests {
         );
         assert_eq!(text_argument("typed", &None).unwrap(), "typed");
         assert!(text_argument("", &Some(directory.path().join("missing.txt"))).is_err());
-    }
-
-    #[test]
-    fn a_ticking_digit_does_not_make_a_screen_new() {
+        }
+        {
         let idle = "report done\nusage 12%  resets in 3h17\n";
         let later = "report done\nusage 13%  resets in 3h16\n";
         assert_eq!(screen_signature(idle), screen_signature(later));
@@ -1293,25 +1288,19 @@ mod tests {
             screen_signature("a new report\nusage 12%  resets in 3h17\n")
         );
         assert_ne!(screen_signature(idle), screen_signature(""));
-    }
-
-    #[test]
-    fn pad_shortens_with_an_ellipsis() {
+        }
+        {
         assert_eq!(pad("abc", 5), "abc  ");
         assert_eq!(pad("abcdefgh", 5), "abcd…");
-    }
-
-    #[test]
-    fn quiet_time_restarts_when_the_screen_changes() {
+        }
+        {
         let mut quiet = Quiet::new();
         quiet.observe("a");
         thread::sleep(Duration::from_millis(30));
         assert!(quiet.observe("a") >= 25);
         assert!(quiet.observe("b") < 25);
-    }
-
-    #[test]
-    fn rearm_fires_once_on_a_fresh_stall_for_flagged_sessions() {
+        }
+        {
         // Working -> Stalled, entry allows it, not yet fired, flag on: fire.
         assert!(should_rearm(
             Some(State::Working),
@@ -1352,5 +1341,6 @@ mod tests {
             false,
             false
         ));
+        }
     }
 }

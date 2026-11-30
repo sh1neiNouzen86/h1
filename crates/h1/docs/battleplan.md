@@ -1,4 +1,4 @@
-# Graphspec (.bp) Vault — version 1
+# Battleplan (.bp) Vault — version 1
 
 Independent declarative format. Not YAML. Not HCL. Own grammar.
 
@@ -290,7 +290,7 @@ Lexer and parser errors stop at the first problem; resolve and schema errors are
 
 ## Run manifest
 
-`h1 up` writes one JSON manifest per run, before opening any lab, so the console and lab-gui can show planned nodes. It lives next to h1's session data, under a `graphs` directory: the base is `$H1_DIR` when set, else the same base h1 uses for its sessions (`$LOCALAPPDATA/h1/sessions` on Windows, else `$XDG_RUNTIME_DIR` or `$TMPDIR` or the system temp dir, joined with `h1`), plus `/graphs` (`src/manifest.rs`: `dir()` / `path_for(run)`). The file is `<graphs>/<run>.json`, written atomically (temp file in the same directory, then rename). Readers: the h1 console (Graphspec overlay) and lab-gui. Writer: only `h1 up`.
+`h1 up` writes one JSON manifest per run, before opening any lab, so the console and lab-gui can show planned nodes. It lives next to h1's session data, under a `graphs` directory: the base is `$H1_DIR` when set, else the same base h1 uses for its sessions (`$LOCALAPPDATA/h1/sessions` on Windows, else `$XDG_RUNTIME_DIR` or `$TMPDIR` or the system temp dir, joined with `h1`), plus `/graphs` (`src/manifest.rs`: `dir()` / `path_for(run)`). The file is `<graphs>/<run>.json`, written atomically (temp file in the same directory, then rename). Readers: the h1 console (Battleplan overlay) and lab-gui. Writer: only `h1 up`.
 
 Top-level fields: `version`, `run` (run id), `team`, `source` (the `.bp` path), `root` (root session name), `created_ms`, `trace_dir` (or `null`), `nodes`, `edges`. Each node: `name` (session name), `harness` (label), `role`, `parent` (session name or `null`), `requested_model` (as written), `model` (resolved model id), `model_label`, `pick` (`via`, `rule`, `reason`, `degraded_level`), `tools`. Each edge: `from`, `to`, `kind` (parent or member, per Semantics).
 
@@ -355,7 +355,7 @@ commander -> builder (parent)
 
 ## Editor support and examples
 
-This package ships editor support for the graphspec / battleplan language under `editors/`:
+This package ships editor support for the battleplan language under `editors/`:
 
 - `editors/battleplan.tmLanguage.json` — TextMate grammar. Declaration keywords (`variable`, `defaults`, `provider`, `model`, `system_one`, `image`, `api`, `harness`, `team`, `workflow`, `output`) are scoped as declarations, and the quoted name following a declaration keyword is scoped as an entity name; strings, comments, numbers, and operators use the standard scopes documented in `editors/README.md`.
 - `editors/language-configuration.json` — bracket, auto-closing, and comment configuration for editors that consume VS Code-style language configurations.
@@ -532,10 +532,15 @@ harness "worker" {
 | `bitwarden` | available | A Bitwarden item, read with `bw get`, in one of the forms `item` (its password), `item/username`, `item/password`, `item/notes`, `item/uri` or `item/totp`, or `item#custom` (a custom field). |
 | `bitwarden-secrets` | available | A Bitwarden Secrets Manager secret id, read with `bws secret get`; the value is the `value` field of its JSON output. |
 | `keychain` | available | A macOS Keychain service name, read with `security find-generic-password -w`; `account` distinguishes entries that share a service. |
+| `store` | available | `NAMESPACE.KEY` in h1's own age-encrypted store. The file is `path` when set, else `H1_STORE`, else `<config dir>/store.age`; the passphrase comes from `H1_STORE_PASSPHRASE` (`h1 secret init` creates a store). |
 
 | `plugin` | available | Whatever the helper `h1-vault-<plugin>` understands as its first argument; see "Vault plugins" below. |
 
-All eight are adapters in this build, behind the same block and the same `${vault.NAME.KEY}` references, so a file changes backends by changing `provider` (and the reference forms in `secrets`), never by changing the places that use the secret.
+All nine are adapters in this build, behind the same block and the same `${vault.NAME.KEY}` references, so a file changes backends by changing `provider` (and the reference forms in `secrets`), never by changing the places that use the secret.
+
+## The `store` provider
+
+With `provider = "store"`, h1 reads from its own age-encrypted store instead of an external program. A `secrets` value is `NAMESPACE.KEY`; the store file is `path` when set, else `H1_STORE`, else `<config dir>/store.age`, and the passphrase comes from `H1_STORE_PASSPHRASE`. The store is opened once per path and kept in memory for the run; a missing passphrase or a reference not in the store stops the run, like any other provider failure.
 
 ## Vault plugins
 

@@ -412,48 +412,17 @@ pub(crate) fn close(a: CloseArgs) -> Result<i32> {
 mod tests {
     use super::*;
     #[test]
-    fn marker_requires_line_prefix_type_and_nonempty_payload() {
+    fn markers_home_and_prompt_window() {
         let re = marker_regex();
         assert!(re.is_match(" LAB-DONE result"));
         assert!(re.is_match("\tLAB-BLOCKED reason"));
         assert!(re.is_match("LAB-CHECKPOINT x"));
         assert!(!re.is_match("prefix LAB-DONE result"));
         assert!(!re.is_match("LAB-DONE"));
-    }
-    #[test]
-    fn home_prefers_h1_home_over_legacy_labctl_home() {
-        assert_eq!(
-            home_from(
-                Some("/tmp/h1-home".into()),
-                Some("/tmp/labctl-home".into()),
-                Some("/tmp/home".into()),
-            ),
-            PathBuf::from("/tmp/h1-home")
-        );
-        assert_eq!(
-            home_from(
-                None,
-                Some("/tmp/labctl-home".into()),
-                Some("/tmp/home".into()),
-            ),
-            PathBuf::from("/tmp/labctl-home")
-        );
-    }
-    #[test]
-    fn stale_markers_before_latest_prompt_are_ignored() {
-        let current = after_last_prompt(
-            "LAB-DONE old\nquestion\nLAB-CHECKPOINT new",
-            Some("question"),
-        );
-        assert_eq!(
-            marker_regex()
-                .captures(&current)
-                .unwrap()
-                .get(1)
-                .unwrap()
-                .as_str(),
-            "CHECKPOINT"
-        );
+        assert_eq!(home_from(Some("/tmp/h1-home".into()), Some("/tmp/labctl-home".into()), Some("/tmp/home".into())), PathBuf::from("/tmp/h1-home"));
+        assert_eq!(home_from(None, Some("/tmp/labctl-home".into()), Some("/tmp/home".into())), PathBuf::from("/tmp/labctl-home"));
+        let current = after_last_prompt("LAB-DONE old\nquestion\nLAB-CHECKPOINT new", Some("question"));
+        assert_eq!(marker_regex().captures(&current).unwrap().get(1).unwrap().as_str(), "CHECKPOINT");
         assert!(after_last_prompt("LAB-DONE old", Some("missing")).is_empty());
     }
 }

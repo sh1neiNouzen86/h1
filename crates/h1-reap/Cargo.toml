@@ -1,0 +1,8 @@
+[package]
+name = "h1-reap"
+version = "0.1.0"
+edition = "2024"
+description = "Session lifecycle verdicts (finished, failed) and run budgets for h1"
+license = "MIT"
+
+[dependencies]

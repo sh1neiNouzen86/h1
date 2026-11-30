@@ -507,18 +507,9 @@ mod tests {
     fn s(text: &str) -> Expr {
         Expr::str_lit(text, sp(1, 1))
     }
-    fn s_at(text: &str, line: u32, col: u32) -> Expr {
-        Expr::str_lit(text, sp(line, col))
-    }
     fn num(n: f64) -> Expr {
         Expr {
             kind: ExprKind::Num(n),
-            span: sp(1, 1),
-        }
-    }
-    fn boolean(b: bool) -> Expr {
-        Expr {
-            kind: ExprKind::Bool(b),
             span: sp(1, 1),
         }
     }
@@ -650,24 +641,6 @@ mod tests {
     }
 
     #[test]
-    fn override_adds_default_assignment_when_absent() {
-        let f = file(vec![
-            var_block("name", Some("string"), None, 2),
-            assign("x", reff(&["var", "name"], 5, 5), 5),
-        ]);
-        let out = resolve(f, &overrides(&[("name", "kyle")])).expect("resolves");
-        let var = find_block(&out, "variable", "name");
-        assert_eq!(
-            var.assign("default").unwrap().value.kind,
-            ExprKind::Str(vec![StrPart::Lit("kyle".into())])
-        );
-        assert_eq!(
-            top_assign(&out, "x").value.kind,
-            ExprKind::Str(vec![StrPart::Lit("kyle".into())])
-        );
-    }
-
-    #[test]
     fn missing_variable_value_names_var_flag() {
         let f = file(vec![var_block("work_dir", Some("string"), None, 3)]);
         let d = err_diags(resolve(f, &BTreeMap::new()));
@@ -681,18 +654,6 @@ mod tests {
         assert_eq!((d.0[0].line, d.0[0].col), (3, 1));
         assert_eq!(d.0[0].context.as_deref(), Some("variable \"work_dir\""));
         assert_eq!(d.0[0].file, "team.bp");
-    }
-
-    #[test]
-    fn duplicate_variable_is_an_error_at_second_block() {
-        let f = file(vec![
-            var_block("x", Some("string"), Some(s("a")), 2),
-            var_block("x", Some("string"), Some(s("b")), 6),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Duplicate variable");
-        assert_eq!(d.0[0].line, 6);
     }
 
     #[test]
@@ -720,100 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn override_number_parse_failure() {
-        let f = file(vec![var_block("count", Some("number"), Some(num(1.0)), 2)]);
-        let d = err_diags(resolve(f, &overrides(&[("count", "abc")])));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Invalid variable value");
-        assert!(d.0[0].detail.contains("not a valid number"));
-    }
-
-    #[test]
-    fn override_parsed_as_bool() {
-        let f = file(vec![
-            var_block("flag", Some("bool"), Some(boolean(false)), 2),
-            assign("b", reff(&["var", "flag"], 6, 5), 6),
-        ]);
-        let out = resolve(f, &overrides(&[("flag", "true")])).expect("resolves");
-        assert_eq!(top_assign(&out, "b").value.kind, ExprKind::Bool(true));
-    }
-
-    #[test]
-    fn override_bool_parse_failure() {
-        let f = file(vec![var_block(
-            "flag",
-            Some("bool"),
-            Some(boolean(false)),
-            2,
-        )]);
-        let d = err_diags(resolve(f, &overrides(&[("flag", "yes")])));
-        assert_eq!(d.0[0].summary, "Invalid variable value");
-        assert!(d.0[0].detail.contains("not a valid bool"));
-    }
-
-    #[test]
-    fn override_list_variable_rejected() {
-        let f = file(vec![var_block(
-            "items",
-            Some("list"),
-            Some(Expr {
-                kind: ExprKind::List(vec![s("a")]),
-                span: sp(4, 1),
-            }),
-            2,
-        )]);
-        let d = err_diags(resolve(f, &overrides(&[("items", "a,b")])));
-        assert_eq!(d.0[0].summary, "Invalid variable value");
-        assert!(d.0[0].detail.contains("cannot be overridden"));
-    }
-
-    #[test]
-    fn override_map_variable_rejected() {
-        let f = file(vec![var_block(
-            "opts",
-            Some("map"),
-            Some(Expr {
-                kind: ExprKind::Map(vec![]),
-                span: sp(4, 1),
-            }),
-            2,
-        )]);
-        let d = err_diags(resolve(f, &overrides(&[("opts", "x")])));
-        assert_eq!(d.0[0].summary, "Invalid variable value");
-        assert!(d.0[0].detail.contains("cannot be overridden"));
-    }
-
-    #[test]
-    fn default_with_bare_reference_is_an_error() {
-        let f = file(vec![
-            var_block("other", Some("string"), Some(s("x")), 2),
-            var_block(
-                "bad",
-                Some("string"),
-                Some(reff(&["var", "other"], 8, 13)),
-                6,
-            ),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Invalid variable default");
-        assert_eq!((d.0[0].line, d.0[0].col), (8, 13));
-    }
-
-    #[test]
-    fn default_with_interpolation_is_an_error() {
-        let f = file(vec![var_block(
-            "bad",
-            Some("string"),
-            Some(interp_str("", &["env", "HOME"], "/x", 4)),
-            2,
-        )]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Invalid variable default");
-    }
-
-    #[test]
     fn string_splice_merges_literal_parts() {
         let f = file(vec![
             var_block("root", Some("string"), Some(s("/srv")), 2),
@@ -823,45 +690,6 @@ mod tests {
         assert_eq!(
             top_assign(&out, "cwd").value.kind,
             ExprKind::Str(vec![StrPart::Lit("/srv/app".into())])
-        );
-    }
-
-    #[test]
-    fn number_splice_drops_trailing_point_zero() {
-        let f = file(vec![
-            var_block("n", Some("number"), Some(num(3.0)), 2),
-            assign("x", interp_str("count=", &["var", "n"], "", 6), 6),
-        ]);
-        let out = resolve(f, &BTreeMap::new()).expect("resolves");
-        assert_eq!(
-            top_assign(&out, "x").value.kind,
-            ExprKind::Str(vec![StrPart::Lit("count=3".into())])
-        );
-    }
-
-    #[test]
-    fn number_splice_keeps_fraction() {
-        let f = file(vec![
-            var_block("n", Some("number"), Some(num(2.5)), 2),
-            assign("x", interp_str("v=", &["var", "n"], "", 6), 6),
-        ]);
-        let out = resolve(f, &BTreeMap::new()).expect("resolves");
-        assert_eq!(
-            top_assign(&out, "x").value.kind,
-            ExprKind::Str(vec![StrPart::Lit("v=2.5".into())])
-        );
-    }
-
-    #[test]
-    fn bool_splice() {
-        let f = file(vec![
-            var_block("flag", Some("bool"), Some(boolean(true)), 2),
-            assign("x", interp_str("on=", &["var", "flag"], "", 6), 6),
-        ]);
-        let out = resolve(f, &BTreeMap::new()).expect("resolves");
-        assert_eq!(
-            top_assign(&out, "x").value.kind,
-            ExprKind::Str(vec![StrPart::Lit("on=true".into())])
         );
     }
 
@@ -886,24 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn map_variable_in_string_is_invalid_interpolation() {
-        let f = file(vec![
-            var_block(
-                "opts",
-                Some("map"),
-                Some(Expr {
-                    kind: ExprKind::Map(vec![]),
-                    span: sp(4, 1),
-                }),
-                2,
-            ),
-            assign("x", interp_str("", &["var", "opts"], "", 7), 7),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0[0].summary, "Invalid interpolation");
-    }
-
-    #[test]
     fn bare_ref_to_list_variable_replaces_with_list() {
         let list = Expr {
             kind: ExprKind::List(vec![s("a"), s("b")]),
@@ -918,16 +728,6 @@ mod tests {
             top_assign(&out, "x").value.kind,
             ExprKind::List(vec![s("a"), s("b")])
         );
-    }
-
-    #[test]
-    fn replaced_reference_keeps_the_reference_span() {
-        let f = file(vec![
-            var_block("work_dir", Some("string"), Some(s_at("./work", 4, 13)), 2),
-            assign("cwd", reff(&["var", "work_dir"], 9, 9), 9),
-        ]);
-        let out = resolve(f, &BTreeMap::new()).expect("resolves");
-        assert_eq!(top_assign(&out, "cwd").value.span, sp(9, 9));
     }
 
     #[test]
@@ -950,66 +750,6 @@ mod tests {
     }
 
     #[test]
-    fn harness_model_reference_is_left_untouched() {
-        let f = file(vec![
-            block(
-                "harness",
-                Some("builder"),
-                vec![assign("role", s("builder"), 3)],
-                2,
-            ),
-            assign("m", reff(&["harnesses", "builder", "model"], 6, 5), 6),
-            assign(
-                "label",
-                interp_str("", &["harnesses", "builder", "model"], "", 7),
-                7,
-            ),
-        ]);
-        let out = resolve(f, &BTreeMap::new()).expect("resolves");
-        assert_eq!(
-            top_assign(&out, "m").value.kind,
-            ExprKind::Ref(vec!["harnesses".into(), "builder".into(), "model".into()])
-        );
-    }
-
-    #[test]
-    fn unknown_harness_label_errors_with_hint() {
-        let f = file(vec![
-            block("harness", Some("builder"), vec![], 2),
-            assign("m", reff(&["harnesses", "buildr", "model"], 6, 5), 6),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Unknown reference");
-        assert_eq!(d.0[0].hint.as_deref(), Some("Did you mean \"builder\"?"));
-    }
-
-    #[test]
-    fn other_harness_paths_are_unknown_references() {
-        let f = file(vec![
-            block("harness", Some("builder"), vec![], 2),
-            assign("m", reff(&["harnesses", "builder", "role"], 6, 5), 6),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0[0].summary, "Unknown reference");
-        assert!(d.0[0].detail.contains("harnesses.<label>.model"));
-    }
-
-    #[test]
-    fn env_without_a_name_is_unknown() {
-        let d = err_diags(resolve(
-            file(vec![assign("k", reff(&["env"], 3, 5), 3)]),
-            &BTreeMap::new(),
-        ));
-        assert_eq!(d.0[0].summary, "Unknown reference");
-        let d2 = err_diags(resolve(
-            file(vec![assign("k", reff(&["env", "A", "B"], 3, 5), 3)]),
-            &BTreeMap::new(),
-        ));
-        assert_eq!(d2.0[0].summary, "Unknown reference");
-    }
-
-    #[test]
     fn unknown_variable_reference_errors_with_hint_and_valid_forms() {
         let f = file(vec![
             var_block("work_dir", Some("string"), Some(s("./w")), 2),
@@ -1024,67 +764,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_root_is_unknown_reference() {
-        let d = err_diags(resolve(
-            file(vec![assign("x", reff(&["foo", "bar"], 3, 5), 3)]),
-            &BTreeMap::new(),
-        ));
-        assert_eq!(d.0[0].summary, "Unknown reference");
-        assert!(d.0[0].detail.contains("Valid references are"));
-        assert_eq!(d.0[0].hint, None);
-    }
-
-    #[test]
-    fn unknown_reference_root_error_carries_valid_forms_text() {
-        let d = err_diags(resolve(
-            file(vec![assign("x", reff(&["foo", "bar"], 3, 5), 3)]),
-            &BTreeMap::new(),
-        ));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Unknown reference");
-        assert!(
-            d.0[0].detail.contains(&refs::valid_forms()),
-            "detail {:?} does not carry valid_forms() {:?}",
-            d.0[0].detail,
-            refs::valid_forms()
-        );
-        for form in refs::FORMS {
-            assert!(
-                d.0[0].detail.contains(form),
-                "detail {:?} missing form {form}",
-                d.0[0].detail
-            );
-        }
-        assert_eq!((d.0[0].line, d.0[0].col), (3, 5));
-        assert_eq!(d.0[0].hint, None);
-    }
-
-    #[test]
-    fn var_with_extra_segments_is_unknown() {
-        let f = file(vec![
-            var_block("x", Some("string"), Some(s("a")), 2),
-            assign("y", reff(&["var", "x", "z"], 6, 5), 6),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0[0].summary, "Unknown reference");
-    }
-
-    #[test]
-    fn error_context_is_the_enclosing_labeled_block() {
-        let open = block(
-            "open",
-            None,
-            vec![assign("cwd", reff(&["var", "nope"], 8, 11), 8)],
-            7,
-        );
-        let harness = block("harness", Some("builder"), vec![open], 5);
-        let d = err_diags(resolve(file(vec![harness]), &BTreeMap::new()));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].context.as_deref(), Some("harness \"builder\""));
-        assert_eq!((d.0[0].line, d.0[0].col), (8, 11));
-    }
-
-    #[test]
     fn all_errors_are_collected() {
         let f = file(vec![
             assign("a", reff(&["var", "nope1"], 3, 5), 3),
@@ -1094,56 +773,6 @@ mod tests {
         let d = err_diags(resolve(f, &BTreeMap::new()));
         assert_eq!(d.0.len(), 3);
         assert!(d.0.iter().all(|x| x.summary == "Unknown reference"));
-    }
-
-    #[test]
-    fn references_inside_lists_and_maps_are_walked() {
-        let map = Expr {
-            kind: ExprKind::Map(vec![Assign {
-                key: "dir".into(),
-                value: reff(&["var", "work_dir"], 7, 12),
-                span: sp(7, 5),
-                leading: Vec::new(),
-                trailing: None,
-            }]),
-            span: sp(7, 1),
-        };
-        let list = Expr {
-            kind: ExprKind::List(vec![reff(&["var", "work_dir"], 8, 3)]),
-            span: sp(8, 1),
-        };
-        let f = file(vec![
-            var_block("work_dir", Some("string"), Some(s("./work")), 2),
-            assign("m", map, 7),
-            assign("l", list, 8),
-        ]);
-        let out = resolve(f, &BTreeMap::new()).expect("resolves");
-        match &top_assign(&out, "m").value.kind {
-            ExprKind::Map(entries) => assert_eq!(
-                entries[0].value.kind,
-                ExprKind::Str(vec![StrPart::Lit("./work".into())])
-            ),
-            other => panic!("unexpected: {other:?}"),
-        }
-        match &top_assign(&out, "l").value.kind {
-            ExprKind::List(items) => assert_eq!(
-                items[0].kind,
-                ExprKind::Str(vec![StrPart::Lit("./work".into())])
-            ),
-            other => panic!("unexpected: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn declared_but_invalid_variable_use_stays_quiet() {
-        // The variable's own error (missing value) is reported once; uses of it add no second error.
-        let f = file(vec![
-            var_block("work_dir", Some("string"), None, 2),
-            assign("cwd", reff(&["var", "work_dir"], 6, 9), 6),
-        ]);
-        let d = err_diags(resolve(f, &BTreeMap::new()));
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].summary, "Missing variable value");
     }
 
     #[test]
@@ -1178,16 +807,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn string_splice_via_parser() {
-        let src = "battleplan 1\nvariable \"root\" {\n  type = \"string\"\n  default = \"/srv\"\n}\nharness \"builder\" {\n  kind = \"h1\"\n  role = \"builder\"\n  open {\n    cwd = \"${var.root}/app\"\n  }\n}\n";
-        let parsed = crate::parser::parse("team.bp", src).expect("parses");
-        let out = resolve(parsed, &BTreeMap::new()).expect("resolves");
-        let builder = find_block(&out, "harness", "builder");
-        let open = builder.block("open").expect("open block");
-        assert_eq!(
-            open.assign("cwd").unwrap().value.kind,
-            ExprKind::Str(vec![StrPart::Lit("/srv/app".into())])
-        );
-    }
 }

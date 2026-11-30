@@ -209,27 +209,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quiet_screens_become_idle_then_stalled() {
+    fn observe_thresholds_dialogs_and_edge_routing() {
         assert_eq!(observe("$ ", 100), Observed::Working);
         assert_eq!(observe("$ ", 2_000), Observed::Idle);
         assert_eq!(observe("$ ", 9_000), Observed::Stalled);
         assert_eq!(kind_of(Observed::Working), None);
         assert_eq!(kind_of(Observed::Idle), Some(EventKind::Idle));
-    }
-
-    #[test]
-    fn dialogs_are_asking() {
         assert_eq!(observe("Proceed? (y/n)", 1_000), Observed::Asking);
-    }
-
-    #[test]
-    fn edges_go_to_the_from_host_and_never_to_self() {
-        let edge = |from: &str, to: &str| Edge {
-            from: from.into(),
-            kind: RelationKind::DependsOn,
-            to: to.into(),
-            cascade: false,
-        };
+        let edge = |from: &str, to: &str| Edge { from: from.into(), kind: RelationKind::DependsOn, to: to.into(), cascade: false };
         assert_eq!(check_edge("a", &edge("a", "b"), false), Ok("b".to_owned()));
         assert_eq!(check_edge("b", &edge("a", "b"), true), Ok("a".to_owned()));
         assert!(check_edge("b", &edge("a", "b"), false).is_err());

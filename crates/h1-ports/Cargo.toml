@@ -1,0 +1,8 @@
+[package]
+name = "h1-ports"
+version = "0.1.0"
+edition = "2024"
+description = "Listening-port discovery and free-port allocation for h1"
+license = "MIT"
+
+[dependencies]

@@ -1,4 +1,4 @@
-//! The syntax tree the parser produces. SHARED CONTRACT (docs/graphspec.md, "Grammar").
+//! The syntax tree the parser produces. SHARED CONTRACT (docs/battleplan.md, "Grammar").
 //!
 //! ```text
 //! file      := header statement*

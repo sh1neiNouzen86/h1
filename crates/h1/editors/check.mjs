@@ -1,4 +1,4 @@
-// Regex-level checks for the Graphspec TextMate grammar. No dependencies.
+// Regex-level checks for the Battleplan TextMate grammar. No dependencies.
 // Usage: node check.mjs   (run from editors/)
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';

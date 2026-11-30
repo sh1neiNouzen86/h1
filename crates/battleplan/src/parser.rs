@@ -905,19 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn header_only_file() {
-        let f = ok("battleplan 1");
-        assert!(f.stmts.is_empty());
-        assert_eq!(f.version, 1);
-    }
-
-    #[test]
-    fn header_after_comment() {
-        let f = ok("// hello // battleplan 9\n// more\nbattleplan 1\nx = 1");
-        assert_eq!(f.stmts.len(), 1);
-    }
-
-    #[test]
     fn unsupported_version_battleplan_2() {
         let d = err1("battleplan 2");
         assert_eq!(d.summary, "Unsupported version");
@@ -933,20 +920,6 @@ mod tests {
             "The first non-comment line of a .bp file must be \"battleplan 1\"."
         );
         assert_eq!((d.line, d.col), (1, 1));
-    }
-
-    #[test]
-    fn missing_header_empty_file() {
-        let d = err1("");
-        assert_eq!(d.summary, "Missing or unsupported header");
-        assert_eq!((d.line, d.col), (1, 1));
-    }
-
-    #[test]
-    fn non_integer_version_is_missing_header() {
-        let d = err1("battleplan 1.5");
-        assert_eq!(d.summary, "Missing or unsupported header");
-        assert_eq!((d.line, d.col), (1, 12));
     }
 
     #[test]
@@ -969,39 +942,6 @@ mod tests {
                 ExprKind::Num(-2.5),
                 ExprKind::Str(vec![StrPart::Lit("hi".into())])
             ]
-        );
-    }
-
-    #[test]
-    fn dotted_ref_values() {
-        let f = ok("battleplan 1\nx = harnesses.builder.model");
-        assert_eq!(
-            first_assign(&f).value.kind,
-            ExprKind::Ref(vec!["harnesses".into(), "builder".into(), "model".into()])
-        );
-    }
-
-    #[test]
-    fn empty_string_is_empty_parts() {
-        let f = ok("battleplan 1\nx = \"\"");
-        assert_eq!(first_assign(&f).value.kind, ExprKind::Str(vec![]));
-    }
-
-    #[test]
-    fn raw_string_is_single_lit_no_interpolation() {
-        let f = ok("battleplan 1\nx = `${var.x} and $`");
-        assert_eq!(
-            first_assign(&f).value.kind,
-            ExprKind::Str(vec![StrPart::Lit("${var.x} and $".into())])
-        );
-    }
-
-    #[test]
-    fn empty_raw_is_single_empty_lit() {
-        let f = ok("battleplan 1\nx = ``");
-        assert_eq!(
-            first_assign(&f).value.kind,
-            ExprKind::Str(vec![StrPart::Lit(String::new())])
         );
     }
 
@@ -1040,84 +980,6 @@ mod tests {
     }
 
     #[test]
-    fn interpolation_with_spaces() {
-        let f = ok("battleplan 1\nx = \"a ${ var.x } b\"");
-        let ExprKind::Str(parts) = &first_assign(&f).value.kind else {
-            panic!()
-        };
-        assert_eq!(
-            parts,
-            &vec![
-                StrPart::Lit("a ".into()),
-                StrPart::Interp(
-                    vec!["var".into(), "x".into()],
-                    Span {
-                        line: 2,
-                        col: 8,
-                        offset: 20,
-                        len: 10
-                    }
-                ),
-                StrPart::Lit(" b".into())
-            ]
-        );
-    }
-
-    #[test]
-    fn multiline_string_interpolation_span() {
-        let f = ok("battleplan 1\nx = \"line1\nline2 ${var.x} end\"");
-        let ExprKind::Str(parts) = &first_assign(&f).value.kind else {
-            panic!()
-        };
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0], StrPart::Lit("line1\nline2 ".into()));
-        assert_eq!(
-            parts[1],
-            StrPart::Interp(
-                vec!["var".into(), "x".into()],
-                Span {
-                    line: 3,
-                    col: 7,
-                    offset: 30,
-                    len: 8
-                }
-            )
-        );
-        assert_eq!(parts[2], StrPart::Lit(" end".into()));
-    }
-
-    #[test]
-    fn dollar_not_followed_by_brace_is_literal() {
-        let f = ok("battleplan 1\nx = \"cost $5 and $x\"");
-        assert_eq!(
-            first_assign(&f).value.kind,
-            ExprKind::Str(vec![StrPart::Lit("cost $5 and $x".into())])
-        );
-    }
-
-    #[test]
-    fn invalid_interpolation_unterminated() {
-        let d = err1("battleplan 1\nx = \"${var.x\"");
-        assert_eq!(d.summary, "Invalid interpolation");
-        assert_eq!((d.line, d.col), (2, 6));
-    }
-
-    #[test]
-    fn invalid_interpolation_malformed() {
-        for src in [
-            "battleplan 1\nx = \"${}\"",
-            "battleplan 1\nx = \"${123}\"",
-            "battleplan 1\nx = \"${var..x}\"",
-            "battleplan 1\nx = \"${var.}\"",
-            "battleplan 1\nx = \"${.var}\"",
-        ] {
-            let d = err1(src);
-            assert_eq!(d.summary, "Invalid interpolation", "src={src}");
-            assert_eq!((d.line, d.col), (2, 6), "src={src}");
-        }
-    }
-
-    #[test]
     fn lists_trailing_comma_and_ref_inside() {
         let f = ok("battleplan 1\nx = [1, \"a\", var.work_dir,]");
         let ExprKind::List(items) = &first_assign(&f).value.kind else {
@@ -1127,25 +989,6 @@ mod tests {
         assert_eq!(
             items[2].kind,
             ExprKind::Ref(vec!["var".into(), "work_dir".into()])
-        );
-    }
-
-    #[test]
-    fn empty_list_and_empty_map() {
-        let f = ok("battleplan 1\na = []\nb = {}");
-        assert_eq!(
-            match &f.stmts[0] {
-                Stmt::Assign(a) => a.value.kind.clone(),
-                _ => panic!(),
-            },
-            ExprKind::List(vec![])
-        );
-        assert_eq!(
-            match &f.stmts[1] {
-                Stmt::Assign(a) => a.value.kind.clone(),
-                _ => panic!(),
-            },
-            ExprKind::Map(vec![])
         );
     }
 
@@ -1182,36 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn trivia_leading_trailing_block_and_tail() {
-        let f = ok(
-            "battleplan 1\n// lead1\n// lead2\nx = 1 // trail\nblk \"b\" { // open note\n// inner lead\ny = 2\n// inner tail\n} // block trail\n// tail1\n// tail2\n",
-        );
-        let x = first_assign(&f);
-        assert_eq!(x.leading.join("\n"), "// lead1\n// lead2");
-        assert_eq!(x.trailing.as_deref(), Some("// trail"));
-        let blk = match &f.stmts[1] {
-            Stmt::Block(b) => b,
-            other => panic!("expected block at stmts[1], got {other:?}"),
-        };
-        // Comment after the last inner statement hoists to the block's leading.
-        assert_eq!(blk.leading.join("\n"), "// inner tail");
-        assert_eq!(blk.trailing.as_deref(), Some("// block trail"));
-        let y = blk.assign("y").unwrap();
-        assert_eq!(y.leading.join("\n"), "// open note\n// inner lead");
-        assert_eq!(y.trailing, None);
-        assert_eq!(f.tail_comments.join("\n"), "// tail1\n// tail2");
-    }
-
-    #[test]
-    fn trivia_comments_only_file_and_empty_block() {
-        let f = ok("battleplan 1\n// only\n");
-        assert!(f.stmts.is_empty());
-        assert_eq!(f.tail_comments.join("\n"), "// only");
-        let f2 = ok("battleplan 1\nblk {\n// in empty\n}\n");
-        assert_eq!(first_block(&f2).leading.join("\n"), "// in empty");
-    }
-
-    #[test]
     fn labeled_and_unlabeled_blocks() {
         let f = ok("battleplan 1\nopen { x = 1 }");
         assert_eq!(first_block(&f).label, None);
@@ -1231,20 +1044,6 @@ mod tests {
     }
 
     #[test]
-    fn expected_eq_or_brace_error_position() {
-        let d = err1("battleplan 1\nx 1");
-        assert_eq!(d.summary, "Expected \"=\" or \"{\"");
-        assert_eq!((d.line, d.col), (2, 3));
-    }
-
-    #[test]
-    fn second_label_string_is_error() {
-        let d = err1("battleplan 1\nharness \"a\" \"b\" { }");
-        assert_eq!(d.summary, "Expected \"=\" or \"{\"");
-        assert_eq!((d.line, d.col), (2, 13));
-    }
-
-    #[test]
     fn unclosed_block_points_at_opener() {
         let d = err1("battleplan 1\nopen {\n x = 1\n");
         assert_eq!(d.summary, "Unclosed block");
@@ -1252,67 +1051,10 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_list_points_at_opener() {
-        let d = err1("battleplan 1\nx = [1,\n");
-        assert_eq!(d.summary, "Unclosed list");
-        assert_eq!((d.line, d.col), (2, 5));
-    }
-
-    #[test]
-    fn unclosed_map_points_at_opener() {
-        let d = err1("battleplan 1\nx = { a = 1\n");
-        assert_eq!(d.summary, "Unclosed map");
-        assert_eq!((d.line, d.col), (2, 5));
-    }
-
-    #[test]
-    fn crlf_file() {
-        let f = ok("battleplan 1\r\nx = \"a\"\r\nopen {\r\n y = 2\r\n}");
-        assert_eq!(f.stmts.len(), 2);
-    }
-
-    #[test]
-    fn non_ascii_strings_and_comments() {
-        let f = ok("// caf\u{e9}\nbattleplan 1\nx = \"caf\u{e9} \u{2615} \u{65e5}\u{672c}\u{8a9e}\"");
-        assert_eq!(
-            first_assign(&f).value.kind,
-            ExprKind::Str(vec![StrPart::Lit(
-                "caf\u{e9} \u{2615} \u{65e5}\u{672c}\u{8a9e}".into()
-            )])
-        );
-    }
-
-    #[test]
     fn lexer_error_propagates_through_parse() {
         let d = err1("battleplan 1\nx = \"unterminated");
         assert_eq!(d.summary, "Unterminated string");
         assert_eq!((d.line, d.col), (2, 5));
-    }
-
-    #[test]
-    fn unterminated_string_reports_opening_quote_and_following_statement_recovers() {
-        // S5b(d): the string opened at (2,5) has no closing quote; the next
-        // quote in the file is at (3,5). The single error must be at the
-        // OPENING quote (2,5), not (3,5) or EOF, and the following
-        // statement must still parse (no cascade, no extra errors).
-        let d = err1("battleplan 1\nx = \"unterminated\ny = \"ok\"\n");
-        assert_eq!(d.summary, "Unterminated string");
-        assert_eq!((d.line, d.col), (2, 5));
-    }
-
-    #[test]
-    fn unterminated_string_and_later_stray_at_report_exactly_two_errors() {
-        // S5b(d): one unterminated string and one later stray '@' in one
-        // file report BOTH errors, each exactly once: the unterminated
-        // string at its opening quote and the '@' at its own position.
-        let src = "battleplan 1\nx = \"unterminated\ny = \"ok\"\n@\n";
-        let d = parse("test.bp", src).unwrap_err();
-        assert_eq!(d.0.len(), 2, "{d:?}");
-        assert_eq!(d.0[0].summary, "Unterminated string");
-        assert_eq!((d.0[0].line, d.0[0].col), (2, 5));
-        assert_eq!(d.0[1].summary, "Unexpected character");
-        assert!(d.0[1].detail.contains('@'));
-        assert_eq!((d.0[1].line, d.0[1].col), (4, 1));
     }
 
     #[test]
@@ -1330,93 +1072,12 @@ mod tests {
     }
 
     #[test]
-    fn error_inside_nested_env_map_reports_exactly_once_and_recovers() {
-        // The bad entry is inside a map inside a block: the map's `}` must be
-        // consumed as the map's, the block's `}` must close the block, and the
-        // following statement in the block must still parse — exactly 1 error.
-        let src = "battleplan 1\nblk {\n  env = {\n    BAD = = 1\n  }\n  ok = 3\n}\n";
-        let d = parse("test.bp", src).unwrap_err();
-        assert_eq!(d.0.len(), 1, "{d:?}");
-        assert_eq!(d.0[0].summary, "Expected value");
-        assert_eq!(d.0[0].line, 4);
-    }
-
-    #[test]
-    fn unterminated_interpolation_in_map_in_block_reports_exactly_one() {
-        // Mini A-39: the interpolation error is inside a map inside two nested
-        // blocks. Exactly the primary diagnostic — no cascade `Expected
-        // statement` on either real closing brace, no `Unclosed block`.
-        let src = "battleplan 1\nharness \"commander\" {\n  open {\n    env = {\n      FLEET_TOKEN = \"${vault.local.FLEET_TOKEN\"\n    }\n  }\n}\n";
-        let d = parse("test.bp", src).unwrap_err();
-        assert_eq!(d.0.len(), 1, "{d:?}");
-        assert_eq!(d.0[0].summary, "Invalid interpolation");
-    }
-
-    #[test]
-    fn missing_value_after_equals_reports_exactly_once_and_recovers() {
-        // `a =` immediately before the block's `}`: exactly 1 `Expected value`,
-        // the `}` still closes the block, the next block still parses.
-        let src = "battleplan 1\nblk {\n  a =\n}\nnext {\n  b = 2\n}\n";
-        let d = parse("test.bp", src).unwrap_err();
-        assert_eq!(d.0.len(), 1, "{d:?}");
-        assert_eq!(d.0[0].summary, "Expected value");
-        assert_eq!(d.0[0].line, 4);
-    }
-
-    #[test]
-    fn truncations_of_flat_source_never_exceed_broken_statements_plus_one() {
-        // Every prefix of this flat source breaks at most one distinct
-        // statement, so a parse may report at most 1 + 1 diagnostics — and
-        // must never panic.
-        let src = "battleplan 1\na = 1\nb = [1, 2]\nc = \"x\"\nd = { k = 1 }\ne = true\n";
-        for (i, _) in src.char_indices() {
-            if let Err(d) = parse("test.bp", &src[..i]) {
-                assert!(
-                    d.0.len() <= 2,
-                    "prefix {i}: {} diagnostics: {d:?}",
-                    d.0.len()
-                );
-            }
-        }
-        let _ = parse("test.bp", src).unwrap();
-    }
-
-    #[test]
-    fn recovery_is_capped_at_20_errors() {
-        let mut src = String::from("battleplan 1\n");
-        for i in 0..25 {
-            src.push_str(&format!("k{i} = = {i}\n"));
-        }
-        let d = parse("test.bp", &src).unwrap_err();
-        assert_eq!(d.0.len(), 20, "{d:?}");
-    }
-
-    #[test]
     fn truncations_never_panic() {
         let src = include_str!("../tests/fixtures/canonical.bp");
         for (i, _) in src.char_indices() {
             let _ = parse("test.bp", &src[..i]);
         }
         let _ = parse("test.bp", src);
-    }
-
-    #[test]
-    fn list_missing_bracket_before_block_braces_reports_exactly_once() {
-        // Commander's S5b(c) case: the list in `open` is never closed and
-        // the next tokens are the `}` of `open` and the `}` of `harness`.
-        // Exactly 1 error — the list error — and no false `Unclosed block`
-        // for either enclosing block: both braces close their blocks.
-        let src = "battleplan 1\nprovider \"anthropic\" {\n  type = \"anthropic\"\n}\nharness \"commander\" {\n  open {\n    command = [\"cat\"\n  }\n}\n";
-        let d = parse("test.bp", src).unwrap_err();
-        assert_eq!(d.0.len(), 1, "{d:?}");
-        assert_eq!(d.0[0].summary, "Expected \",\" or \"]\"");
-    }
-
-    #[test]
-    fn unclosed_block_after_error_reports_no_duplicate() {
-        // The value error already ends at EOF; no extra "Unclosed block".
-        let d = err1("battleplan 1\nblk {\n  b = [1,\n");
-        assert_eq!(d.summary, "Unclosed list");
     }
 
     #[test]

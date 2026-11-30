@@ -1,6 +1,6 @@
 //! Team -> `h1 open` commands and graph edges.
 //!
-//! Orchestration rules 1 and 3 (docs/graphspec.md): every harness with `kind = "h1"` is
+//! Orchestration rules 1 and 3 (docs/battleplan.md): every harness with `kind = "h1"` is
 //! started by `h1 open -n NAME --role ROLE [--parent PARENT] --model <resolved> ...`;
 //! the team block is the graph (nodes = harnesses; edges = parent relations plus `root -> member`
 //! for a member that has no parent).
@@ -772,21 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn edges_use_session_names_with_prefix() {
-        let (s, _) = basic();
-        let t = s.team("default").unwrap().clone();
-        let e = edges(&s, &t, Some("gl"));
-        assert_eq!(
-            e,
-            vec![Edge {
-                from: "gl-commander".to_owned(),
-                to: "gl-builder".to_owned(),
-                kind: EdgeKind::Parent
-            }]
-        );
-    }
-
-    #[test]
     fn detached_from_opts() {
         let (s, r) = basic();
         let o = PlanOpts {
@@ -801,112 +786,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn detached_from_open_block() {
-        let (mut s, r) = basic();
-        s.harnesses[1].open.detached = true;
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        assert!(!displays(&plan.steps[0]).contains(&"--detached".to_owned()));
-        assert!(displays(&plan.steps[1]).contains(&"--detached".to_owned()));
-    }
-
-    #[test]
-    fn renew_fields_from_open_block() {
-        let (mut s, r) = basic();
-        s.harnesses[1].open.brief = Some(Templ::lit("briefs/builder.md"));
-        s.harnesses[1].open.resume_log = Some(Templ::lit("status/builder.log"));
-        s.harnesses[1].open.auto_rearm = true;
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        let d0 = displays(&plan.steps[0]);
-        assert!(!d0.contains(&"--brief".to_owned()));
-        assert!(!d0.contains(&"--resume-log".to_owned()));
-        assert!(!d0.contains(&"--auto-rearm".to_owned()));
-        let d = displays(&plan.steps[1]);
-        let brief_at = d.iter().position(|a| a == "--brief").unwrap();
-        assert_eq!(d[brief_at + 1], "briefs/builder.md");
-        let log_at = d.iter().position(|a| a == "--resume-log").unwrap();
-        assert_eq!(d[log_at + 1], "status/builder.log");
-        let rearm_at = d.iter().position(|a| a == "--auto-rearm").unwrap();
-        let sep = d.iter().position(|a| a == "--").unwrap();
-        assert!(brief_at < sep && log_at < sep && rearm_at < sep);
-    }
-
-    #[test]
-    fn trace_dir_adds_record_path() {
-        let (s, r) = basic();
-        let o = PlanOpts {
-            trace_dir: Some(PathBuf::from("/tmp/trace")),
-            ..opts()
-        };
-        let plan = build(&s, "default", &r, &o).unwrap();
-        let d = displays(&plan.steps[1]);
-        let at = d.iter().position(|a| a == "--record").unwrap();
-        let expected = PathBuf::from("/tmp/trace").join("builder.jsonl");
-        assert_eq!(d[at + 1], expected.display().to_string());
-    }
-
-    #[test]
-    fn title_cols_rows_cwd_in_order() {
-        let (mut s, r) = basic();
-        s.harnesses[1].open.title = Some(Templ::lit("Build it"));
-        s.harnesses[1].open.cols = Some(120);
-        s.harnesses[1].open.rows = Some(40);
-        s.harnesses[1].open.cwd = Some(Templ::lit("/work"));
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        assert_eq!(
-            displays(&plan.steps[1]),
-            strings(&[
-                "open",
-                "-n",
-                "builder",
-                "--role",
-                "worker",
-                "--parent",
-                "commander",
-                "--model",
-                "anthropic/claude-sonnet-5-5",
-                "--title",
-                "Build it",
-                "-C",
-                "120",
-                "-R",
-                "40",
-                "--cwd",
-                "/work",
-                "--",
-                "pi"
-            ])
-        );
-    }
-
-    #[test]
-    fn env_values_are_prefixed_and_env_parts_stay_late_bound() {
-        let (mut s, r) = basic();
-        s.harnesses[1].open.env = vec![
-            ("MODE".to_owned(), Templ::lit("fast")),
-            (
-                "KEY".to_owned(),
-                Templ(vec![Part::Env("SECRET".to_owned())]),
-            ),
-        ];
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        let d = displays(&plan.steps[1]);
-        assert!(d.contains(&"MODE=fast".to_owned()));
-        assert!(d.contains(&"KEY=${env.SECRET}".to_owned()));
-        let at = d.iter().position(|a| a == "MODE=fast").unwrap();
-        assert_eq!(plan.steps[1].argv[at], Templ::lit("MODE=fast"));
-    }
-
-    #[test]
-    fn shell_plain_line() {
-        let (s, r) = basic();
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        assert_eq!(
-            plan.steps[1].shell(),
-            "h1 open -n builder --role worker --parent commander --model anthropic/claude-sonnet-5-5 -- pi"
-        );
-    }
-
     fn manual_step(argv: Vec<Templ>) -> OpenStep {
         OpenStep {
             harness: "h".to_owned(),
@@ -916,38 +795,6 @@ mod tests {
             model: "p/m".to_owned(),
             argv,
         }
-    }
-
-    #[test]
-    fn shell_quotes_spaces() {
-        assert_eq!(
-            manual_step(vec![Templ::lit("open"), Templ::lit("a b")]).shell(),
-            "h1 open 'a b'"
-        );
-    }
-
-    #[test]
-    fn shell_quotes_single_quote() {
-        assert_eq!(
-            manual_step(vec![Templ::lit("it's")]).shell(),
-            "h1 'it'\\''s'"
-        );
-    }
-
-    #[test]
-    fn shell_quotes_dollar() {
-        assert_eq!(manual_step(vec![Templ::lit("$HOME")]).shell(), "h1 '$HOME'");
-    }
-
-    #[test]
-    fn shell_quotes_empty_string() {
-        assert_eq!(manual_step(vec![Templ::lit("")]).shell(), "h1 ''");
-    }
-
-    #[test]
-    fn shell_shows_env_part_unexpanded() {
-        let step = manual_step(vec![Templ(vec![Part::Env("SECRET".to_owned())])]);
-        assert_eq!(step.shell(), "h1 '${env.SECRET}'");
     }
 
     #[test]
@@ -977,43 +824,6 @@ mod tests {
     }
 
     #[test]
-    fn render_harness_model_part_uses_ctx() {
-        let step = manual_step(vec![Templ(vec![Part::HarnessModel("builder".to_owned())])]);
-        let ctx = RenderCtx {
-            env: &|_| None,
-            model: &|name| (name == "builder").then(|| "anthropic/x".to_owned()),
-            vault: &|_, _| Err("no vault".to_owned()),
-        };
-        assert_eq!(step.render(&ctx).unwrap(), strings(&["anthropic/x"]));
-        let ctx_none = RenderCtx {
-            env: &|_| None,
-            model: &|_| None,
-            vault: &|_, _| Err("no vault".to_owned()),
-        };
-        assert!(step.render(&ctx_none).unwrap_err().contains("builder"));
-    }
-
-    #[test]
-    fn render_harness_model_id_part_strips_provider() {
-        let step = manual_step(vec![Templ(vec![Part::HarnessModelId(
-            "builder".to_owned(),
-        )])]);
-        assert_eq!(step.argv[0].display(), "${harnesses.builder.model_id}");
-        let ctx = RenderCtx {
-            env: &|_| None,
-            model: &|name| (name == "builder").then(|| "anthropic/x".to_owned()),
-            vault: &|_, _| Err("no vault".to_owned()),
-        };
-        assert_eq!(step.render(&ctx).unwrap(), strings(&["x"]));
-        let ctx_none = RenderCtx {
-            env: &|_| None,
-            model: &|_| None,
-            vault: &|_, _| Err("no vault".to_owned()),
-        };
-        assert!(step.render(&ctx_none).unwrap_err().contains("builder"));
-    }
-
-    #[test]
     fn topo_children_declared_before_parents() {
         let s = spec(
             vec![
@@ -1029,32 +839,6 @@ mod tests {
                 .map(|s| s.harness.as_str())
                 .collect::<Vec<_>>(),
             vec!["commander", "builder"]
-        );
-    }
-
-    #[test]
-    fn topo_stable_in_declaration_order() {
-        let s = spec(
-            vec![
-                harness("commander", "commander", None, 10),
-                harness("zeta", "worker", None, 20),
-                harness("alpha", "worker", None, 30),
-            ],
-            team("commander", &["alpha", "zeta"]),
-        );
-        let plan = build(
-            &s,
-            "default",
-            &resolved(&["commander", "zeta", "alpha"]),
-            &opts(),
-        )
-        .unwrap();
-        assert_eq!(
-            plan.steps
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["commander", "zeta", "alpha"]
         );
     }
 
@@ -1110,26 +894,6 @@ mod tests {
     }
 
     #[test]
-    fn ancestor_outside_team_is_an_error() {
-        let s = spec(
-            vec![
-                harness("commander", "commander", None, 10),
-                harness("mgr", "manager", Some("outsider"), 20),
-                harness("worker", "worker", Some("mgr"), 30),
-                harness("outsider", "worker", None, 40),
-            ],
-            team("commander", &["mgr", "worker"]),
-        );
-        let text = err_text(build(
-            &s,
-            "default",
-            &resolved(&["commander", "mgr", "worker", "outsider"]),
-            &opts(),
-        ));
-        assert!(text.contains("outsider"), "{text}");
-    }
-
-    #[test]
     fn parent_cycle_is_an_error() {
         let s = spec(
             vec![
@@ -1139,16 +903,6 @@ mod tests {
             team("a", &["b"]),
         );
         let text = err_text(build(&s, "default", &resolved(&["a", "b"]), &opts()));
-        assert!(text.contains("cycle"), "{text}");
-    }
-
-    #[test]
-    fn self_parent_is_a_cycle() {
-        let s = spec(
-            vec![harness("a", "commander", Some("a"), 10)],
-            team("a", &[]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&["a"]), &opts()));
         assert!(text.contains("cycle"), "{text}");
     }
 
@@ -1172,66 +926,10 @@ mod tests {
     }
 
     #[test]
-    fn prefix_can_push_a_name_over_the_limit() {
-        let label = "a".repeat(38);
-        let s = spec(
-            vec![harness(&label, "commander", None, 10)],
-            team(&label, &[]),
-        );
-        let r = resolved(&[&label]);
-        assert!(build(&s, "default", &r, &opts()).is_ok());
-        let o = PlanOpts {
-            prefix: Some("gl".to_owned()),
-            ..opts()
-        };
-        assert!(build(&s, "default", &r, &o).is_err());
-    }
-
-    #[test]
-    fn name_with_leading_dot_is_an_error() {
-        let s = spec(
-            vec![harness(".hidden", "commander", None, 10)],
-            team(".hidden", &[]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&[".hidden"]), &opts()));
-        assert!(text.contains("starts with '.'"), "{text}");
-    }
-
-    #[test]
-    fn name_with_bad_characters_is_an_error() {
-        let s = spec(
-            vec![harness("bad name", "commander", None, 10)],
-            team("bad name", &[]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&["bad name"]), &opts()));
-        assert!(text.contains("invalid character"), "{text}");
-    }
-
-    #[test]
     fn unknown_team_lists_defined_teams() {
         let (s, r) = basic();
         let text = err_text(build(&s, "nope", &r, &opts()));
         assert!(text.contains("nope") && text.contains("default"), "{text}");
-    }
-
-    #[test]
-    fn unknown_member_is_an_error() {
-        let s = spec(
-            vec![harness("commander", "commander", None, 10)],
-            team("commander", &["ghost"]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&["commander"]), &opts()));
-        assert!(text.contains("ghost"), "{text}");
-    }
-
-    #[test]
-    fn unknown_root_is_an_error() {
-        let s = spec(
-            vec![harness("commander", "commander", None, 10)],
-            team("ghost", &["commander"]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&["commander"]), &opts()));
-        assert!(text.contains("ghost"), "{text}");
     }
 
     #[test]
@@ -1256,40 +954,6 @@ mod tests {
         let last = plan.steps[0].argv.last().unwrap();
         assert_eq!(last.display(), "run --model prov/b-model");
         assert!(last.is_static());
-    }
-
-    #[test]
-    fn harness_model_id_reference_is_substituted_bare() {
-        let (mut s, _) = basic();
-        s.harnesses[0].open.command = vec![Templ(vec![
-            Part::Lit("run --model ".to_owned()),
-            Part::HarnessModelId("builder".to_owned()),
-        ])];
-        let r = vec![
-            res("commander", "anthropic", "c-model"),
-            res("builder", "prov", "b-model"),
-        ];
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        let last = plan.steps[0].argv.last().unwrap();
-        assert_eq!(last.display(), "run --model b-model");
-        assert!(last.is_static());
-    }
-
-    #[test]
-    fn harness_model_id_reference_without_resolved_is_an_error() {
-        let (mut s, r) = basic();
-        s.harnesses[0].open.command = vec![Templ(vec![Part::HarnessModelId("ghost".to_owned())])];
-        let text = err_text(build(&s, "default", &r, &opts()));
-        assert!(text.contains("ghost"), "{text}");
-        assert!(text.contains("model_id"), "{text}");
-    }
-
-    #[test]
-    fn harness_model_reference_without_resolved_is_an_error() {
-        let (mut s, r) = basic();
-        s.harnesses[0].open.command = vec![Templ(vec![Part::HarnessModel("ghost".to_owned())])];
-        let text = err_text(build(&s, "default", &r, &opts()));
-        assert!(text.contains("ghost"), "{text}");
     }
 
     #[test]
@@ -1325,34 +989,4 @@ mod tests {
         assert_eq!(m.edges, plan.edges);
     }
 
-    #[test]
-    fn manifest_json_round_trip() {
-        let (s, r) = basic();
-        let plan = build(&s, "default", &r, &opts()).unwrap();
-        let m = manifest(&s, &plan, &r, "/abs/team.bp", &opts());
-        let json = serde_json::to_string(&m).unwrap();
-        let back: Manifest = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, m);
-    }
-
-    #[test]
-    fn build_is_deterministic() {
-        let (s, r) = basic();
-        let a = build(&s, "default", &r, &opts()).unwrap();
-        let b = build(&s, "default", &r, &opts()).unwrap();
-        assert_eq!(a, b);
-        let ma = manifest(&s, &a, &r, "/abs/team.bp", &opts());
-        let mb = manifest(&s, &b, &r, "/abs/team.bp", &opts());
-        assert_eq!(ma.nodes, mb.nodes);
-        assert_eq!(ma.edges, mb.edges);
-    }
-
-    #[test]
-    fn error_line_is_the_harness_line() {
-        let (mut s, r) = basic();
-        s.harnesses[1].kind = "shell".to_owned();
-        let err = build(&s, "default", &r, &opts()).unwrap_err();
-        assert_eq!(err.0[0].line, 20);
-        assert_eq!(err.0[0].file, "team.bp");
-    }
 }

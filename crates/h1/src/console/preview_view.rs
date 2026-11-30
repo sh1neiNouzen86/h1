@@ -12,7 +12,7 @@ use crate::preview::{self, Preview, Severity};
 pub(super) struct PreviewState {
     pub doc: Preview,
     pub labs: Vec<Lab>,
-    pub overlay: crate::graphspec::Overlay,
+    pub overlay: crate::bp_manifest::Overlay,
     pub selected: Option<String>,
 }
 
@@ -54,7 +54,7 @@ pub(super) fn load_source(arg: &str) -> Result<Preview, String> {
     preview::parse(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn manifest_node(doc: &Preview, node: &preview::Node) -> crate::graphspec::Node {
+fn manifest_node(doc: &Preview, node: &preview::Node) -> crate::bp_manifest::Node {
     let warnings = doc.warnings_for(&node.name).count();
     let tag = if warnings > 0 {
         format!(
@@ -64,7 +64,7 @@ fn manifest_node(doc: &Preview, node: &preview::Node) -> crate::graphspec::Node 
     } else {
         "planned".to_owned()
     };
-    crate::graphspec::Node {
+    crate::bp_manifest::Node {
         name: node.name.clone(),
         harness: node.harness.clone(),
         role: node.role.clone(),
@@ -75,7 +75,7 @@ fn manifest_node(doc: &Preview, node: &preview::Node) -> crate::graphspec::Node 
             .model_label
             .clone()
             .unwrap_or_else(|| node.model_text()),
-        pick: crate::graphspec::PickInfo {
+        pick: crate::bp_manifest::PickInfo {
             via: tag,
             ..Default::default()
         },
@@ -86,10 +86,10 @@ fn manifest_node(doc: &Preview, node: &preview::Node) -> crate::graphspec::Node 
 
 impl PreviewState {
     pub fn new(doc: Preview) -> Self {
-        let mut overlay = crate::graphspec::Overlay::default();
+        let mut overlay = crate::bp_manifest::Overlay::default();
         let mut probes = Vec::new();
         for node in &doc.nodes {
-            let info = crate::graphspec::NodeInfo {
+            let info = crate::bp_manifest::NodeInfo {
                 team: doc.team.clone(),
                 run: "preview".to_owned(),
                 source: doc.source.clone(),
@@ -108,7 +108,7 @@ impl PreviewState {
         let labs = arrange_with(
             &probes,
             &HashMap::new(),
-            &crate::graphspec::Overlay::default(),
+            &crate::bp_manifest::Overlay::default(),
         );
         let selected = doc.nodes.first().map(|n| n.name.clone());
         PreviewState {
@@ -627,12 +627,12 @@ mod tests {
     }"#;
 
     fn running(name: &str, parent: Option<&str>) -> Probe {
-        let info = crate::graphspec::NodeInfo {
+        let info = crate::bp_manifest::NodeInfo {
             team: String::new(),
             run: String::new(),
             source: String::new(),
             trace_dir: None,
-            node: crate::graphspec::Node {
+            node: crate::bp_manifest::Node {
                 name: name.into(),
                 role: "worker".into(),
                 parent: parent.map(Into::into),

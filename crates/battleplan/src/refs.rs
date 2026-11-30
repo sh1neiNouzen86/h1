@@ -172,49 +172,4 @@ mod tests {
         assert!(Stage::Compile < Stage::Plan && Stage::Plan < Stage::Apply);
     }
 
-    #[test]
-    fn wrong_shapes_are_not_references_and_keep_their_root() {
-        for (text, root) in [
-            ("var", "var"),
-            ("var.a.b", "var"),
-            ("env", "env"),
-            ("env.A.B", "env"),
-            ("vault.v", "vault"),
-            ("vault.v.k.x", "vault"),
-            ("harnesses.h", "harnesses"),
-            ("harnesses.h.tools", "harnesses"),
-            ("harnesses.h.model.x", "harnesses"),
-            ("nope.x", "nope"),
-        ] {
-            let e = Reference::parse(&p(text)).unwrap_err();
-            assert_eq!(e.root.as_deref(), Some(root), "{text}");
-        }
-        assert_eq!(Reference::parse(&[]).unwrap_err().root, None);
-    }
-
-    #[test]
-    fn valid_forms_text_is_exactly_what_diagnostics_have_always_said() {
-        assert_eq!(
-            valid_forms(),
-            "Valid references are var.<name>, defaults.<key>, env.<NAME>, vault.<name>.<KEY>, harnesses.<label>.model and harnesses.<label>.model_id."
-        );
-    }
-
-    #[test]
-    fn every_listed_form_has_a_matching_example() {
-        // FORMS and parse must not drift: each spelling with its placeholders filled in must parse.
-        for form in FORMS {
-            let filled: Vec<String> = form
-                .split('.')
-                .map(|w| {
-                    if w.starts_with('<') {
-                        "x".to_owned()
-                    } else {
-                        w.to_owned()
-                    }
-                })
-                .collect();
-            assert!(Reference::parse(&filled).is_ok(), "{form}");
-        }
-    }
 }

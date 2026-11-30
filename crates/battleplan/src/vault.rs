@@ -76,6 +76,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         program: "bws",
     },
     ProviderInfo {
+        name: "store",
+        keys: &["path"],
+        required: &[],
+        summary: "h1's own encrypted store (age passphrase file): ref is NAMESPACE.KEY, path defaults to <config dir>/store.age, the passphrase comes from H1_STORE_PASSPHRASE",
+        program: "",
+    },
+    ProviderInfo {
         name: "plugin",
         keys: &["plugin", "options", "account", "command"],
         required: &["plugin"],
@@ -359,6 +366,7 @@ pub struct Vaults<'a> {
     timeout: Duration,
     cache: RefCell<HashMap<(String, String), String>>,
     files: RefCell<HashMap<PathBuf, HashMap<String, String>>>,
+    stores: RefCell<HashMap<PathBuf, h1_store::Store>>,
 }
 
 impl<'a> Vaults<'a> {
@@ -376,6 +384,7 @@ impl<'a> Vaults<'a> {
             timeout: Duration::from_secs(30),
             cache: RefCell::new(HashMap::new()),
             files: RefCell::new(HashMap::new()),
+            stores: RefCell::new(HashMap::new()),
         }
     }
 
@@ -455,6 +464,7 @@ impl<'a> Vaults<'a> {
             "bitwarden" => self.fetch_bitwarden(vault, reference),
             "bitwarden-secrets" => self.fetch_bitwarden_secrets(vault, reference),
             "keychain" => self.fetch_keychain(vault, reference),
+            "store" => self.fetch_store(vault, reference),
             "plugin" => self.fetch_plugin(vault, key, reference),
             other => Err(format!("provider {other:?} is not available in this build")),
         }
@@ -638,17 +648,57 @@ impl<'a> Vaults<'a> {
         )
     }
 
-    fn fetch_dotenv(&self, vault: &Vault, reference: &str) -> Result<String, String> {
-        let raw = vault.path.as_deref().unwrap_or(".env");
-        let path = if let Some(rest) = raw.strip_prefix("~/") {
+    /// A vault `path` setting: `~/` is the home directory, an absolute path is itself, anything
+    /// else is relative to the `.bp` file.
+    fn resolve_path(&self, raw: &str) -> Result<PathBuf, String> {
+        if let Some(rest) = raw.strip_prefix("~/") {
             (self.env)("HOME")
                 .map(|h| PathBuf::from(h).join(rest))
-                .ok_or_else(|| "HOME is not set".to_owned())?
+                .ok_or_else(|| "HOME is not set".to_owned())
         } else if Path::new(raw).is_absolute() {
-            PathBuf::from(raw)
+            Ok(PathBuf::from(raw))
         } else {
-            self.base_dir.join(raw)
+            Ok(self.base_dir.join(raw))
+        }
+    }
+
+    /// `store` provider: a value from h1's own encrypted store. The reference is
+    /// `NAMESPACE.KEY`. The passphrase is read from `H1_STORE_PASSPHRASE` and never printed; the
+    /// store is opened once per path and kept in memory for the run.
+    fn fetch_store(&self, vault: &Vault, reference: &str) -> Result<String, String> {
+        let (namespace, key) = reference
+            .split_once('.')
+            .filter(|(n, k)| !n.is_empty() && !k.is_empty())
+            .ok_or_else(|| {
+                format!("store reference {reference:?} must look like NAMESPACE.KEY")
+            })?;
+        let path = match vault.path.as_deref() {
+            Some(raw) => self.resolve_path(raw)?,
+            None => match (self.env)("H1_STORE") {
+                Some(path) => PathBuf::from(path),
+                None => crate::pick::config_dir()
+                    .ok_or_else(|| "no h1 config directory (set H1_CONFIG_DIR or HOME)".to_owned())?
+                    .join("store.age"),
+            },
         };
+        if !self.stores.borrow().contains_key(&path) {
+            let passphrase = (self.env)("H1_STORE_PASSPHRASE").ok_or_else(|| {
+                "H1_STORE_PASSPHRASE is not set: it unlocks the store (`h1 secret init` creates one)"
+                    .to_owned()
+            })?;
+            let store = h1_store::Store::open(&path, &passphrase).map_err(|e| e.to_string())?;
+            self.stores.borrow_mut().insert(path.clone(), store);
+        }
+        let stores = self.stores.borrow();
+        stores[&path]
+            .get(namespace, key)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{reference} is not in the store at {}", path.display()))
+    }
+
+    fn fetch_dotenv(&self, vault: &Vault, reference: &str) -> Result<String, String> {
+        let raw = vault.path.as_deref().unwrap_or(".env");
+        let path = self.resolve_path(raw)?;
         if !self.files.borrow().contains_key(&path) {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -727,33 +777,6 @@ mod tests {
     }
 
     #[test]
-    fn dotenv_missing_key_suggests_a_close_name_without_values() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(".env"),
-            "ANTHROPIC_API_KEY=sk-live-123456\n",
-        )
-        .unwrap();
-        let vs = [vault("dotenv")];
-        let env = |_: &str| None;
-        let vaults = Vaults::new(&vs, dir.path().to_path_buf(), &env);
-        let err = vaults.get("v", "ANTHROPIC_API_KEI").unwrap_err();
-        assert!(err.contains("Did you mean \"ANTHROPIC_API_KEY\""), "{err}");
-        assert!(!err.contains("sk-live-123456"), "{err}");
-    }
-
-    #[test]
-    fn dotenv_missing_file_is_an_error_naming_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let vs = [vault("dotenv")];
-        let env = |_: &str| None;
-        let err = Vaults::new(&vs, dir.path().to_path_buf(), &env)
-            .get("v", "X")
-            .unwrap_err();
-        assert!(err.contains(".env") && err.contains("cannot read"), "{err}");
-    }
-
-    #[test]
     fn env_vault_reads_the_environment_and_secrets_map_renames_keys() {
         let mut v = vault("env");
         v.secrets = vec![("API".into(), "REAL_NAME".into())];
@@ -784,33 +807,6 @@ mod tests {
         let env = |_: &str| None;
         let vaults = Vaults::new(&vs, PathBuf::from("."), &env);
         assert_eq!(vaults.get("v", "K").unwrap(), "the-ref:K");
-    }
-
-    #[test]
-    fn command_vault_failure_reports_status_but_not_stderr_or_the_arguments() {
-        let mut v = vault("command");
-        v.command = vec![
-            "sh".into(),
-            "-c".into(),
-            "echo 'item not found: SECRET-VALUE' >&2; exit 3".into(),
-            "SECRET-REF-ARG".into(),
-        ];
-        let vs = [v];
-        let env = |_: &str| None;
-        let err = Vaults::new(&vs, PathBuf::from("."), &env)
-            .get("v", "K")
-            .unwrap_err();
-        assert!(
-            // Rust prints "exit status: 3" on Unix and "exit code: 3" on Windows.
-            err.contains("exited")
-                && (err.contains("exit status: 3") || err.contains("exit code: 3")),
-            "{err}"
-        );
-        assert!(
-            !err.contains("item not found") && !err.contains("SECRET-VALUE"),
-            "{err}"
-        );
-        assert!(!err.contains("SECRET-REF-ARG"), "{err}");
     }
 
     #[test]

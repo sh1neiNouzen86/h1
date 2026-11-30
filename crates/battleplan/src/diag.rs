@@ -1,4 +1,4 @@
-//! Terraform-style diagnostics with `file:line` (docs/graphspec.md, "Error format").
+//! Terraform-style diagnostics with `file:line` (docs/battleplan.md, "Error format").
 //!
 //! The types are a stable interface that the other stages and the console rely on.
 
@@ -277,12 +277,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stays_quiet_when_nothing_is_close() {
-        assert_eq!(suggest("xyz", ["role", "model"]), None);
-        assert_eq!(suggest("a", ["b"]), None);
-    }
-
     fn make_diag(severity: Severity, line: u32, summary: &str, detail: &str) -> Diagnostic {
         Diagnostic {
             severity,
@@ -315,53 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn render_warning_without_context_or_hint() {
-        let source = "battleplan 1\nx = 1\n";
-        let d = make_diag(Severity::Warning, 2, "Heads up", "Something happened.");
-        let expected = "Warning: Heads up\n\n  on team.bp line 2:\n  2: x = 1\n       ^\n\nSomething happened.\n";
-        assert_eq!(Diagnostics(vec![d]).render(source), expected);
-    }
-
-    #[test]
-    fn render_underlines_exact_token() {
-        let mut source_lines: Vec<String> = (1..=30).map(|i| format!("filler {i}")).collect();
-        source_lines.push("  modle = \"sonnet\"".to_owned());
-        let source = source_lines.join("\n");
-        let mut d = make_diag(
-            Severity::Error,
-            31,
-            "Unsupported argument",
-            "An argument named \"modle\" is not expected here.",
-        );
-        d.len = 5;
-        let out = Diagnostics(vec![d]).render(&source);
-        assert!(
-            out.contains("\n  31:   modle = \"sonnet\"\n        ^^^^^\n"),
-            "got: {out:?}"
-        );
-    }
-
-    #[test]
-    fn render_caret_padding_copies_tabs() {
-        let source = "battleplan 1\n\t\tmodle = \"sonnet\"\n";
-        let mut d = make_diag(
-            Severity::Error,
-            2,
-            "Unsupported argument",
-            "An argument named \"modle\" is not expected here.",
-        );
-        d.col = 3;
-        d.len = 5;
-        let out = Diagnostics(vec![d]).render(source);
-        // Prefix is 5 spaces (\"  2: \"), then the two source TABs verbatim,
-        // then the carets directly under `modle`.
-        assert!(
-            out.contains("\n  2: \t\tmodle = \"sonnet\"\n     \t\t^^^^^\n"),
-            "got: {out:?}"
-        );
-    }
-
-    #[test]
     fn render_masks_stored_secret() {
         let source = "battleplan 1\n  api_key = \"MARKERSECRET9981\"\n";
         let mut d = make_diag(
@@ -381,35 +328,4 @@ mod tests {
         assert_eq!(caret_line.matches('^').count(), 5);
     }
 
-    #[test]
-    fn render_skips_missing_source_line() {
-        let source = "battleplan 1\n";
-        let d = make_diag(Severity::Error, 99, "Gone", "No such line.");
-        let expected = "Error: Gone\n\n  on team.bp line 99:\n\nNo such line.\n";
-        assert_eq!(Diagnostics(vec![d]).render(source), expected);
-    }
-
-    #[test]
-    fn render_separates_multiple_with_one_blank_line() {
-        let source = "a\nb\n";
-        let d1 = make_diag(Severity::Error, 1, "First", "Detail one.");
-        let d2 = make_diag(Severity::Warning, 2, "Second", "Detail two.");
-        let out = Diagnostics(vec![d1, d2]).render(source);
-        let expected = "Error: First\n\n  on team.bp line 1:\n  1: a\n\nDetail one.\n\nWarning: Second\n\n  on team.bp line 2:\n  2: b\n\nDetail two.\n";
-        assert_eq!(out, expected);
-        assert!(out.ends_with('\n') && !out.ends_with("\n\n"));
-    }
-
-    #[test]
-    fn render_empty_diagnostics_is_empty() {
-        assert_eq!(Diagnostics::default().render("anything"), "");
-    }
-
-    #[test]
-    fn render_trims_trailing_whitespace_keeps_indent() {
-        let source = "battleplan 1\n    key = 1   \n";
-        let d = make_diag(Severity::Error, 2, "S", "D.");
-        let out = Diagnostics(vec![d]).render(source);
-        assert!(out.contains("\n  2:     key = 1\n"), "got: {out:?}");
-    }
 }

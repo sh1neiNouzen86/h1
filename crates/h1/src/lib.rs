@@ -7,11 +7,13 @@ mod conpty;
 mod console;
 mod control;
 mod doctor;
-mod graphspec;
+mod bp_manifest;
 mod hub;
 mod ipc;
 mod keys;
 mod observe;
+mod portcmd;
+mod secretcmd;
 mod preview;
 mod relations;
 mod resources;
@@ -137,13 +139,17 @@ enum Commands {
     Resume(commander::ResumeArgs),
     /// Record a resource (worktree, clone, tmp dir, port or process) as owned by a run.
     Alloc(AllocArgs),
+    /// List listening ports, claim a free one for a run, or ask who holds a port.
+    Ports(portcmd::PortsArgs),
+    /// Manage h1's own encrypted credential store (NAMESPACE.KEY secrets).
+    Secret(secretcmd::SecretArgs),
     /// Release resources recorded for a run (all runs when --run is omitted).
     Release(RunFilterArgs),
     /// Garbage-collect resources: the same release operation, called by teardown.
     Gc(RunFilterArgs),
     /// List the resources recorded for runs, with their age.
     Resources(RunFilterArgs),
-    /// Graphspec (.bp) team commands, formerly the standalone h1 tool, now retired:
+    /// Battleplan (.bp) team commands, formerly the standalone h1 tool, now retired:
     /// check, fmt, plan, graph, up, down, vault, runs, trace.
     #[command(flatten)]
     Battleplan(crate::battleplan::cli::Cmd),
@@ -756,6 +762,8 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Close(args) => commander::close(args),
         Commands::Resume(args) => commander::resume(args),
         Commands::Alloc(args) => alloc_resource(args),
+        Commands::Ports(args) => portcmd::run(args),
+        Commands::Secret(args) => secretcmd::run(args),
         Commands::Release(args) => release_resources(args),
         Commands::Gc(args) => release_resources(args),
         Commands::Resources(args) => list_resources(args),
@@ -971,6 +979,8 @@ fn open_pty(args: &TerminalArgs, child_command: &[OsString]) -> Result<(Pty, Sha
         Some(directory) => directory.clone(),
         None => std::env::current_dir().context("failed to resolve current directory")?,
     });
+    // The store passphrase unlocks every credential h1 holds: an agent must not inherit it.
+    command.env_remove("H1_STORE_PASSPHRASE");
     for (name, value) in &args.env {
         command.env(name, value);
     }

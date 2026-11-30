@@ -22,7 +22,7 @@
 //!
 //! Rules (all decided here, builders and readers follow them):
 //! - `nodes` are in plan order (parents before children); `edges` as `plan::edges`.
-//!   `name` is the session name (prefix included); `harness` is the Graphspec label.
+//!   `name` is the session name (prefix included); `harness` is the Battleplan label.
 //! - `model_status`: `pinned` (catalog label resolved, `model` = `provider/id`), `pending`
 //!   (`model = "system-one"`: decided only at `up`, `model` is null, `model_label` null),
 //!   `unknown` (label not in the catalog, `model` null; also emits an `unknown_model` warning).

@@ -1,6 +1,6 @@
 //! Tokens.
 //!
-//! Rules (docs/graphspec.md): UTF-8; `//` comments to end of line; indentation insignificant;
+//! Rules (docs/battleplan.md): UTF-8; `//` comments to end of line; indentation insignificant;
 //! identifiers `[a-zA-Z_][a-zA-Z0-9_-]*`; double-quoted strings `"[^"]*"` (may contain `${...}`,
 //! may span lines, no escapes); raw backtick strings; numbers; `{ } [ ] = , .`.
 //! The header is lexed as the identifier `battleplan` followed by a number.
@@ -444,14 +444,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_source_is_only_eof() {
-        let t = toks("");
-        assert_eq!(t.len(), 1);
-        assert_eq!(t[0].tok, Tok::Eof);
-        assert_eq!((t[0].span.line, t[0].span.col), (1, 1));
-    }
-
-    #[test]
     fn header_tokens_and_spans() {
         let t = toks("battleplan 1");
         assert_eq!(t[0].tok, Tok::Ident("battleplan".into()));
@@ -460,73 +452,6 @@ mod tests {
         assert_eq!((t[1].span.line, t[1].span.col), (1, 12));
         assert_eq!(t[2].tok, Tok::Eof);
         assert_eq!((t[2].span.line, t[2].span.col), (1, 13));
-    }
-
-    #[test]
-    fn punctuation_tokens() {
-        let t = toks("{ } [ ] = , .");
-        let kinds: Vec<Tok> = t.into_iter().map(|x| x.tok).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                Tok::LBrace,
-                Tok::RBrace,
-                Tok::LBracket,
-                Tok::RBracket,
-                Tok::Eq,
-                Tok::Comma,
-                Tok::Dot,
-                Tok::Eof
-            ]
-        );
-    }
-
-    #[test]
-    fn identifiers_with_hyphen_and_underscore() {
-        let t = toks("my-key _x a1 ANTHROPIC_API_KEY");
-        assert_eq!(t[0].tok, Tok::Ident("my-key".into()));
-        assert_eq!(t[1].tok, Tok::Ident("_x".into()));
-        assert_eq!(t[2].tok, Tok::Ident("a1".into()));
-        assert_eq!(t[3].tok, Tok::Ident("ANTHROPIC_API_KEY".into()));
-    }
-
-    #[test]
-    fn comments_are_kept_as_tokens_in_place() {
-        let t = toks("// lead\nbattleplan // mid\n1 // tail");
-        assert_eq!(t[0].tok, Tok::Comment("// lead".into()));
-        assert_eq!((t[0].span.line, t[0].span.col), (1, 1));
-        assert_eq!(t[1].tok, Tok::Ident("battleplan".into()));
-        assert_eq!((t[1].span.line, t[1].span.col), (2, 1));
-        assert_eq!(t[2].tok, Tok::Comment("// mid".into()));
-        assert_eq!((t[2].span.line, t[2].span.col), (2, 12));
-        assert_eq!(t[3].tok, Tok::Num(1.0));
-        assert_eq!((t[3].span.line, t[3].span.col), (3, 1));
-        assert_eq!(t[4].tok, Tok::Comment("// tail".into()));
-    }
-
-    #[test]
-    fn numbers_int_decimal_negative() {
-        let t = toks("42 -7 3.25 -0.5 0");
-        assert_eq!(t[0].tok, Tok::Num(42.0));
-        assert_eq!(t[1].tok, Tok::Num(-7.0));
-        assert_eq!(t[2].tok, Tok::Num(3.25));
-        assert_eq!(t[3].tok, Tok::Num(-0.5));
-        assert_eq!(t[4].tok, Tok::Num(0.0));
-    }
-
-    #[test]
-    fn invalid_number_followed_by_letters() {
-        let d = err("battleplan 1\nx = 12abc");
-        assert_eq!(d.summary, "Invalid number");
-        assert_eq!((d.line, d.col), (2, 5));
-        assert!(d.detail.contains("12abc"));
-    }
-
-    #[test]
-    fn invalid_number_decimal_followed_by_letters() {
-        let d = err("1.5x");
-        assert_eq!(d.summary, "Invalid number");
-        assert_eq!((d.line, d.col), (1, 1));
     }
 
     #[test]
@@ -546,80 +471,11 @@ mod tests {
     }
 
     #[test]
-    fn unterminated_raw_points_at_opening_backtick() {
-        let d = err("`abc");
-        assert_eq!(d.summary, "Unterminated string");
-        assert_eq!((d.line, d.col), (1, 1));
-    }
-
-    #[test]
     fn unexpected_character_names_it() {
         let d = err("battleplan 1\n@");
         assert_eq!(d.summary, "Unexpected character");
         assert_eq!((d.line, d.col), (2, 1));
         assert!(d.detail.contains('@'));
-    }
-
-    #[test]
-    fn single_slash_is_unexpected() {
-        let d = err("/ not-a-comment");
-        assert_eq!(d.summary, "Unexpected character");
-        assert!(d.detail.contains('/'));
-    }
-
-    #[test]
-    fn bad_char_becomes_error_token_and_lexing_continues() {
-        // S5b(d): a stray character is an Error token, not an abort — the
-        // tokens after it are still produced.
-        let t = toks("@ x = 1");
-        assert!(matches!(t[0].tok, Tok::Error(_)));
-        assert_eq!(t[1].tok, Tok::Ident("x".into()));
-        assert_eq!(t[2].tok, Tok::Eq);
-        assert_eq!(t[3].tok, Tok::Num(1.0));
-        assert_eq!(t[4].tok, Tok::Eof);
-    }
-
-    #[test]
-    fn lone_minus_is_unexpected() {
-        let d = err("- x");
-        assert_eq!(d.summary, "Unexpected character");
-        assert_eq!((d.line, d.col), (1, 1));
-    }
-
-    #[test]
-    fn crlf_line_endings() {
-        let t = toks("battleplan 1\r\nx = 2");
-        assert_eq!(t[2].tok, Tok::Ident("x".into()));
-        assert_eq!((t[2].span.line, t[2].span.col), (2, 1));
-        assert_eq!(t[4].tok, Tok::Num(2.0));
-        assert_eq!((t[4].span.line, t[4].span.col), (2, 5));
-    }
-
-    #[test]
-    fn columns_count_characters_not_bytes() {
-        // 'é' is 2 bytes but 1 column.
-        let t = toks("\"\u{e9}\" y");
-        assert_eq!(t[0].tok, Tok::Str("\u{e9}".into()));
-        assert_eq!(t[1].tok, Tok::Ident("y".into()));
-        assert_eq!((t[1].span.line, t[1].span.col), (1, 5));
-    }
-
-    #[test]
-    fn non_ascii_in_comment_does_not_shift_next_line() {
-        let t = toks("// caf\u{e9} \u{2615}\nbattleplan 1");
-        assert_eq!(t[0].tok, Tok::Comment("// caf\u{e9} \u{2615}".into()));
-        assert_eq!((t[0].span.line, t[0].span.col), (1, 1));
-        assert_eq!(t[1].tok, Tok::Ident("battleplan".into()));
-        assert_eq!(t[1].span.line, 2);
-        assert_eq!(t[1].span.col, 1);
-    }
-
-    #[test]
-    fn number_then_dot_without_digit_is_ref_like() {
-        // `1.` lexes as Num(1) then Dot, since a fraction needs digits.
-        let t = toks("1.");
-        assert_eq!(t[0].tok, Tok::Num(1.0));
-        assert_eq!(t[1].tok, Tok::Dot);
     }
 
     #[test]

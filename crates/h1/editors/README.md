@@ -1,15 +1,15 @@
-# Graphspec (`.bp`) editor support
+# Battleplan (`.bp`) editor support
 
-`battleplan.tmLanguage.json` is a TextMate grammar for Graphspec files (`scopeName: source.bp`, file type `bp`): `//` comments, the `battleplan 1` header, the eleven top-level block keywords plus `open`, labeled block strings, keys before `=`, double-quoted strings with `${...}` interpolation scoped separately (`env` / `var` / `harnesses` as `support.variable`), backtick raw strings, numbers, `true` / `false` / `null`, references such as `harnesses.builder.model`, and punctuation. `language-configuration.json` adds `//` comments, bracket matching and auto-closing pairs for editors that use it.
+`battleplan.tmLanguage.json` is a TextMate grammar for Battleplan files (`scopeName: source.bp`, file type `bp`): `//` comments, the `battleplan 1` header, the eleven top-level block keywords plus `open`, labeled block strings, keys before `=`, double-quoted strings with `${...}` interpolation scoped separately (`env` / `var` / `harnesses` as `support.variable`), backtick raw strings, numbers, `true` / `false` / `null`, references such as `harnesses.builder.model`, and punctuation. `language-configuration.json` adds `//` comments, bracket matching and auto-closing pairs for editors that use it.
 
 ## VS Code (local extension)
 
-1. Copy this `editors/` folder to `~/.vscode/extensions/graphspec-battleplan-0.1.0/` (on Windows: `%USERPROFILE%\.vscode\extensions\graphspec-battleplan-0.1.0\`).
+1. Copy this `editors/` folder to `~/.vscode/extensions/battleplan-0.1.0/` (on Windows: `%USERPROFILE%\.vscode\extensions\battleplan-0.1.0\`).
 2. Add a minimal `package.json` next to it:
 
 ```json
 {
-  "name": "graphspec-battleplan",
+  "name": "battleplan",
   "version": "0.1.0",
   "publisher": "h1",
   "engines": { "vscode": "^1.80.0" },
@@ -20,7 +20,7 @@
 }
 ```
 
-3. Restart VS Code and open any `.bp` file; the language should show as Graphspec.
+3. Restart VS Code and open any `.bp` file; the language should show as Battleplan.
 
 ## Other editors
 

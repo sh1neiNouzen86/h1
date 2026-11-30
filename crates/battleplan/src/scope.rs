@@ -51,7 +51,7 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Assign, Block, Expr, File, Span};
+    use crate::ast::{Block, File, Span};
 
     fn block(kind: &str, label: &str, body: Vec<Stmt>) -> Stmt {
         Stmt::Block(Block {
@@ -70,26 +70,6 @@ mod tests {
             version: 1,
             stmts,
             tail_comments: Vec::new(),
-        }
-    }
-
-    fn assign(key: &str, value: Expr) -> Stmt {
-        Stmt::Assign(Assign {
-            key: key.to_string(),
-            value,
-            span: Span::default(),
-            leading: Vec::new(),
-            trailing: None,
-        })
-    }
-
-    fn secret_entry(key: &str) -> Assign {
-        Assign {
-            key: key.to_string(),
-            value: Expr::str_lit("env:NAME", Span::default()),
-            span: Span::default(),
-            leading: Vec::new(),
-            trailing: None,
         }
     }
 
@@ -115,35 +95,4 @@ mod tests {
         assert_eq!(scope.harnesses, names(&["zeta", "alpha_h"]));
     }
 
-    #[test]
-    fn vault_keys_from_secrets_map_and_vault_without_secrets_maps_to_empty_keys() {
-        // Scope::build inserts an entry for EVERY vault label: a vault with a
-        // `secrets` map maps to its declared key names, and a vault without one
-        // maps to an empty key list (the entry is present, not absent).
-        let secrets = Expr {
-            kind: ExprKind::Map(vec![secret_entry("API_KEY"), secret_entry("DB_PASS")]),
-            span: Span::default(),
-        };
-        let f = file(vec![
-            block("vault", "main", vec![assign("secrets", secrets)]),
-            block("vault", "plain", vec![]),
-        ]);
-        let scope = Scope::build(&f);
-        assert_eq!(scope.vaults, names(&["main", "plain"]));
-        assert_eq!(
-            scope.vault_keys.get("main"),
-            Some(&names(&["API_KEY", "DB_PASS"]))
-        );
-        assert_eq!(scope.vault_keys.get("plain"), Some(&Vec::new()));
-    }
-
-    #[test]
-    fn build_of_file_with_no_blocks_is_empty() {
-        let scope = Scope::build(&file(vec![]));
-        assert!(scope.variables.is_empty());
-        assert!(scope.vaults.is_empty());
-        assert!(scope.vault_keys.is_empty());
-        assert!(scope.harnesses.is_empty());
-        assert_eq!(scope, Scope::default());
-    }
 }

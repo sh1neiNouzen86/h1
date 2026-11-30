@@ -6,6 +6,9 @@ description = "Run and test interactive CLI programs through a PTY-friendly prox
 license = "MIT"
 
 [dependencies]
+h1-ports = { path = "../h1-ports" }
+h1-store = { path = "../h1-store" }
+rpassword = "7"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.29"

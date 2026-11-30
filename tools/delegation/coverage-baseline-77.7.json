@@ -1,0 +1,206 @@
+{
+ "tests_passed": 630,
+ "tests_failed": 1,
+ "files": {
+  "battleplan/src/ast.rs": {
+   "lines": 21,
+   "covered": 20
+  },
+  "battleplan/src/bin/battleplan.rs": {
+   "lines": 2,
+   "covered": 0
+  },
+  "battleplan/src/bin/bp.rs": {
+   "lines": 2,
+   "covered": 0
+  },
+  "battleplan/src/cli.rs": {
+   "lines": 1061,
+   "covered": 787
+  },
+  "battleplan/src/diag.rs": {
+   "lines": 151,
+   "covered": 137
+  },
+  "battleplan/src/envfile.rs": {
+   "lines": 57,
+   "covered": 57
+  },
+  "battleplan/src/fmt.rs": {
+   "lines": 126,
+   "covered": 114
+  },
+  "battleplan/src/lexer.rs": {
+   "lines": 266,
+   "covered": 257
+  },
+  "battleplan/src/load.rs": {
+   "lines": 16,
+   "covered": 16
+  },
+  "battleplan/src/manifest.rs": {
+   "lines": 49,
+   "covered": 0
+  },
+  "battleplan/src/parser.rs": {
+   "lines": 551,
+   "covered": 530
+  },
+  "battleplan/src/pick.rs": {
+   "lines": 509,
+   "covered": 344
+  },
+  "battleplan/src/plan.rs": {
+   "lines": 421,
+   "covered": 403
+  },
+  "battleplan/src/preview.rs": {
+   "lines": 302,
+   "covered": 203
+  },
+  "battleplan/src/refs.rs": {
+   "lines": 39,
+   "covered": 38
+  },
+  "battleplan/src/resolve.rs": {
+   "lines": 347,
+   "covered": 327
+  },
+  "battleplan/src/schema.rs": {
+   "lines": 1827,
+   "covered": 1412
+  },
+  "battleplan/src/scope.rs": {
+   "lines": 16,
+   "covered": 16
+  },
+  "battleplan/src/spec.rs": {
+   "lines": 59,
+   "covered": 52
+  },
+  "battleplan/src/vault.rs": {
+   "lines": 444,
+   "covered": 402
+  },
+  "battleplan/src/visit.rs": {
+   "lines": 26,
+   "covered": 19
+  },
+  "h1-ports/src/lib.rs": {
+   "lines": 90,
+   "covered": 84
+  },
+  "h1-reap/src/lib.rs": {
+   "lines": 94,
+   "covered": 91
+  },
+  "h1-store/src/lib.rs": {
+   "lines": 161,
+   "covered": 124
+  },
+  "h1/src/adopt.rs": {
+   "lines": 95,
+   "covered": 39
+  },
+  "h1/src/agent_start.rs": {
+   "lines": 30,
+   "covered": 29
+  },
+  "h1/src/agents.rs": {
+   "lines": 990,
+   "covered": 832
+  },
+  "h1/src/commander.rs": {
+   "lines": 298,
+   "covered": 20
+  },
+  "h1/src/commands.rs": {
+   "lines": 922,
+   "covered": 720
+  },
+  "h1/src/conpty.rs": {
+   "lines": 79,
+   "covered": 63
+  },
+  "h1/src/console.rs": {
+   "lines": 1707,
+   "covered": 1351
+  },
+  "h1/src/console/preview_view.rs": {
+   "lines": 478,
+   "covered": 395
+  },
+  "h1/src/control.rs": {
+   "lines": 411,
+   "covered": 219
+  },
+  "h1/src/doctor.rs": {
+   "lines": 365,
+   "covered": 342
+  },
+  "h1/src/graphspec.rs": {
+   "lines": 89,
+   "covered": 82
+  },
+  "h1/src/hub.rs": {
+   "lines": 122,
+   "covered": 120
+  },
+  "h1/src/ipc.rs": {
+   "lines": 40,
+   "covered": 39
+  },
+  "h1/src/keys.rs": {
+   "lines": 106,
+   "covered": 88
+  },
+  "h1/src/lib.rs": {
+   "lines": 747,
+   "covered": 457
+  },
+  "h1/src/main.rs": {
+   "lines": 8,
+   "covered": 8
+  },
+  "h1/src/observe.rs": {
+   "lines": 140,
+   "covered": 126
+  },
+  "h1/src/portcmd.rs": {
+   "lines": 93,
+   "covered": 10
+  },
+  "h1/src/preview.rs": {
+   "lines": 38,
+   "covered": 36
+  },
+  "h1/src/relations.rs": {
+   "lines": 203,
+   "covered": 166
+  },
+  "h1/src/resources.rs": {
+   "lines": 150,
+   "covered": 144
+  },
+  "h1/src/secretcmd.rs": {
+   "lines": 108,
+   "covered": 5
+  },
+  "h1/src/session.rs": {
+   "lines": 106,
+   "covered": 101
+  },
+  "h1/src/signals.rs": {
+   "lines": 170,
+   "covered": 137
+  },
+  "h1/src/state.rs": {
+   "lines": 55,
+   "covered": 54
+  },
+  "h1/src/wire.rs": {
+   "lines": 11,
+   "covered": 9
+  }
+ }
+}

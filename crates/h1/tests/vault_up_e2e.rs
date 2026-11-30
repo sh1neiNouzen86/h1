@@ -105,6 +105,19 @@ fn setup(provider: &str, dir: &Path, secret: &str) -> (Vault, EnvFn) {
             v.secrets = vec![("TOKEN".into(), "item-1".into())];
             (v, no_env())
         }
+        "store" => {
+            // A real encrypted store with the default (slow, ~1 s) scrypt work factor.
+            let path = dir.join("store.age");
+            let mut store = h1_store::Store::create(&path, "test-pass").unwrap();
+            store.set("anthropic", "api_key", secret);
+            store.save().unwrap();
+            v.path = Some(path.to_string_lossy().into_owned());
+            v.secrets = vec![("TOKEN".into(), "anthropic.api_key".into())];
+            let env: EnvFn = Box::new(|name| {
+                (name == "H1_STORE_PASSPHRASE").then(|| "test-pass".to_owned())
+            });
+            (v, env)
+        }
         other => {
             panic!("no fake-h1 e2e wiring for vault provider {other:?}; add a case in setup()")
         }
@@ -255,6 +268,19 @@ fn run_one(provider: &str) {
             "{provider}: a file written by the run (under {}) contains the secret",
             d.display()
         );
+    }
+    if provider == "store" {
+        // The passphrase unlocks every credential: it must be as absent as the secret itself.
+        assert!(!argv.contains("test-pass"), "store: passphrase leaked into argv:\n{argv}");
+        assert!(!env_rec.contains("test-pass"), "store: passphrase leaked into the lab environment:\n{env_rec}");
+        assert!(!out.output.contains("test-pass"), "store: passphrase leaked into up output");
+        for d in [&home, &manifests] {
+            assert!(
+                !all_files_text(d).contains("test-pass"),
+                "store: a file written by the run (under {}) contains the passphrase",
+                d.display()
+            );
+        }
     }
 }
 

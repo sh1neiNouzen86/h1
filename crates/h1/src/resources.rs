@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn alloc_load_roundtrip() {
+    fn alloc_load_roundtrip_and_dedup() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store");
         let r = alloc(&store, Kind::Tmp, "/tmp/x", "run1").unwrap();
@@ -266,22 +266,17 @@ mod tests {
         assert!(r.created_unix > 0);
         assert_eq!(load(&store), vec![r]);
         assert_eq!(store_path(&store), store.join("resources.json"));
-    }
-
-    #[test]
-    fn alloc_dedups_same_kind_value_run() {
-        let dir = tempfile::tempdir().unwrap();
+        // Same kind/value/run dedups; different run is not a duplicate.
         let a = alloc(dir.path(), Kind::Port, "3000", "run1").unwrap();
         let b = alloc(dir.path(), Kind::Port, "3000", "run1").unwrap();
         assert_eq!(a, b);
         assert_eq!(load(dir.path()).len(), 1);
-        // Different run is not a duplicate.
         alloc(dir.path(), Kind::Port, "3000", "run2").unwrap();
         assert_eq!(load(dir.path()).len(), 2);
     }
 
     #[test]
-    fn release_run_frees_only_that_run() {
+    fn release_frees_only_the_selected_run() {
         let store = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let a_dir = data.path().join("a_dir");
@@ -302,10 +297,7 @@ mod tests {
         let left = load(store.path());
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].run, "B");
-    }
-
-    #[test]
-    fn release_none_frees_all() {
+        // release(None) frees all runs.
         let dir = tempfile::tempdir().unwrap();
         alloc(dir.path(), Kind::Port, "3000", "A").unwrap();
         alloc(dir.path(), Kind::Port, "3001", "B").unwrap();
@@ -314,18 +306,6 @@ mod tests {
         assert!(load(dir.path()).is_empty());
     }
 
-    #[test]
-    fn absolute_value_joins_relative_paths_only_for_path_kinds() {
-        let cwd = Path::new("/work");
-        assert_eq!(
-            absolute_value(Kind::Worktree, "wt/a", cwd),
-            cwd.join("wt/a").display().to_string()
-        );
-        assert_eq!(absolute_value(Kind::Port, "3000", cwd), "3000");
-        assert_eq!(absolute_value(Kind::Proc, "42", cwd), "42");
-        let abs = std::env::temp_dir().join("x").display().to_string();
-        assert_eq!(absolute_value(Kind::Tmp, &abs, cwd), abs);
-    }
 
     fn git_ok(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
@@ -356,7 +336,8 @@ mod tests {
     }
 
     #[test]
-    fn dirty_worktree_is_kept_and_stays_recorded() {
+    fn worktree_and_clone_release_keeps_dirty_removes_clean() {
+        // Dirty worktree is kept and stays recorded.
         let base = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
         let (_repo, wt) = repo_with_worktree(base.path());
@@ -367,10 +348,7 @@ mod tests {
         assert_eq!(released.kept.len(), 1);
         assert!(wt.join("uncommitted.txt").exists());
         assert_eq!(load(store.path()).len(), 1);
-    }
-
-    #[test]
-    fn clean_worktree_is_removed_through_git_and_its_branch_kept() {
+        // Clean worktree is removed through git and its branch kept.
         let base = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
         let (repo, wt) = repo_with_worktree(base.path());
@@ -383,10 +361,7 @@ mod tests {
         let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(list.matches("worktree ").count(), 1, "{list}");
         assert!(load(store.path()).is_empty());
-    }
-
-    #[test]
-    fn dirty_clone_is_kept() {
+        // Dirty clone is kept.
         let base = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
         let clone = base.path().join("clone");
@@ -400,7 +375,18 @@ mod tests {
     }
 
     #[test]
-    fn leaked_returns_only_dead_runs() {
+    fn leaked_load_and_kind_helpers() {
+        // absolute_value joins relative paths only for path kinds.
+        let cwd = Path::new("/work");
+        assert_eq!(
+            absolute_value(Kind::Worktree, "wt/a", cwd),
+            cwd.join("wt/a").display().to_string()
+        );
+        assert_eq!(absolute_value(Kind::Port, "3000", cwd), "3000");
+        assert_eq!(absolute_value(Kind::Proc, "42", cwd), "42");
+        let abs = std::env::temp_dir().join("x").display().to_string();
+        assert_eq!(absolute_value(Kind::Tmp, &abs, cwd), abs);
+        // leaked() returns only dead runs.
         let items = vec![
             res(Kind::Tmp, "/a", "live1"),
             res(Kind::Tmp, "/b", "dead1"),
@@ -411,20 +397,13 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].value, "/b");
         assert_eq!(out[1].value, "/c");
-    }
-
-    #[test]
-    fn load_corrupt_returns_empty() {
+        // Corrupt or missing store file loads as empty.
         let dir = tempfile::tempdir().unwrap();
         fs::write(store_path(dir.path()), "not json {{").unwrap();
         assert!(load(dir.path()).is_empty());
-        // Missing file also returns empty.
         let empty = tempfile::tempdir().unwrap();
         assert!(load(empty.path()).is_empty());
-    }
-
-    #[test]
-    fn kind_parse_and_age() {
+        // Kind parsing and age.
         assert_eq!(Kind::parse("worktree").unwrap(), Kind::Worktree);
         assert_eq!(Kind::parse("proc").unwrap().as_str(), "proc");
         assert!(Kind::parse("bogus").is_err());

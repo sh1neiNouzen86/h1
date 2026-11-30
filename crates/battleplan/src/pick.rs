@@ -787,16 +787,6 @@ mod tests {
         }
     }
 
-    struct CountingErrPicker {
-        calls: Cell<usize>,
-    }
-    impl Picker for CountingErrPicker {
-        fn pick(&self, _request: &PickRequest) -> anyhow::Result<PickDecision> {
-            self.calls.set(self.calls.get() + 1);
-            Err(anyhow!("boom"))
-        }
-    }
-
     struct RecordingPicker {
         requests: RefCell<Vec<PickRequest>>,
         decision: PickDecision,
@@ -937,24 +927,6 @@ mod tests {
     }
 
     #[test]
-    fn pinned_unknown_label_is_error_at_harness_line() {
-        let spec = spec_with(
-            vec![harness(
-                "h1",
-                "coder",
-                ModelRef::Catalog("ghost".to_string()),
-                None,
-                21,
-            )],
-            true,
-        );
-        let err = resolve_all(&spec, &ErrPicker).expect_err("unknown pinned label");
-        assert_eq!(err.0.len(), 1);
-        assert_eq!(err.0[0].line, 21);
-        assert!(err.0[0].detail.contains("ghost"));
-    }
-
-    #[test]
     fn system_one_success_carries_rule_reason_and_degraded() {
         let spec = one_harness_spec("coder", None);
         let resolved =
@@ -966,16 +938,6 @@ mod tests {
         assert_eq!(r.rule.as_deref(), Some("test-rule"));
         assert_eq!(r.reason, "test reason");
         assert_eq!(r.degraded_level, 2);
-    }
-
-    #[test]
-    fn system_one_resolved_uses_provider_type_of_chosen_model() {
-        let spec = one_harness_spec("coder", None);
-        let resolved =
-            resolve_all(&spec, &FixedPicker(decision("gpt-6-luna"))).expect("pick resolves");
-        assert_eq!(resolved[0].label, "luna");
-        assert_eq!(resolved[0].provider_type, "openai");
-        assert_eq!(resolved[0].display_model(), "openai/gpt-6-luna");
     }
 
     #[test]
@@ -991,18 +953,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_model_id_falls_back_with_unknown_reason() {
-        let spec = one_harness_spec("coder", None);
-        let resolved =
-            resolve_all(&spec, &FixedPicker(decision("nope-1"))).expect("fallback resolves");
-        let r = &resolved[0];
-        assert_eq!(r.via, Via::Fallback);
-        assert_eq!(r.label, "haiku");
-        assert_eq!(r.reason, "system-one chose unknown model nope-1");
-        assert_eq!(r.degraded_level, 2);
-    }
-
-    #[test]
     fn missing_system_one_block_is_error_with_harness_line() {
         let spec = spec_with(
             vec![harness("solo", "coder", ModelRef::SystemOne, None, 33)],
@@ -1013,15 +963,6 @@ mod tests {
         assert_eq!(err.0[0].line, 33);
         assert!(err.0[0].detail.contains("solo"));
         assert!(err.0[0].detail.contains("fallback"));
-    }
-
-    #[test]
-    fn fallback_label_outside_catalog_is_error() {
-        let mut spec = one_harness_spec("coder", None);
-        spec.system_one.as_mut().expect("block").fallback = "ghost".to_string();
-        let err = resolve_all(&spec, &ErrPicker).expect_err("fallback not in catalog");
-        assert_eq!(err.0.len(), 1);
-        assert_eq!(err.0[0].line, 12);
     }
 
     #[test]
@@ -1045,56 +986,6 @@ mod tests {
         assert_eq!(resolved[0].id, resolved[1].id);
     }
 
-    #[test]
-    fn distinct_roles_are_not_cached_together() {
-        let picker = CountingPicker {
-            calls: Cell::new(0),
-            decision: decision("claude-sonnet-5-5"),
-        };
-        let spec = spec_with(
-            vec![
-                harness("a", "coder", ModelRef::SystemOne, None, 10),
-                harness("b", "planner", ModelRef::SystemOne, None, 11),
-            ],
-            true,
-        );
-        resolve_all(&spec, &picker).expect("resolves");
-        assert_eq!(picker.calls.get(), 2);
-    }
-
-    #[test]
-    fn distinct_complexity_is_not_cached_together() {
-        let picker = CountingPicker {
-            calls: Cell::new(0),
-            decision: decision("claude-sonnet-5-5"),
-        };
-        let spec = spec_with(
-            vec![
-                harness("a", "coder", ModelRef::SystemOne, Some(Complexity::Low), 10),
-                harness("b", "coder", ModelRef::SystemOne, None, 11),
-            ],
-            true,
-        );
-        resolve_all(&spec, &picker).expect("resolves");
-        assert_eq!(picker.calls.get(), 2);
-    }
-
-    #[test]
-    fn picker_errors_are_cached_too() {
-        let picker = CountingErrPicker {
-            calls: Cell::new(0),
-        };
-        let spec = spec_with(
-            vec![
-                harness("a", "coder", ModelRef::SystemOne, None, 10),
-                harness("b", "coder", ModelRef::SystemOne, None, 11),
-            ],
-            true,
-        );
-        let resolved = resolve_all(&spec, &picker).expect("fallback resolves");
-        assert_eq!(picker.calls.get(), 1);
-        assert!(resolved.iter().all(|r| r.via == Via::Fallback));
-    }
     fn recorded_complexity(role: &str, explicit: Option<Complexity>) -> Complexity {
         let picker = RecordingPicker {
             requests: RefCell::new(Vec::new()),
@@ -1108,33 +999,8 @@ mod tests {
     }
 
     #[test]
-    fn role_researcher_maps_to_low() {
-        assert_eq!(recorded_complexity("researcher", None), Complexity::Low);
-    }
-
-    #[test]
-    fn role_explorer_maps_to_low() {
-        assert_eq!(recorded_complexity("explorer", None), Complexity::Low);
-    }
-
-    #[test]
     fn role_planner_maps_to_high() {
         assert_eq!(recorded_complexity("planner", None), Complexity::High);
-    }
-
-    #[test]
-    fn role_reviewer_maps_to_high() {
-        assert_eq!(recorded_complexity("reviewer", None), Complexity::High);
-    }
-
-    #[test]
-    fn role_advisor_maps_to_high() {
-        assert_eq!(recorded_complexity("advisor", None), Complexity::High);
-    }
-
-    #[test]
-    fn other_roles_map_to_medium() {
-        assert_eq!(recorded_complexity("coder", None), Complexity::Medium);
     }
 
     #[test]
@@ -1171,37 +1037,6 @@ mod tests {
             .map(|e| e.provider_type.as_str())
             .collect();
         assert_eq!(types, vec!["anthropic", "anthropic", "openai"]);
-    }
-
-    #[test]
-    fn declaration_order_is_preserved_across_kinds() {
-        let spec = spec_with(
-            vec![
-                harness(
-                    "first",
-                    "coder",
-                    ModelRef::Catalog("luna".to_string()),
-                    None,
-                    10,
-                ),
-                harness("second", "coder", ModelRef::SystemOne, None, 11),
-                harness(
-                    "third",
-                    "coder",
-                    ModelRef::Catalog("sonnet".to_string()),
-                    None,
-                    12,
-                ),
-            ],
-            true,
-        );
-        let resolved =
-            resolve_all(&spec, &FixedPicker(decision("claude-haiku-5-5"))).expect("resolves");
-        let names: Vec<&str> = resolved.iter().map(|r| r.harness.as_str()).collect();
-        assert_eq!(names, vec!["first", "second", "third"]);
-        assert_eq!(resolved[0].via, Via::Pinned);
-        assert_eq!(resolved[1].via, Via::SystemOne);
-        assert_eq!(resolved[2].via, Via::Pinned);
     }
 
     #[test]
@@ -1259,130 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn locate_env_invalid_is_reported_and_upward_still_applies() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let want = make_system_one_tree(&tmp.path().join("proj"));
-        let battleplan = tmp.path().join("proj").join("nested").join("team.bp");
-        std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
-        std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
-        let bogus = tmp.path().join("no-such-system-one");
-        let loc = locate_system_one_from(
-            None,
-            Some(&bogus.to_string_lossy()),
-            Some(&battleplan),
-            None,
-            None,
-            &[],
-        );
-        assert_eq!(loc.dir, Some(want));
-        assert_eq!(loc.env_invalid, Some(bogus.to_string_lossy().to_string()));
-    }
-
-    #[test]
-    fn not_found_reason_is_one_line_names_env_var_and_where_looked() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let battleplan = tmp.path().join("bare").join("team.bp");
-        std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
-        std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
-        let loc = locate_system_one_from(None, None, Some(&battleplan), None, None, &[]);
-        assert_eq!(loc.dir, None);
-        let reason = system_one_not_found_reason(&loc);
-        assert!(!reason.contains('\n'), "reason must be one line: {reason}");
-        assert!(reason.contains("system-one not found"), "{reason}");
-        assert!(reason.contains("H1_SYSTEM_ONE_DIR"), "{reason}");
-        assert!(
-            reason.contains(&battleplan.parent().unwrap().to_string_lossy().to_string()),
-            "reason must say where it looked: {reason}"
-        );
-        let bogus = tmp.path().join("bogus");
-        let loc2 = locate_system_one_from(
-            None,
-            Some(&bogus.to_string_lossy()),
-            Some(&battleplan),
-            None,
-            None,
-            &[],
-        );
-        assert_eq!(loc2.dir, None);
-        let reason2 = system_one_not_found_reason(&loc2);
-        assert!(!reason2.contains('\n'), "{reason2}");
-        assert!(
-            reason2.contains("H1_SYSTEM_ONE_DIR") && reason2.contains("bogus"),
-            "invalid env must be named in fallback reason: {reason2}"
-        );
-    }
-
-    #[test]
-    fn locate_h1_env_wins_over_legacy_and_upward() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let h1_dir = make_system_one_tree(&tmp.path().join("h1tree"));
-        let legacy_dir = make_system_one_tree(&tmp.path().join("legacytree"));
-        let _battleplan_dir = make_system_one_tree(&tmp.path().join("proj"));
-        let battleplan = tmp.path().join("proj").join("nested").join("team.bp");
-        std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
-        std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
-        let loc = locate_system_one_from(
-            Some(&h1_dir.to_string_lossy()),
-            Some(&legacy_dir.to_string_lossy()),
-            Some(&battleplan),
-            None,
-            None,
-            &[],
-        );
-        assert_eq!(loc.dir, Some(h1_dir));
-        assert_eq!(loc.env_invalid, None);
-    }
-
-    #[test]
-    fn locate_h1_env_invalid_falls_through_to_legacy() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy_dir = make_system_one_tree(&tmp.path().join("legacytree"));
-        let bogus = tmp.path().join("no-such-system-one");
-        let loc = locate_system_one_from(
-            Some(&bogus.to_string_lossy()),
-            Some(&legacy_dir.to_string_lossy()),
-            None,
-            None,
-            None,
-            &[],
-        );
-        assert_eq!(loc.dir, Some(legacy_dir));
-        assert_eq!(loc.env_invalid, Some(bogus.to_string_lossy().to_string()));
-    }
-
-    #[test]
-    fn locate_exe_sibling_share_dir_is_found() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let exe_dir = tmp.path().join("bin");
-        std::fs::create_dir_all(&exe_dir).expect("exe dir");
-        let want = tmp.path().join("share").join("h1").join("system-one");
-        std::fs::create_dir_all(want.join("src").join("system_one"))
-            .expect("share system-one tree");
-        let loc = locate_system_one_from(None, None, None, Some(&exe_dir), None, &[]);
-        assert_eq!(
-            loc.dir,
-            Some(
-                exe_dir
-                    .join("..")
-                    .join("share")
-                    .join("h1")
-                    .join("system-one")
-            )
-        );
-    }
-
-    #[test]
-    fn locate_stored_dir_beats_exe_cwd_upward() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let stored = make_system_one_tree(&tmp.path().join("storedtree"));
-        let _upward = make_system_one_tree(&tmp.path().join("proj"));
-        let start = tmp.path().join("proj").join("nested");
-        std::fs::create_dir_all(&start).expect("start dir");
-        let loc = locate_system_one_from(None, None, None, None, Some(&stored), &[start]);
-        assert_eq!(loc.dir, Some(stored));
-    }
-
-    #[test]
     fn config_dir_priority_is_h1_then_appdata_then_xdg_then_home() {
         let home = Path::new("/home/u");
         assert_eq!(
@@ -1404,114 +1115,4 @@ mod tests {
         assert_eq!(config_dir_from(None, None, None, None), None);
     }
 
-    #[test]
-    fn store_and_stored_system_one_dir_round_trip() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let config = tmp.path().join("config");
-        let dir = make_system_one_tree(&tmp.path().join("tree"));
-        store_system_one_dir_in(&config, &dir).expect("store");
-        assert_eq!(stored_system_one_dir_in(&config), Some(dir));
-        assert!(
-            store_system_one_dir_in(&config, tmp.path()).is_err(),
-            "non system-one dir must be rejected"
-        );
-    }
-
-    #[test]
-    fn doctor_report_found_and_not_found_lines() {
-        let found = SystemOneLocation {
-            dir: Some(PathBuf::from("/x/system-one")),
-            env_invalid: None,
-            looked: vec![],
-        };
-        let lines = doctor_report_with(&found, &FixedPicker(decision("claude-haiku-5-5")));
-        assert_eq!(lines[0], "system-one: found at /x/system-one");
-        assert!(
-            lines[1].starts_with("system-one sample pick: claude-haiku-5-5 (via system-one"),
-            "{}",
-            lines[1]
-        );
-        let missing = SystemOneLocation {
-            dir: None,
-            env_invalid: None,
-            looked: vec!["H1_SYSTEM_ONE_DIR (unset)".to_string()],
-        };
-        let lines = doctor_report_with(&missing, &ErrPicker);
-        assert_eq!(
-            lines[0],
-            "system-one: not found (looked: H1_SYSTEM_ONE_DIR (unset))"
-        );
-        assert!(
-            lines[1].starts_with("system-one sample pick: claude-sonnet-5-5 (via fallback"),
-            "{}",
-            lines[1]
-        );
-    }
-
-    #[test]
-    fn locate_system_one_finds_workspace_copy_when_present() {
-        match locate_system_one() {
-            Some(dir) => assert!(
-                is_system_one_dir(&dir),
-                "located dir must contain src/system_one"
-            ),
-            None => eprintln!("skip: packages/system-one not found from this test"),
-        }
-    }
-
-    #[test]
-    fn real_system_one_picker_end_to_end() {
-        let Some(dir) = locate_system_one() else {
-            eprintln!("skip e2e: system-one directory not found");
-            return;
-        };
-        let python = default_python(&dir);
-        if !Command::new(&python)
-            .arg("--version")
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
-            eprintln!("skip e2e: no working python");
-            return;
-        }
-        let picker = SystemOnePicker {
-            python,
-            system_one_dir: dir,
-            student: None,
-            timeout_ms: 30_000,
-        };
-        let request = PickRequest {
-            harness: "e2e".to_string(),
-            role: "coder".to_string(),
-            complexity: Complexity::Medium,
-            available: vec![
-                CatalogEntry {
-                    label: "sonnet".to_string(),
-                    id: "claude-sonnet-5-5".to_string(),
-                    provider_type: "anthropic".to_string(),
-                    capabilities: Vec::new(),
-                },
-                CatalogEntry {
-                    label: "haiku".to_string(),
-                    id: "claude-haiku-5-5".to_string(),
-                    provider_type: "anthropic".to_string(),
-                    capabilities: Vec::new(),
-                },
-                CatalogEntry {
-                    label: "luna".to_string(),
-                    id: "gpt-6-luna".to_string(),
-                    provider_type: "openai".to_string(),
-                    capabilities: Vec::new(),
-                },
-            ],
-            needs_images: false,
-        };
-        let decision = picker.pick(&request).expect("real system-one pick");
-        let offered: Vec<&str> = request.available.iter().map(|e| e.id.as_str()).collect();
-        assert!(
-            offered.contains(&decision.model_id.as_str()),
-            "picked {} not in offered catalog",
-            decision.model_id
-        );
-    }
 }

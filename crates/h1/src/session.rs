@@ -247,6 +247,8 @@ mod tests {
         ] {
             assert!(validate_name(bad).is_err(), "{bad}");
         }
+        let directory = tempfile::tempdir().unwrap();
+        assert!(register_in(directory.path(), &entry("a/b", 1)).is_err());
     }
 
     #[test]
@@ -319,10 +321,24 @@ mod tests {
             fs::read_dir(directory.path()).unwrap().next().is_none(),
             "no temporary file is left"
         );
+        let damaged_dir = tempfile::tempdir().unwrap();
+        fs::write(damaged_dir.path().join("broken.json"), b"{ not json").unwrap();
+        fs::write(damaged_dir.path().join("notes.txt"), b"hello").unwrap();
+        let mut hostile = entry("ok", 1);
+        hostile.name = "../escape".into();
+        fs::write(
+            damaged_dir.path().join("hostile.json"),
+            serde_json::to_vec(&hostile).unwrap(),
+        )
+        .unwrap();
+        let _kept = register_in(damaged_dir.path(), &entry("ok", 1)).unwrap();
+        let listed = entries_in(damaged_dir.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "ok");
     }
 
     #[test]
-    fn model_comes_from_the_record_or_the_command_line() {
+    fn entry_serialization_and_model_label() {
         let mut item = entry("m", 1);
         assert_eq!(item.model_label(), None);
         item.command = ["pi", "--provider", "muse", "--model", "muse"]
@@ -341,54 +357,23 @@ mod tests {
             item.model_label().as_deref(),
             Some("claude-cli/claude-haiku-5-5")
         );
-    }
-
-    #[test]
-    fn an_old_registry_file_without_graph_fields_still_loads() {
         let old = r#"{"name":"o","pid":1,"socket":"/s/o.sock","command":["pi"],"cols":80,"rows":24,"started_ms":1}"#;
-        let item: Entry = serde_json::from_str(old).unwrap();
-        assert!(item.role.is_none() && item.parent.is_none() && item.model.is_none());
+        let old_item: Entry = serde_json::from_str(old).unwrap();
+        assert!(old_item.role.is_none() && old_item.parent.is_none() && old_item.model.is_none());
         assert!(
-            item.brief.is_none()
-                && item.resume_log.is_none()
-                && item.new_cmd.is_none()
-                && item.ready_regex.is_none()
+            old_item.brief.is_none()
+                && old_item.resume_log.is_none()
+                && old_item.new_cmd.is_none()
+                && old_item.ready_regex.is_none()
         );
-    }
-
-    #[test]
-    fn registry_entry_round_trips_renew_fields() {
-        let mut item = entry("renewable", 7);
-        item.brief = Some("/work/brief.md".into());
-        item.resume_log = Some("/work/status.log".into());
-        item.new_cmd = Some("/new".into());
-        item.ready_regex = Some("ready|idle".into());
-        let json = serde_json::to_string(&item).unwrap();
+        let mut renewable = entry("renewable", 7);
+        renewable.brief = Some("/work/brief.md".into());
+        renewable.resume_log = Some("/work/status.log".into());
+        renewable.new_cmd = Some("/new".into());
+        renewable.ready_regex = Some("ready|idle".into());
+        let json = serde_json::to_string(&renewable).unwrap();
         let back: Entry = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, item);
+        assert_eq!(back, renewable);
     }
 
-    #[test]
-    fn damaged_or_foreign_files_are_ignored() {
-        let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join("broken.json"), b"{ not json").unwrap();
-        fs::write(directory.path().join("notes.txt"), b"hello").unwrap();
-        let mut hostile = entry("ok", 1);
-        hostile.name = "../escape".into();
-        fs::write(
-            directory.path().join("hostile.json"),
-            serde_json::to_vec(&hostile).unwrap(),
-        )
-        .unwrap();
-        let _kept = register_in(directory.path(), &entry("ok", 1)).unwrap();
-        let listed = entries_in(directory.path());
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "ok");
-    }
-
-    #[test]
-    fn a_name_that_is_not_plain_cannot_be_registered() {
-        let directory = tempfile::tempdir().unwrap();
-        assert!(register_in(directory.path(), &entry("a/b", 1)).is_err());
-    }
 }

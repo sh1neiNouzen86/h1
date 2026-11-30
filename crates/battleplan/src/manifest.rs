@@ -19,7 +19,7 @@
 //!   "edges": [ { "from": "commander", "to": "builder", "kind": "parent" } ] }
 //! ```
 //! `name` is the h1 session name (the `-n` value, prefix included); `harness` is the
-//! Graphspec label. `edges[].from/to` are session names. `via` is `system-one` | `fallback` | `pinned`.
+//! Battleplan label. `edges[].from/to` are session names. `via` is `system-one` | `fallback` | `pinned`.
 
 use std::path::{Path, PathBuf};
 

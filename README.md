@@ -22,7 +22,7 @@ docs/architecture    design notes for the skill
     bp plan  crates/battleplan/examples/team.bp
 
 Start with [`crates/h1/README.md`](crates/h1/README.md) and the format reference in
-[`crates/h1/docs/graphspec.md`](crates/h1/docs/graphspec.md).
+[`crates/h1/docs/battleplan.md`](crates/h1/docs/battleplan.md).
 
 ## Renamed from yah
 

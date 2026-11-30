@@ -50,7 +50,7 @@ pub struct EnvEntry {
 pub struct Node {
     /// The h1 session name (prefix included).
     pub name: String,
-    /// The Graphspec harness label.
+    /// The Battleplan harness label.
     pub harness: String,
     pub role: String,
     pub parent: Option<String>,

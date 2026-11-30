@@ -1,7 +1,7 @@
 battleplan 1
 
 // team.bp - commander -> builder, modelled on the canonical example
-// in docs/graphspec.md but with a realistic model catalog.
+// in docs/battleplan.md but with a realistic model catalog.
 // The resolved model reaches the hosted program only through
 // interpolation. ${harnesses.<label>.model} expands at open time to
 // the resolved model in provider_type/id form (e.g.

@@ -620,7 +620,8 @@ fn diagnose(
 }
 
 #[test]
-fn leaked_resources_need_attention() {
+fn leaked_resources_and_retired_lab_commander_links_need_attention() {
+    // from leaked_resources_need_attention:
     let base = std::env::temp_dir().join(format!("h1-doctor-leak-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let registry = base.join("registry");
@@ -645,6 +646,71 @@ fn leaked_resources_need_attention() {
             .any(|line| line.contains("leaked") && line.contains("dead-run")),
         "lines: {:?}",
         report.lines
+    );
+    let _ = fs::remove_dir_all(&base);
+    // from retired_lab_commander_links_need_attention_and_get_rm_hints:
+    let base = std::env::temp_dir().join(format!("h1-doctor-retired-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let registry = base.join("registry");
+    let home = base.join("home");
+    let temp = base.join("temp");
+    for dir in [&registry, &temp] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let skill = home
+        .join(".pi")
+        .join("agent")
+        .join("skills")
+        .join("lab-commander");
+    let tool = home.join(".local").join("bin").join("lab-watch");
+    for path in [&skill, &tool] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "old").unwrap();
+    }
+    let quiet = diagnose(&registry, &home, &temp, &[], &[], &|_| false, &[], &[]);
+    assert!(quiet.attention, "lines: {:?}", quiet.lines);
+    for path in [&skill, &tool] {
+        let line = format!(
+            "retired link {}: still installed (lab-commander was replaced by h1-orchestrator)",
+            path.display()
+        );
+        assert!(
+            quiet.lines.contains(&line),
+            "missing {line:?} in {:?}",
+            quiet.lines
+        );
+    }
+    let report = diagnose_inner(
+        &registry,
+        &home,
+        &temp,
+        &[],
+        &[],
+        &|_| false,
+        &[],
+        &[],
+        true,
+        &[],
+    );
+    for path in [&skill, &tool] {
+        let hint = format!("  rm {}", path.display());
+        assert!(
+            report.lines.contains(&hint),
+            "missing {hint:?} in {:?}",
+            report.lines
+        );
+    }
+    // The new skill's links are checked in every agent's skill dir, Pi's included.
+    let pi_link = home
+        .join(".pi")
+        .join("agent")
+        .join("skills")
+        .join("h1-orchestrator");
+    let line = format!("skill link {}: not installed", pi_link.display());
+    assert!(
+        quiet.lines.contains(&line),
+        "missing {line:?} in {:?}",
+        quiet.lines
     );
     let _ = fs::remove_dir_all(&base);
 }
@@ -713,40 +779,10 @@ mod tests {
         root
     }
 
-    #[test]
-    fn clean_temp_setup_needs_no_attention() {
-        let root = temp_root("clean");
-        let registry = root.join("sessions");
-        fs::create_dir_all(&registry).expect("registry");
-        let home = root.join("home");
-        fs::create_dir_all(&home).expect("home");
-        let bin = root.join("bin");
-        fs::create_dir_all(&bin).expect("bin");
-        fs::write(bin.join("h1"), "fake").expect("fake h1");
-        let report = diagnose(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-        );
-        assert!(!report.attention, "lines: {:?}", report.lines);
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.starts_with("registry dir:")),
-            "lines: {:?}",
-            report.lines
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
 
     #[test]
-    fn planted_old_registry_session_warns_on_one_line_and_needs_attention() {
+    fn old_registries_need_attention_and_empty_is_informational() {
+        // from planted_old_registry_session_warns_on_one_line_and_needs_attention:
         let root = temp_root("oldreg");
         let registry = root.join("sessions");
         fs::create_dir_all(&registry).expect("registry");
@@ -780,10 +816,93 @@ mod tests {
             warnings[0]
         );
         let _ = fs::remove_dir_all(&root);
+        // from temp_old_registry_with_sessions_needs_attention:
+        let root = temp_root("tmpold");
+        let registry = root.join("sessions");
+        fs::create_dir_all(&registry).expect("registry");
+        let home = root.join("home");
+        fs::create_dir_all(&home).expect("home");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).expect("bin");
+        fs::write(bin.join("h1"), "fake").expect("fake h1");
+        let tmp = root.join("tmp");
+        let old_temp = tmp.join(OLD_TEMP_REGISTRY_DIR_NAME);
+        fs::create_dir_all(&old_temp).expect("old temp registry");
+        fs::write(old_temp.join("a.json"), "{}").expect("session a");
+        fs::write(old_temp.join("b.json"), "{}").expect("session b");
+        fs::write(old_temp.join("notes.txt"), "x").expect("not a session");
+        let report = diagnose(
+            &registry,
+            &home,
+            &tmp,
+            &[bin],
+            &[4317],
+            &|_| false,
+            &[],
+            &[],
+        );
+        assert!(report.attention, "lines: {:?}", report.lines);
+        let expected = format!(
+            "old registry {} still holds 2 sessions: those labs do not show in h1 console/GUI",
+            old_temp.display()
+        );
+        assert!(
+            report.lines.iter().any(|line| line == &expected),
+            "lines: {:?}",
+            report.lines
+        );
+        let _ = fs::remove_dir_all(&root);
+        // from empty_temp_old_registry_is_informational:
+        let root = temp_root("tmpempty");
+        let tmp = root.join("tmp");
+        let old_temp = tmp.join(OLD_TEMP_REGISTRY_DIR_NAME);
+        fs::create_dir_all(&old_temp).expect("old temp registry");
+        let report = report_in(&root, &[], &[]);
+        assert!(!report.attention, "lines: {:?}", report.lines);
+        let expected = format!(
+            "old registry dir: {} (present, 0 sessions)",
+            old_temp.display()
+        );
+        assert!(
+            report.lines.iter().any(|line| line == &expected),
+            "lines: {:?}",
+            report.lines
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn system_one_lines_are_informational_only() {
+    fn clean_setup_system_one_and_clean_processes_need_no_attention() {
+        // from clean_temp_setup_needs_no_attention:
+        let root = temp_root("clean");
+        let registry = root.join("sessions");
+        fs::create_dir_all(&registry).expect("registry");
+        let home = root.join("home");
+        fs::create_dir_all(&home).expect("home");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).expect("bin");
+        fs::write(bin.join("h1"), "fake").expect("fake h1");
+        let report = diagnose(
+            &registry,
+            &home,
+            &root.join("tmp"),
+            &[bin],
+            &[4317],
+            &|_| false,
+            &[],
+            &[],
+        );
+        assert!(!report.attention, "lines: {:?}", report.lines);
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.starts_with("registry dir:")),
+            "lines: {:?}",
+            report.lines
+        );
+        let _ = fs::remove_dir_all(&root);
+        // from system_one_lines_are_informational_only:
         let root = temp_root("sysone");
         let registry = root.join("sessions");
         fs::create_dir_all(&registry).expect("registry");
@@ -816,87 +935,42 @@ mod tests {
         );
         assert_eq!(report.lines.last().map(String::as_str), Some("doctor: ok"));
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn doctor_help_states_what_it_checks() {
-        use clap::CommandFactory;
-        let command = crate::Cli::command();
-        let doctor = command
-            .find_subcommand("doctor")
-            .expect("doctor subcommand is wired into the CLI");
-        let help = doctor.clone().render_long_help().to_string();
-        for needle in [
-            "registry",
-            "PATH",
-            "skill links",
-            "lab-gui",
-            "--fix-hints",
-            "system-one",
-            "--set-system-one",
-        ] {
-            assert!(help.contains(needle), "help missing {needle:?}: {help}");
-        }
-    }
-
-    #[test]
-    fn every_doctor_line_kind_has_a_documented_sample_in_the_readme() {
-        // Every line kind `assess` / `process_findings` can emit (each status
-        // variant, each process finding, the fix-hints header, each hint kind
-        // incl. the rm warning and the no-resolving-link fallback, and both
-        // verdicts) must have one verbatim sample in the README Doctor section.
-        let readme = include_str!("../README.md");
-        let samples = [
-            "registry dir: /tmp/h1 (exists)",
-            "registry dir: /tmp/h1 (not created yet)",
-            "old registry /tmp/agent-cli-lab still holds 2 sessions: those labs do not show in h1 console/GUI",
-            "old registry dir: /tmp/agent-cli-lab (present, 0 sessions)",
-            "old registry dir: /tmp/agent-cli-lab (not present)",
-            "warning: old registry /Users/x/.agent-cli-lab still holds 1 session(s) while /tmp/h1 is in use - old labs will not show in TUI/GUI",
-            "old registry dir: /Users/x/.agent-cli-lab (exists, no sessions)",
-            "old registry dir: /Users/x/.agent-cli-lab (not present)",
-            "h1 on PATH: /Users/x/.local/bin/h1",
-            "h1 on PATH: not found",
-            "old binary agent-cli-lab on PATH: /Users/x/.local/bin/agent-cli-lab (stale, pre-rename)",
-            "old binary agent-cli-lab on PATH: not found",
-            "labctl shim on PATH: /Users/x/.local/bin/labctl (retired, execs h1: call h1 directly)",
-            "labctl shim on PATH: not found",
-            "skill link /Users/x/.codex/skills/h1-orchestrator: ok",
-            "skill link /Users/x/.codex/skills/h1-orchestrator: broken",
-            "skill link /Users/x/.codex/skills/h1-orchestrator: not installed",
-            "retired link /Users/x/.claude/skills/lab-commander: still installed (lab-commander was replaced by h1-orchestrator)",
-            "lab-gui port 4317: reachable",
-            "lab-gui port 4317: not reachable",
-            "system-one: found at /Users/x/system-one",
-            "system-one: not found (looked: H1_SYSTEM_ONE_DIR (unset))",
-            "system-one sample pick: claude-haiku-5-5 (via system-one: test-rule test reason)",
-            "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one chose unknown model claude-unknown-0)",
-            "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one unavailable: boom)",
-            "old console pid 1234 cannot see h1 labs: close it and run h1 console",
-            "old process pid 1235 (host) runs the pre-rename binary: restart it as h1",
-            "lab-gui on port 4317 started from /Users/x/checkout/packages/lab-gui/server.mjs: current (this repo)",
-            "lab-gui on port 4317 started from /other/checkout/packages/lab-gui/server.mjs: restart it if it shows no labs",
-            "doctor: ok",
-            "doctor: attention needed",
-            "fix hints (print only, not executed):",
-            "  kill 1234",
-            "  ln -sfn /Users/x/checkout/skills/h1-orchestrator /Users/x/.codex/skills/h1-orchestrator",
-            "  no working skill link to copy: run skills/h1-orchestrator/install.sh from your checkout",
-            "  only after your agent-toolkit checkout contains the h1 rename (git pull); scripts that still call the old binary stop working until then",
-            "  rm /Users/x/.claude/skills/lab-commander",
-            "  rm /Users/x/.local/bin/agent-cli-lab",
+        // from h1_and_repo_local_lab_gui_processes_are_clean:
+        let root = temp_root("cleanprocs");
+        let checkout = root.join("checkout");
+        let processes: Vec<String> = vec![
+            "35161 -/Users/x/.local/bin/h1 console --here --view labs".to_string(),
+            "11396 /Users/x/.local/bin/h1 host --name fl --title agent-cli-lab -> h1 -- pi".to_string(),
+            "81919 /usr/bin/login -flp x /bin/bash -c exec -l '/Users/x/.local/bin/agent-cli-lab' 'console'".to_string(),
+            format!(
+                "35098 node {}/packages/lab-gui/server.mjs --port 4321 --open",
+                checkout.display()
+            ),
         ];
-        for sample in samples {
+        let report = report_in(&root, &processes, &[checkout]);
+        assert!(!report.attention, "lines: {:?}", report.lines);
+        for forbidden in ["old console", "old process", "restart it"] {
             assert!(
-                readme.contains(sample),
-                "README Doctor section lacks a verbatim sample for line kind: {sample:?}"
+                report.lines.iter().all(|line| !line.contains(forbidden)),
+                "{forbidden:?} in {:?}",
+                report.lines
             );
         }
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.contains("current (this repo)")),
+            "lines: {:?}",
+            report.lines
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
     #[test]
-    fn resolved_link_target_returns_the_stored_symlink_target() {
+    fn fix_hints_and_resolved_link_target() {
+        // from resolved_link_target_returns_the_stored_symlink_target:
         let root = temp_root("linksrc");
         let target = root.join("skill-target");
         fs::create_dir_all(&target).expect("target dir");
@@ -905,11 +979,7 @@ mod tests {
         assert_eq!(resolved_link_target(&link), Some(target));
         assert_eq!(resolved_link_target(&root.join("missing")), None);
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fix_hints_print_kill_ln_rm_and_skip_registries() {
+        // from fix_hints_print_kill_ln_rm_and_skip_registries:
         let root = temp_root("hints");
         let registry = root.join("sessions");
         fs::create_dir_all(&registry).expect("registry");
@@ -1016,11 +1086,7 @@ mod tests {
         );
         assert_eq!(report.lines.len(), plain.lines.len() + 6);
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fix_hints_without_a_resolving_skill_link_print_the_fallback() {
+        // from fix_hints_without_a_resolving_skill_link_print_the_fallback:
         let root = temp_root("hintsnone");
         let registry = root.join("sessions");
         fs::create_dir_all(&registry).expect("registry");
@@ -1073,87 +1139,79 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    fn report_in(root: &Path, processes: &[String], local_roots: &[PathBuf]) -> Report {
-        let registry = root.join("sessions");
-        fs::create_dir_all(&registry).expect("registry");
-        let home = root.join("home");
-        fs::create_dir_all(&home).expect("home");
-        let bin = root.join("bin");
-        fs::create_dir_all(&bin).expect("bin");
-        fs::write(bin.join("h1"), "fake").expect("fake h1");
-        diagnose(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            &[4317],
-            &|_| false,
-            processes,
-            local_roots,
-        )
-    }
-
     #[test]
-    fn temp_old_registry_with_sessions_needs_attention() {
-        let root = temp_root("tmpold");
-        let registry = root.join("sessions");
-        fs::create_dir_all(&registry).expect("registry");
-        let home = root.join("home");
-        fs::create_dir_all(&home).expect("home");
-        let bin = root.join("bin");
-        fs::create_dir_all(&bin).expect("bin");
-        fs::write(bin.join("h1"), "fake").expect("fake h1");
-        let tmp = root.join("tmp");
-        let old_temp = tmp.join(OLD_TEMP_REGISTRY_DIR_NAME);
-        fs::create_dir_all(&old_temp).expect("old temp registry");
-        fs::write(old_temp.join("a.json"), "{}").expect("session a");
-        fs::write(old_temp.join("b.json"), "{}").expect("session b");
-        fs::write(old_temp.join("notes.txt"), "x").expect("not a session");
-        let report = diagnose(
-            &registry,
-            &home,
-            &tmp,
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-        );
-        assert!(report.attention, "lines: {:?}", report.lines);
-        let expected = format!(
-            "old registry {} still holds 2 sessions: those labs do not show in h1 console/GUI",
-            old_temp.display()
-        );
-        assert!(
-            report.lines.iter().any(|line| line == &expected),
-            "lines: {:?}",
-            report.lines
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn empty_temp_old_registry_is_informational() {
-        let root = temp_root("tmpempty");
-        let tmp = root.join("tmp");
-        let old_temp = tmp.join(OLD_TEMP_REGISTRY_DIR_NAME);
-        fs::create_dir_all(&old_temp).expect("old temp registry");
-        let report = report_in(&root, &[], &[]);
-        assert!(!report.attention, "lines: {:?}", report.lines);
-        let expected = format!(
-            "old registry dir: {} (present, 0 sessions)",
-            old_temp.display()
-        );
-        assert!(
-            report.lines.iter().any(|line| line == &expected),
-            "lines: {:?}",
-            report.lines
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn old_processes_and_outside_lab_gui_need_attention() {
+    fn old_processes_worktrees_and_doctor_docs() {
+        // from doctor_help_states_what_it_checks:
+        use clap::CommandFactory;
+        let command = crate::Cli::command();
+        let doctor = command
+            .find_subcommand("doctor")
+            .expect("doctor subcommand is wired into the CLI");
+        let help = doctor.clone().render_long_help().to_string();
+        for needle in [
+            "registry",
+            "PATH",
+            "skill links",
+            "lab-gui",
+            "--fix-hints",
+            "system-one",
+            "--set-system-one",
+        ] {
+            assert!(help.contains(needle), "help missing {needle:?}: {help}");
+        }
+        // from every_doctor_line_kind_has_a_documented_sample_in_the_readme:
+        // Every line kind `assess` / `process_findings` can emit (each status
+        // variant, each process finding, the fix-hints header, each hint kind
+        // incl. the rm warning and the no-resolving-link fallback, and both
+        // verdicts) must have one verbatim sample in the README Doctor section.
+        let readme = include_str!("../README.md");
+        let samples = [
+            "registry dir: /tmp/h1 (exists)",
+            "registry dir: /tmp/h1 (not created yet)",
+            "old registry /tmp/agent-cli-lab still holds 2 sessions: those labs do not show in h1 console/GUI",
+            "old registry dir: /tmp/agent-cli-lab (present, 0 sessions)",
+            "old registry dir: /tmp/agent-cli-lab (not present)",
+            "warning: old registry /Users/x/.agent-cli-lab still holds 1 session(s) while /tmp/h1 is in use - old labs will not show in TUI/GUI",
+            "old registry dir: /Users/x/.agent-cli-lab (exists, no sessions)",
+            "old registry dir: /Users/x/.agent-cli-lab (not present)",
+            "h1 on PATH: /Users/x/.local/bin/h1",
+            "h1 on PATH: not found",
+            "old binary agent-cli-lab on PATH: /Users/x/.local/bin/agent-cli-lab (stale, pre-rename)",
+            "old binary agent-cli-lab on PATH: not found",
+            "labctl shim on PATH: /Users/x/.local/bin/labctl (retired, execs h1: call h1 directly)",
+            "labctl shim on PATH: not found",
+            "skill link /Users/x/.codex/skills/h1-orchestrator: ok",
+            "skill link /Users/x/.codex/skills/h1-orchestrator: broken",
+            "skill link /Users/x/.codex/skills/h1-orchestrator: not installed",
+            "retired link /Users/x/.claude/skills/lab-commander: still installed (lab-commander was replaced by h1-orchestrator)",
+            "lab-gui port 4317: reachable",
+            "lab-gui port 4317: not reachable",
+            "system-one: found at /Users/x/system-one",
+            "system-one: not found (looked: H1_SYSTEM_ONE_DIR (unset))",
+            "system-one sample pick: claude-haiku-5-5 (via system-one: test-rule test reason)",
+            "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one chose unknown model claude-unknown-0)",
+            "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one unavailable: boom)",
+            "old console pid 1234 cannot see h1 labs: close it and run h1 console",
+            "old process pid 1235 (host) runs the pre-rename binary: restart it as h1",
+            "lab-gui on port 4317 started from /Users/x/checkout/packages/lab-gui/server.mjs: current (this repo)",
+            "lab-gui on port 4317 started from /other/checkout/packages/lab-gui/server.mjs: restart it if it shows no labs",
+            "doctor: ok",
+            "doctor: attention needed",
+            "fix hints (print only, not executed):",
+            "  kill 1234",
+            "  ln -sfn /Users/x/checkout/skills/h1-orchestrator /Users/x/.codex/skills/h1-orchestrator",
+            "  no working skill link to copy: run skills/h1-orchestrator/install.sh from your checkout",
+            "  only after your agent-toolkit checkout contains the h1 rename (git pull); scripts that still call the old binary stop working until then",
+            "  rm /Users/x/.claude/skills/lab-commander",
+            "  rm /Users/x/.local/bin/agent-cli-lab",
+        ];
+        for sample in samples {
+            assert!(
+                readme.contains(sample),
+                "README Doctor section lacks a verbatim sample for line kind: {sample:?}"
+            );
+        }
+        // from old_processes_and_outside_lab_gui_need_attention:
         let root = temp_root("procs");
         let processes: Vec<String> = [
             "81921 -/Users/x/.local/bin/agent-cli-lab console --here --view labs",
@@ -1179,10 +1237,7 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn worktree_roots_exclude_the_main_worktree() {
+        // from worktree_roots_exclude_the_main_worktree:
         let porcelain = "worktree /Users/x/work/main\nHEAD 78234fb\nbranch refs/heads/feat/old\n\nworktree /Users/x/work/wt-a\nHEAD 776d7f7\n\nworktree /Users/x/work/wt-b\nHEAD 1218227\n";
         assert_eq!(
             worktree_roots(porcelain),
@@ -1194,104 +1249,24 @@ mod tests {
         assert!(worktree_roots("").is_empty());
     }
 
-    #[test]
-    fn h1_and_repo_local_lab_gui_processes_are_clean() {
-        let root = temp_root("cleanprocs");
-        let checkout = root.join("checkout");
-        let processes: Vec<String> = vec![
-            "35161 -/Users/x/.local/bin/h1 console --here --view labs".to_string(),
-            "11396 /Users/x/.local/bin/h1 host --name fl --title agent-cli-lab -> h1 -- pi".to_string(),
-            "81919 /usr/bin/login -flp x /bin/bash -c exec -l '/Users/x/.local/bin/agent-cli-lab' 'console'".to_string(),
-            format!(
-                "35098 node {}/packages/lab-gui/server.mjs --port 4321 --open",
-                checkout.display()
-            ),
-        ];
-        let report = report_in(&root, &processes, &[checkout]);
-        assert!(!report.attention, "lines: {:?}", report.lines);
-        for forbidden in ["old console", "old process", "restart it"] {
-            assert!(
-                report.lines.iter().all(|line| !line.contains(forbidden)),
-                "{forbidden:?} in {:?}",
-                report.lines
-            );
-        }
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.contains("current (this repo)")),
-            "lines: {:?}",
-            report.lines
-        );
-        let _ = fs::remove_dir_all(&root);
+    fn report_in(root: &Path, processes: &[String], local_roots: &[PathBuf]) -> Report {
+        let registry = root.join("sessions");
+        fs::create_dir_all(&registry).expect("registry");
+        let home = root.join("home");
+        fs::create_dir_all(&home).expect("home");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).expect("bin");
+        fs::write(bin.join("h1"), "fake").expect("fake h1");
+        diagnose(
+            &registry,
+            &home,
+            &root.join("tmp"),
+            &[bin],
+            &[4317],
+            &|_| false,
+            processes,
+            local_roots,
+        )
     }
 }
 
-#[test]
-fn retired_lab_commander_links_need_attention_and_get_rm_hints() {
-    let base = std::env::temp_dir().join(format!("h1-doctor-retired-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let registry = base.join("registry");
-    let home = base.join("home");
-    let temp = base.join("temp");
-    for dir in [&registry, &temp] {
-        fs::create_dir_all(dir).unwrap();
-    }
-    let skill = home
-        .join(".pi")
-        .join("agent")
-        .join("skills")
-        .join("lab-commander");
-    let tool = home.join(".local").join("bin").join("lab-watch");
-    for path in [&skill, &tool] {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "old").unwrap();
-    }
-    let quiet = diagnose(&registry, &home, &temp, &[], &[], &|_| false, &[], &[]);
-    assert!(quiet.attention, "lines: {:?}", quiet.lines);
-    for path in [&skill, &tool] {
-        let line = format!(
-            "retired link {}: still installed (lab-commander was replaced by h1-orchestrator)",
-            path.display()
-        );
-        assert!(
-            quiet.lines.contains(&line),
-            "missing {line:?} in {:?}",
-            quiet.lines
-        );
-    }
-    let report = diagnose_inner(
-        &registry,
-        &home,
-        &temp,
-        &[],
-        &[],
-        &|_| false,
-        &[],
-        &[],
-        true,
-        &[],
-    );
-    for path in [&skill, &tool] {
-        let hint = format!("  rm {}", path.display());
-        assert!(
-            report.lines.contains(&hint),
-            "missing {hint:?} in {:?}",
-            report.lines
-        );
-    }
-    // The new skill's links are checked in every agent's skill dir, Pi's included.
-    let pi_link = home
-        .join(".pi")
-        .join("agent")
-        .join("skills")
-        .join("h1-orchestrator");
-    let line = format!("skill link {}: not installed", pi_link.display());
-    assert!(
-        quiet.lines.contains(&line),
-        "missing {line:?} in {:?}",
-        quiet.lines
-    );
-    let _ = fs::remove_dir_all(&base);
-}

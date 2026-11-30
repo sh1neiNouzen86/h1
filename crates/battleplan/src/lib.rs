@@ -1,7 +1,7 @@
-//! battleplan: the Graphspec (`.bp`) vault and the launcher that turns a `team` block into
+//! battleplan: the Battleplan (`.bp`) vault and the launcher that turns a `team` block into
 //! `h1 open` calls.
 //!
-//! Pipeline (docs/graphspec.md, "Parser requirements"):
+//! Pipeline (docs/battleplan.md, "Parser requirements"):
 //!
 //! ```text
 //! source --lexer--> tokens --parser--> ast::File

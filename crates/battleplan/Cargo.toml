@@ -2,10 +2,11 @@
 name = "battleplan"
 version = "0.1.0"
 edition = "2024"
-description = "Graphspec (.bp) parser, vault and launcher plan for h1 agent labs"
+description = "Battleplan (.bp) parser, vault and launcher plan for h1 agent labs"
 license = "MIT"
 
 [dependencies]
+h1-store = { path = "../h1-store" }
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }

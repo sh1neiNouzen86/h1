@@ -782,6 +782,24 @@ fn vault_presence(
             }
         }
         "env" => (true, None),
+        "store" => {
+            let path = if vault.path.is_some() {
+                dotenv_path(vault, base_dir, env)
+            } else if let Some(p) = env("H1_STORE") {
+                PathBuf::from(p)
+            } else if let Some(dir) = crate::pick::config_dir() {
+                dir.join("store.age")
+            } else {
+                PathBuf::from("store.age")
+            };
+            match std::fs::metadata(&path) {
+                Ok(_) => (true, None),
+                Err(_) => (
+                    false,
+                    Some(format!("cannot find the store at {}", path.display())),
+                ),
+            }
+        }
         _ => {
             // CLI providers and `command`: a configured command override replaces the
             // provider's own program (tests point it at a fake CLI; users can pin a path).
@@ -1208,7 +1226,7 @@ fn absolute_string(path: &Path) -> String {
 #[command(
     name = "battleplan",
     version,
-    about = "Bring a Graphspec (.bp) team up as h1 labs"
+    about = "Bring a Battleplan (.bp) team up as h1 labs"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -1217,7 +1235,7 @@ struct Cli {
 
 #[derive(Args, Debug)]
 pub struct FileArgs {
-    /// Path to a .bp (Graphspec) file
+    /// Path to a .bp (Battleplan) file
     file: PathBuf,
     /// Team to use (default: the only team in the file)
     #[arg(long)]
@@ -1248,7 +1266,7 @@ pub enum Cmd {
     },
     /// Print a .bp file in canonical format
     Fmt {
-        /// Path to a .bp (Graphspec) file
+        /// Path to a .bp (Battleplan) file
         file: PathBuf,
         /// Exit non-zero if the file is not already formatted (prints no formatted text)
         #[arg(long, conflicts_with = "write")]
@@ -1312,13 +1330,13 @@ pub enum Cmd {
 pub enum VaultCmd {
     /// One line per declared secret key: vault, provider, key name; never fetches, never spawns a provider
     List {
-        /// Path to a .bp (Graphspec) file
+        /// Path to a .bp (Battleplan) file
         file: PathBuf,
     },
     /// One line per vault and per declared secret key; values are never printed.
     /// Exit code is 0 only when every vault is ready (and, with --fetch, every key fetches)
     Status {
-        /// Path to a .bp (Graphspec) file
+        /// Path to a .bp (Battleplan) file
         file: PathBuf,
         /// Actually fetch each key (default: presence checks only)
         #[arg(long)]
@@ -1576,30 +1594,24 @@ mod tests {
             line: 1,
         }
     }
+
     #[test]
-    fn check_line_counts() {
+    fn cli_helpers() {
+        // check_line_counts
         assert_eq!(check_line(2, 1), "ok: 2 harnesses, 1 teams");
-    }
-    #[test]
-    fn fmt_source_canonicalises_and_is_idempotent() {
+        // fmt_source_canonicalises_and_is_idempotent
         let out = format_source("t.bp", "battleplan 1\nx   =    1 // trail\n").unwrap();
         assert_eq!(out, "battleplan 1\nx = 1 // trail\n");
         assert_eq!(format_source("t.bp", &out).unwrap(), out);
-    }
-    #[test]
-    fn fmt_source_parse_error_is_rendered() {
+        // fmt_source_parse_error_is_rendered
         let e = format_source("t.bp", "battleplan 1\nx = \n").unwrap_err();
         assert!(e.contains("Error"), "{e}");
-    }
-    #[test]
-    fn parse_vars_ok_and_bad() {
+        // parse_vars_ok_and_bad
         let v = parse_vars(&["A=1".to_string(), "B=x=y".to_string()]).unwrap();
         assert_eq!(v.get("B").unwrap(), "x=y");
         assert!(parse_vars(&["A".to_string()]).is_err());
         assert!(parse_vars(&["=1".to_string()]).is_err());
-    }
-    #[test]
-    fn select_team_cases() {
+        // select_team_cases
         let one = vec![team("default")];
         assert_eq!(select_team(&one, None).unwrap().name, "default");
         assert!(
@@ -1609,23 +1621,17 @@ mod tests {
         );
         let two = vec![team("a"), team("b")];
         assert!(select_team(&two, None).unwrap_err().contains("a, b"));
-    }
-    #[test]
-    fn shell_quote_cases() {
+        // shell_quote_cases
         assert_eq!(shell_quote("pi"), "pi");
         assert_eq!(shell_quote("${env.X}"), "${env.X}");
         assert_eq!(shell_quote("a b"), "'a b'");
         assert_eq!(shell_quote(""), "''");
-    }
-    #[test]
-    fn format_age_units() {
+        // format_age_units
         assert_eq!(format_age(5_000), "5s");
         assert_eq!(format_age(180_000), "3m");
         assert_eq!(format_age(7_200_000), "2h");
         assert_eq!(format_age(172_800_000), "2d");
-    }
-    #[test]
-    fn parse_list_names_shapes() {
+        // parse_list_names_shapes
         let a = parse_list_names("[{\"name\":\"x\"}]").unwrap();
         assert!(a.contains("x"));
         let b = parse_list_names("{\"sessions\":[\"z\"]}").unwrap();

@@ -275,14 +275,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_payload_defaults_to_text_type() {
+    fn payload_from_and_emit_request() {
         let (kind, data) = resolve_payload(None, None, Some("ready")).unwrap();
         assert_eq!(kind, "text");
         assert_eq!(data, json!("ready"));
-    }
-
-    #[test]
-    fn data_payload_is_parsed_json_and_explicit_type_wins() {
         let (kind, data) = resolve_payload(Some("metric"), Some("{\"n\":1}"), None).unwrap();
         assert_eq!(kind, "metric");
         assert_eq!(data, json!({ "n": 1 }));
@@ -290,30 +286,13 @@ mod tests {
         let (kind, data) = resolve_payload(None, None, None).unwrap();
         assert_eq!(kind, "json");
         assert_eq!(data, Value::Null);
-    }
-
-    #[test]
-    fn emit_request_is_a_signal_emit_op() {
-        let value = emit_request(
-            "data.ready",
-            "text",
-            Some("producer".into()),
-            json!("ready"),
-        )
-        .unwrap();
+        let value = emit_request("data.ready", "text", Some("producer".into()), json!("ready")).unwrap();
         assert_eq!(value["op"], "signal_emit");
         assert_eq!(value["signal"]["name"], "data.ready");
         assert_eq!(value["signal"]["type"], "text");
         assert_eq!(value["signal"]["from"], "producer");
         assert_eq!(value["signal"]["data"], "ready");
-    }
-
-    #[test]
-    fn from_flag_beats_env_and_empty_is_unset() {
-        assert_eq!(
-            resolve_from(Some("a".into()), Some("b".into())),
-            Some("a".into())
-        );
+        assert_eq!(resolve_from(Some("a".into()), Some("b".into())), Some("a".into()));
         assert_eq!(resolve_from(None, Some("b".into())), Some("b".into()));
         assert_eq!(resolve_from(Some(String::new()), None), None);
     }

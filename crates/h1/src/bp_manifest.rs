@@ -1,4 +1,4 @@
-//! Tolerant reader for Graphspec run manifests (`<session_dir>/graphs/*.json`, version 1).
+//! Tolerant reader for Battleplan run manifests (`<session_dir>/graphs/*.json`, version 1).
 //!
 //! The manifest is the contract between `h1` (writer) and this console (reader): a team
 //! of labs declared in a `.bp` file, the concrete model system-one picked for each node, and
@@ -61,7 +61,7 @@ pub struct Edge {
 pub struct Node {
     /// The h1 session name (the `-n` value, prefix included).
     pub name: String,
-    /// The Graphspec harness label.
+    /// The Battleplan harness label.
     pub harness: String,
     pub role: String,
     pub parent: Option<String>,
@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_contract_and_ignores_unknown_fields() {
+    fn manifest_contract_overlay_and_load() {
         let manifest = fixture();
         assert_eq!(manifest.team, "alpha");
         assert_eq!(manifest.nodes.len(), 2);
@@ -254,29 +254,14 @@ mod tests {
         assert_eq!(manifest.nodes[0].pick_tag(), "s1 R3");
         assert_eq!(manifest.nodes[1].pick_tag(), "fallback");
         assert_eq!(manifest.edges[0].kind, EdgeKind::Parent);
-    }
-
-    #[test]
-    fn overlay_maps_live_plans_rest_and_drops_stale() {
-        let manifest = fixture();
         let over = overlay(&["cmdr"], std::slice::from_ref(&manifest));
-        assert_eq!(
-            over.get("cmdr").unwrap().node.model,
-            "anthropic/claude-sonnet-5-5"
-        );
+        assert_eq!(over.get("cmdr").unwrap().node.model, "anthropic/claude-sonnet-5-5");
         assert_eq!(over.planned.len(), 1);
         assert_eq!(over.planned[0].node.name, "builder");
-        assert_eq!(
-            over.header().as_deref(),
-            Some("team alpha · run run-1 · 1/2 up")
-        );
+        assert_eq!(over.header().as_deref(), Some("team alpha \u{00b7} run run-1 \u{00b7} 1/2 up"));
         let stale = overlay(&["someone-else"], &[manifest]);
         assert!(stale.by_name.is_empty() && stale.planned.is_empty() && stale.active.is_empty());
-    }
-
-    #[test]
-    fn load_all_from_skips_malformed_and_foreign_versions() {
-        let dir = std::env::temp_dir().join(format!("graphspec-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("battleplan-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("good.json"), FIXTURE).unwrap();

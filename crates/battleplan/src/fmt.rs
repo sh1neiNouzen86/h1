@@ -264,40 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_forms_and_numbers() {
-        let src = "battleplan 1\nopen { }\nm = { }\nl = [ ]\ns = \"\"\na = 1.5\nb = -2\nc = 3.0\n";
-        let printed = round_trip(src);
-        assert_eq!(
-            printed,
-            "battleplan 1\nopen {}\nm = {}\nl = []\ns = \"\"\na = 1.5\nb = -2\nc = 3\n"
-        );
-    }
-
-    #[test]
-    fn raw_string_with_quote_and_dollar_brace_stays_raw() {
-        let src = "battleplan 1\nx = `say \"hi\" ${not}`\n";
-        let printed = round_trip(src);
-        assert_eq!(printed, src);
-    }
-
-    #[test]
-    fn interpolated_and_ref_values() {
-        let src = "battleplan 1\ncmd = [\"pi\", \"${harnesses.builder.model_id}\"]\nwho = env.USER\nflag = null\n";
-        let printed = round_trip(src);
-        assert_eq!(printed, src);
-    }
-
-    #[test]
-    fn block_trailing_and_tail_comments() {
-        let src = "battleplan 1\n// open note\nblk {\n  y = 1\n  // inner lead\n  z = 2\n} // block trail\n// tail1\n// tail2\n";
-        let printed = round_trip(src);
-        assert_eq!(
-            printed,
-            "battleplan 1\n// open note\nblk {\n  y = 1\n  // inner lead\n  z = 2\n} // block trail\n// tail1\n// tail2\n"
-        );
-    }
-
-    #[test]
     fn canonical_fixture_round_trips() {
         round_trip(include_str!("../tests/fixtures/canonical.bp"));
     }

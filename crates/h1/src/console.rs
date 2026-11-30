@@ -296,21 +296,21 @@ fn state_glyph(state: &str) -> &'static str {
 /// depth and connectors. A parent that is not running, or a cycle, makes a lab a root.
 #[allow(dead_code)]
 fn arrange(probes: &[Probe], history: &HashMap<String, VecDeque<u64>>) -> Vec<Lab> {
-    arrange_with(probes, history, &crate::graphspec::Overlay::default())
+    arrange_with(probes, history, &crate::bp_manifest::Overlay::default())
 }
 
 /// Manifest info for a session name, whether the session is live or only planned.
 fn overlay_info<'a>(
-    overlay: &'a crate::graphspec::Overlay,
+    overlay: &'a crate::bp_manifest::Overlay,
     name: &str,
-) -> Option<&'a crate::graphspec::NodeInfo> {
+) -> Option<&'a crate::bp_manifest::NodeInfo> {
     overlay
         .get(name)
         .or_else(|| overlay.planned.iter().find(|info| info.node.name == name))
 }
 
 /// `provider/id tag` for a manifest node, e.g. `anthropic/claude-sonnet-5-5 s1 R3`.
-fn resolved_text(info: &crate::graphspec::NodeInfo) -> String {
+fn resolved_text(info: &crate::bp_manifest::NodeInfo) -> String {
     let model = if info.node.model.is_empty() {
         &info.node.model_label
     } else {
@@ -332,7 +332,7 @@ fn short_model(model: &str) -> &str {
 }
 
 /// The resolved model for a manifest node, with the provider prefix dropped.
-fn manifest_model(info: &crate::graphspec::NodeInfo) -> String {
+fn manifest_model(info: &crate::bp_manifest::NodeInfo) -> String {
     let model = if info.node.model.is_empty() {
         &info.node.model_label
     } else {
@@ -344,7 +344,7 @@ fn manifest_model(info: &crate::graphspec::NodeInfo) -> String {
 /// Graph line 2 for a manifest node: `role · model` when the full model fits that
 /// way, otherwise the full model alone — the model itself is never truncated to
 /// make room for the role.
-fn manifest_line(role: &str, info: &crate::graphspec::NodeInfo, inner: usize) -> String {
+fn manifest_line(role: &str, info: &crate::bp_manifest::NodeInfo, inner: usize) -> String {
     let model = manifest_model(info);
     let full = format!("{role} · {model}");
     if full.chars().count() <= inner {
@@ -355,7 +355,7 @@ fn manifest_line(role: &str, info: &crate::graphspec::NodeInfo, inner: usize) ->
 }
 
 /// A synthetic probe for a manifest node whose session is not up yet (state `planned`).
-fn planned_probe(info: &crate::graphspec::NodeInfo) -> Probe {
+fn planned_probe(info: &crate::bp_manifest::NodeInfo) -> Probe {
     Probe {
         entry: session::Entry {
             name: info.node.name.clone(),
@@ -397,7 +397,7 @@ fn planned_probe(info: &crate::graphspec::NodeInfo) -> Probe {
 fn arrange_with(
     probes: &[Probe],
     history: &HashMap<String, VecDeque<u64>>,
-    overlay: &crate::graphspec::Overlay,
+    overlay: &crate::bp_manifest::Overlay,
 ) -> Vec<Lab> {
     // Effective parent: the registry parent, else the manifest node's parent, else the
     // `from` of a manifest `member` edge into this node. Rewriting the entry parent lets
@@ -422,7 +422,7 @@ fn arrange_with(
                     .iter()
                     .find(|edge| {
                         edge.to == probe.entry.name
-                            && edge.kind == crate::graphspec::EdgeKind::Member
+                            && edge.kind == crate::bp_manifest::EdgeKind::Member
                     })
                     .map(|edge| edge.from.clone())
             });
@@ -682,7 +682,7 @@ fn draw_graph(
     labs: &[Lab],
     nodes: &[GraphNode],
     selected: Option<usize>,
-    overlay: &crate::graphspec::Overlay,
+    overlay: &crate::bp_manifest::Overlay,
 ) -> (Canvas, Vec<(usize, usize)>) {
     let columns = nodes.iter().map(|n| n.depth).max().unwrap_or(0) + 1;
     let rows = nodes.iter().map(|n| n.row).max().unwrap_or(0) / 2 + 1;
@@ -930,7 +930,7 @@ struct App {
     quit: bool,
     agents: AgentsFeed,
     agents_table: TableState,
-    overlay: crate::graphspec::Overlay,
+    overlay: crate::bp_manifest::Overlay,
     events: crate::relations::EventsFeed,
     relations: Vec<crate::wire::Edge>,
     show_relations: bool,
@@ -957,7 +957,7 @@ impl App {
             quit: false,
             agents: AgentsFeed::default(),
             agents_table: TableState::default(),
-            overlay: crate::graphspec::Overlay::default(),
+            overlay: crate::bp_manifest::Overlay::default(),
             events: crate::relations::EventsFeed::default(),
             relations: Vec::new(),
             show_relations: false,
@@ -998,7 +998,7 @@ impl App {
             self.total.pop_front();
         }
         let live_names: Vec<&str> = probes.iter().map(|p| p.entry.name.as_str()).collect();
-        self.overlay = crate::graphspec::overlay(&live_names, &crate::graphspec::load_all());
+        self.overlay = crate::bp_manifest::overlay(&live_names, &crate::bp_manifest::load_all());
         let mut all = probes.clone();
         for info in &self.overlay.planned {
             all.push(planned_probe(info));
@@ -2296,16 +2296,15 @@ mod overlay_tests {
     use super::*;
 
     #[test]
-    fn lead_roles_count_as_managers() {
+    fn overlay_helpers() {
+        {
         assert!(is_lead("manager"));
         assert!(is_lead("builder"));
         assert!(!is_lead("worker"));
         assert!(!is_lead("commander"));
         assert!(!is_lead(""));
-    }
-
-    #[test]
-    fn centered_clamps_and_centers_in_area() {
+        }
+        {
         let area = Rect {
             x: 0,
             y: 0,
@@ -2316,7 +2315,9 @@ mod overlay_tests {
         assert_eq!((r.x, r.y, r.width, r.height), (0, 3, 20, 4));
         let r = centered(area, 10, 2);
         assert_eq!((r.x, r.y, r.width, r.height), (5, 4, 10, 2));
+        }
     }
+
 }
 
 fn draw_crumbs(frame: &mut Frame, area: Rect, app: &App) {
@@ -2884,7 +2885,8 @@ mod tests {
     }
 
     #[test]
-    fn arrange_builds_a_forest_with_roles_and_connectors() {
+    fn arrange_layout_roles_and_spark() {
+        {
         let labs = arrange(&fleet(), &HashMap::new());
         let names: Vec<_> = labs.iter().map(|l| l.name().to_owned()).collect();
         assert_eq!(names, ["mgr1", "w1", "w2", "mgr2", "w3", "orphan"]);
@@ -2902,20 +2904,16 @@ mod tests {
         assert_eq!(labs[1].depth, 1);
         // the orphan is a root: its parent is not in the registry
         assert_eq!(labs[5].depth, 0);
-    }
-
-    #[test]
-    fn a_parent_cycle_does_not_loop_or_drop_labs() {
+        }
+        {
         let looped = vec![
             probe("a", Some("b"), None, "working", &["sh"], 1),
             probe("b", Some("a"), None, "working", &["sh"], 2),
         ];
         let labs = arrange(&looped, &HashMap::new());
         assert_eq!(labs.len(), 2);
-    }
-
-    #[test]
-    fn layout_centres_a_parent_on_its_children() {
+        }
+        {
         let labs = arrange(&fleet(), &HashMap::new());
         let nodes = layout(&labs);
         assert_eq!(nodes[0].lab, None);
@@ -2931,10 +2929,8 @@ mod tests {
         let (a, b) = (find("w1").row, find("w2").row);
         assert!(a < b);
         assert_eq!(find("mgr1").row, (a + b) / 2 - (a + b) / 2 % 2);
-    }
-
-    #[test]
-    fn team_roles_have_their_own_colours() {
+        }
+        {
         let roles = ["builder", "explorer", "advisor", "manager", "worker"];
         let colours: Vec<Color> = roles.iter().map(|r| role_color(r)).collect();
         for (i, a) in colours.iter().enumerate() {
@@ -2944,17 +2940,17 @@ mod tests {
         }
         assert_eq!(role_color("anything else"), GRAY);
         assert!(is_lead("builder") && is_lead("manager") && !is_lead("explorer"));
-    }
-
-    #[test]
-    fn spark_scales_to_the_peak_and_marks_quiet_ticks() {
+        }
+        {
         assert_eq!(spark(&[0, 0, 0], 3), "···");
         assert_eq!(spark(&[1, 8], 4), "  ▁█");
         assert_eq!(spark(&[], 2), "  ");
+        }
     }
 
     #[test]
-    fn labs_view_shows_hierarchy_models_and_states() {
+    fn views_labs_graph_and_models() {
+        {
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
         let text = render_text(&mut app, 170, 30).unwrap();
@@ -2971,10 +2967,8 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in\n{text}");
         }
-    }
-
-    #[test]
-    fn graph_view_draws_commander_nodes_and_edges() {
+        }
+        {
         let mut app = App::new(View::Graph, 1000);
         app.apply(fleet());
         let text = render_text(&mut app, 150, 40).unwrap();
@@ -2988,10 +2982,8 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in\n{text}");
         }
-    }
-
-    #[test]
-    fn relations_overlay_lists_edges_under_the_graph_and_events_pane_renders() {
+        }
+        {
         use crate::wire::{Edge, RelationKind};
         let mut app = App::new(View::Graph, 1000);
         app.apply(fleet());
@@ -3016,11 +3008,9 @@ mod tests {
         assert!(text.contains("events("), "{text}");
         assert!(text.contains("no events yet"), "{text}");
         assert_eq!(View::parse("events"), Some(View::Events));
-    }
-
-    #[test]
-    fn graph_view_shows_full_model_and_tag_inside_manifest_node_boxes() {
-        let manifest: crate::graphspec::Manifest = serde_json::from_str(
+        }
+        {
+        let manifest: crate::bp_manifest::Manifest = serde_json::from_str(
             r#"{ "version": 1, "run": "run-1", "team": "alpha", "source": "team.bp", "root": "dry-a", "created_ms": 1,
               "nodes": [
                 { "name": "dry-a", "harness": "h", "role": "commander", "parent": null, "requested_model": "system-one", "model": "anthropic/claude-sonnet-5-5", "model_label": "sonnet", "pick": { "via": "system-one", "rule": "R3", "reason": "", "degraded_level": 0 }, "tools": [] },
@@ -3030,7 +3020,7 @@ mod tests {
               "edges": [ { "from": "dry-a", "to": "dry-b", "kind": "parent" }, { "from": "dry-a", "to": "dry-c", "kind": "parent" } ] }"#,
         )
         .unwrap();
-        let overlay = crate::graphspec::overlay(&["dry-a"], &[manifest]);
+        let overlay = crate::bp_manifest::overlay(&["dry-a"], &[manifest]);
         assert_eq!(overlay.planned.len(), 2);
         let mut probes = vec![probe(
             "dry-a",
@@ -3076,19 +3066,19 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn models_view_groups_labs_by_model() {
+        }
+        {
         let mut app = App::new(View::Models, 1000);
         app.apply(fleet());
         let text = render_text(&mut app, 150, 30).unwrap();
         assert!(text.contains("muse/muse"), "{text}");
         assert!(text.contains("opencode-cli/opencode/gpt-6-luna"), "{text}");
+        }
     }
 
     #[test]
-    fn filter_and_sort_narrow_the_table_and_keep_the_selection_valid() {
+    fn table_filter_keys_and_walk() {
+        {
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
         app.filter = "opencode".into();
@@ -3103,10 +3093,8 @@ mod tests {
         app.reselect();
         assert_eq!(app.visible()[0].name(), "mgr1");
         assert!(app.selected.is_some());
-    }
-
-    #[test]
-    fn keys_drive_modes() {
+        }
+        {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
@@ -3137,10 +3125,8 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         app.key(key('q'));
         assert!(app.quit);
-    }
-
-    #[test]
-    fn renew_key_asks_for_confirmation_and_renders_the_dialog() {
+        }
+        {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
@@ -3168,10 +3154,8 @@ mod tests {
             text.contains("renew the lab (asks first)"),
             "help must list R in\n{text}"
         );
-    }
-
-    #[test]
-    fn graph_walk_goes_to_parent_and_first_child() {
+        }
+        {
         let mut app = App::new(View::Graph, 1000);
         app.apply(fleet());
         app.selected = Some("w2".into());
@@ -3179,18 +3163,18 @@ mod tests {
         assert_eq!(app.selected.as_deref(), Some("mgr1"));
         app.walk_graph(false);
         assert_eq!(app.selected.as_deref(), Some("w1"));
+        }
     }
 
     #[test]
-    fn the_empty_console_explains_how_to_open_a_lab() {
+    fn empty_peek_and_describe() {
+        {
         let mut app = App::new(View::Labs, 1000);
         app.apply(Vec::new());
         let text = render_text(&mut app, 140, 24).unwrap();
         assert!(text.contains("No labs are running"), "{text}");
-    }
-
-    #[test]
-    fn peek_and_describe_show_the_selected_screen() {
+        }
+        {
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
         app.mode = Mode::Peek;
@@ -3205,17 +3189,15 @@ mod tests {
             text.contains("Children:") && text.contains("w1, w2"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn describe_shows_vault_env_names_only_and_omits_section_when_absent() {
-        let manifest_with: crate::graphspec::Manifest = serde_json::from_str(
+        }
+        {
+        let manifest_with: crate::bp_manifest::Manifest = serde_json::from_str(
             r#"{"version":1,"run":"run-1","team":"default","source":"/tmp/x.bp","root":"mgr1","created_ms":1,"nodes":[{"name":"mgr1","harness":"mgr","role":"manager","parent":null,"requested_model":"system-one","model":"anthropic/claude-sonnet-5-5","model_label":"sonnet","pick":{"via":"system-one","rule":"R3","reason":"","degraded_level":0},"tools":[],"vault_env":["FLEET_TOKEN","OTHER_TOKEN","FLEET_TOKEN=abc123xyz","sk-abc123xyz"]}],"edges":[]}"#,
         )
         .unwrap();
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
-        app.overlay = crate::graphspec::overlay(&["mgr1"], &[manifest_with]);
+        app.overlay = crate::bp_manifest::overlay(&["mgr1"], &[manifest_with]);
         app.mode = Mode::Describe;
         let text = render_text(&mut app, 150, 36).unwrap();
         assert!(text.contains("Secrets (names only):"), "{text}");
@@ -3227,13 +3209,13 @@ mod tests {
             !text.contains("abc123xyz"),
             "value-shaped entry leaked in\n{text}"
         );
-        let manifest_without: crate::graphspec::Manifest = serde_json::from_str(
+        let manifest_without: crate::bp_manifest::Manifest = serde_json::from_str(
             r#"{"version":1,"run":"run-1","team":"default","source":"/tmp/x.bp","root":"mgr1","created_ms":1,"nodes":[{"name":"mgr1","harness":"mgr","role":"manager","parent":null,"requested_model":"system-one","model":"anthropic/claude-sonnet-5-5","model_label":"sonnet","pick":{"via":"system-one","rule":"R3","reason":"","degraded_level":0},"tools":[]}],"edges":[]}"#,
         )
         .unwrap();
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
-        app.overlay = crate::graphspec::overlay(&["mgr1"], &[manifest_without]);
+        app.overlay = crate::bp_manifest::overlay(&["mgr1"], &[manifest_without]);
         app.mode = Mode::Describe;
         let text = render_text(&mut app, 150, 36).unwrap();
         assert!(
@@ -3244,10 +3226,12 @@ mod tests {
             !text.contains("Secrets"),
             "no vault_env must render unchanged in\n{text}"
         );
+        }
     }
 
     #[test]
-    fn agents_view_lists_every_kind_with_this_session_first() {
+    fn agents_view_and_switching() {
+        {
         let registry: Registry = serde_json::from_str(
             r#"{"generatedAt":"2026-11-03T06:00:00Z","agents":[
               {"kind":"pi","name":"worker-a","role":"worker","pid":11,"model":"muse/muse","status":"working","context":"12%/400k","uptime":"3m","last":"created redline.ts","managed":true},
@@ -3285,10 +3269,8 @@ mod tests {
         );
         app.filter = "redline".into();
         assert_eq!(app.visible_agents().len(), 1);
-    }
-
-    #[test]
-    fn agents_view_says_so_while_scanning_and_when_a_file_is_broken() {
+        }
+        {
         let mut app = App::new(View::Agents, 1000);
         let text = render_text(&mut app, 150, 20).unwrap();
         assert!(text.contains("Scanning for agents"), "{text}");
@@ -3305,10 +3287,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(scan_registry(&Some(good), 8000).unwrap().agents.len(), 1);
-    }
-
-    #[test]
-    fn view_switching_reaches_agents_by_key_tab_and_command() {
+        }
+        {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         let mut app = App::new(View::Labs, 1000);
         app.key(key('4'));
@@ -3329,5 +3309,7 @@ mod tests {
             Mode::Normal,
             "the agents view cannot stop anything"
         );
+        }
     }
+
 }

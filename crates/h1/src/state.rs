@@ -147,76 +147,84 @@ mod tests {
     const DIALOG: &str = "history line\n\nTwo browsers are connected. Which one?\n❯ 1. Browser 1\n  2. Browser 2\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
 
     #[test]
-    fn recognises_dialogs_at_the_bottom() {
-        assert!(is_asking(DIALOG));
-        assert!(is_asking("Overwrite the file? (y/n)"));
-        assert!(is_asking("Continue [Y/n]"));
-        assert!(is_asking(
-            "Claude in Chrome wants to select a browser\n 1. Allow\n 2. Deny"
-        ));
-        assert!(!is_asking("compiling...\nfinished in 3s"));
-    }
-
-    #[test]
-    fn the_same_words_far_above_are_only_history() {
+    fn asking_recognition_and_tail_lines() {
+        for (screen, expected) in [
+            (DIALOG, true),
+            ("Overwrite the file? (y/n)", true),
+            ("Continue [Y/n]", true),
+            (
+                "Claude in Chrome wants to select a browser\n 1. Allow\n 2. Deny",
+                true,
+            ),
+            ("compiling...\nfinished in 3s", false),
+        ] {
+            assert_eq!(is_asking(screen), expected, "case: {screen:?}");
+        }
+        // The same words far above are only history, not a dialog at the bottom.
         let mut screen = String::from("Do you want to continue? (y/n)\n");
         for index in 0..30 {
             screen.push_str(&format!("later line {index}\n"));
         }
         assert!(!is_asking(&screen));
+        for (screen, count, expected) in [
+            ("a\n\nb  \n\nc\n\n", 2, "b\nc"),
+            ("only", 5, "only"),
+            ("", 3, ""),
+        ] {
+            assert_eq!(tail_lines(screen, count), expected, "case: {screen:?}");
+        }
     }
 
     #[test]
-    fn tail_keeps_the_last_non_empty_lines() {
-        assert_eq!(tail_lines("a\n\nb  \n\nc\n\n", 2), "b\nc");
-        assert_eq!(tail_lines("only", 5), "only");
-        assert_eq!(tail_lines("", 3), "");
-    }
-
-    #[test]
-    fn classification_uses_quiet_time_and_the_dialog() {
-        assert_eq!(classify("thinking", 100, 8000), State::Working);
-        assert_eq!(classify("thinking", 7999, 8000), State::Working);
-        assert_eq!(classify("report ends here", 8000, 8000), State::Stalled);
-        assert_eq!(classify(DIALOG, 1000, 8000), State::Asking);
-        // a dialog that is still being drawn is not yet "asking"
-        assert_eq!(classify(DIALOG, 100, 8000), State::Working);
+    fn classify_states() {
+        for (screen, quiet_ms, stalled_ms, expected) in [
+            ("thinking", 100, 8000, State::Working),
+            ("thinking", 7999, 8000, State::Working),
+            ("report ends here", 8000, 8000, State::Stalled),
+            (DIALOG, 1000, 8000, State::Asking),
+            // a dialog that is still being drawn is not yet "asking"
+            (DIALOG, 100, 8000, State::Working),
+            // a prose question at end of turn is stalled, not asking
+            (
+                "Decision for you: should I continue with the docs-only parts, or un-snap the window?\n",
+                12_000,
+                8000,
+                State::Stalled,
+            ),
+        ] {
+            assert_eq!(
+                classify(screen, quiet_ms, stalled_ms),
+                expected,
+                "case: {screen:?} {quiet_ms}"
+            );
+        }
         assert_eq!(State::Stalled.name(), "stalled");
     }
 
     #[test]
-    fn a_prose_question_is_stalled_not_asking() {
-        // The owner's two stalls: the worker ended its turn with a question in plain words.
-        let screen = "Decision for you: should I continue with the docs-only parts, or un-snap the window?\n";
-        assert_eq!(classify(screen, 12_000, 8000), State::Stalled);
-    }
-
-    #[test]
-    fn wait_conditions_are_anded() {
-        let spec = WaitSpec {
+    fn wait_spec_conditions_are_anded() {
+        let compiled = WaitSpec {
             idle_ms: Some(500),
             patterns: vec!["ready".into()],
             ..Default::default()
-        };
-        let compiled = spec.compile().unwrap();
-        assert!(!compiled.met("ready", 100));
-        assert!(!compiled.met("not yet", 900));
-        assert!(compiled.met("all ready now", 900));
-    }
-
-    #[test]
-    fn gone_means_no_longer_on_screen() {
-        let spec = WaitSpec {
+        }
+        .compile()
+        .unwrap();
+        for (screen, quiet_ms, expected) in [
+            ("ready", 100, false),
+            ("not yet", 900, false),
+            ("all ready now", 900, true),
+        ] {
+            assert_eq!(compiled.met(screen, quiet_ms), expected, "case: {screen:?}");
+        }
+        let compiled = WaitSpec {
             gone: vec!["Working".into()],
             ..Default::default()
-        };
-        let compiled = spec.compile().unwrap();
+        }
+        .compile()
+        .unwrap();
         assert!(!compiled.met("Working... 3s", 0));
         assert!(compiled.met("done", 0));
-    }
-
-    #[test]
-    fn asking_needs_the_screen_to_settle() {
         let compiled = WaitSpec {
             asking: true,
             ..Default::default()
@@ -225,10 +233,6 @@ mod tests {
         .unwrap();
         assert!(!compiled.met(DIALOG, 50));
         assert!(compiled.met(DIALOG, SETTLE_MS));
-    }
-
-    #[test]
-    fn a_bad_pattern_is_reported() {
         let error = WaitSpec {
             patterns: vec!["(".into()],
             ..Default::default()

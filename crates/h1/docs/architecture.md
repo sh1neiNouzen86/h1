@@ -111,7 +111,7 @@ expression form, resolved by the same `resolve` pass; references stay the leaves
 3. Add the typed struct and its collection field on `spec::Spec` in `spec.rs`.
 4. Only if other passes must know its declared label: add one arm to `Scope::build` in
    `scope.rs` (the only place labels are derived). Describe the block in
-   `docs/graphspec.md`.
+   `docs/battleplan.md`.
 
 ### (b) Add a reference form
 

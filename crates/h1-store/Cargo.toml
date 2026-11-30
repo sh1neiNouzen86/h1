@@ -1,0 +1,13 @@
+[package]
+name = "h1-store"
+version = "0.1.0"
+edition = "2024"
+description = "Encrypted credential store for h1 (age passphrase file)"
+license = "MIT"
+
+[dependencies]
+age = "0.12.1"
+serde_json = "1.0.154"
+
+[dev-dependencies]
+tempfile = "3.27.0"

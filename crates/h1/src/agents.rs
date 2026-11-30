@@ -1437,7 +1437,9 @@ pub(crate) fn run(args: AgentsArgs) -> Result<i32> {
 }
 
 #[cfg(test)]
+
 mod tests {
+
     use super::*;
 
     const PS: &str = "\
@@ -1521,17 +1523,15 @@ mod tests {
             .find(|r| r.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("no {name} in {records:#?}"))
     }
-
     #[test]
-    fn etime_formats_parse() {
+    fn parsing_etime_and_ps_lines() {
+        {
         assert_eq!(parse_etime("05:09"), Some(309));
         assert_eq!(parse_etime("02:49:03"), Some(10_143));
         assert_eq!(parse_etime("17-00:23:55"), Some(17 * 86_400 + 1435));
         assert_eq!(parse_etime("nope"), None);
-    }
-
-    #[test]
-    fn ps_lines_keep_the_whole_command() {
+        }
+        {
         let procs = parse_ps(PS);
         assert_eq!(procs.len(), 13);
         let host = procs.iter().find(|p| p.pid == 12412).unwrap();
@@ -1540,20 +1540,20 @@ mod tests {
             host.command.ends_with("--no-session")
                 && host.command.contains("--title cmdr-expense (muse)")
         );
-    }
-
-    #[test]
-    fn ps_lines_parse_linux_tty_forms() {
+        }
+        {
         let procs = parse_ps("9301 1 00:10 0.5 pts/0 pi\n9302 1 00:10 0.5 ? pi --flag\n");
         assert_eq!(procs.len(), 2);
         assert_eq!(procs[0].tty.as_deref(), Some("pts/0"));
         assert_eq!(procs[0].command, "pi");
         assert_eq!(procs[1].tty, None);
         assert_eq!(procs[1].command, "pi --flag");
+        }
     }
 
     #[test]
-    fn programs_are_recognised_and_helpers_are_not_agents() {
+    fn program_and_kind_detection() {
+        {
         assert_eq!(program_of("claude"), Some(Program::Claude));
         assert_eq!(
             program_of("/Users/me/.local/bin/claude --chrome-native-host"),
@@ -1573,10 +1573,8 @@ mod tests {
         assert_eq!(program_of("h1 list"), None);
         assert_eq!(program_of("python3 pi.py"), None);
         assert_eq!(program_of("/Applications/Zed.app/Contents/MacOS/zed"), None);
-    }
-
-    #[test]
-    fn script_paths_and_weak_namesakes_follow_the_rules() {
+        }
+        {
         let rules = builtin_rules();
         assert_eq!(
             detect_kind_with("python3 /home/me/.venv/lib/aider/main.py --model x", &rules)
@@ -1597,10 +1595,8 @@ mod tests {
             Some("amp")
         );
         assert_eq!(detect_kind_with("goose run", &rules), None);
-    }
-
-    #[test]
-    fn user_rules_parse_and_detect_custom_kinds() {
+        }
+        {
         let rules = parse_harness_rules(
             "[[harness]]\nkind = \"myagent\"\nexe_names = [\"myagent\"]\nscript_keywords = [\"myagent/run.js\"]\nexclude_argv = [\"--daemon\"]\n",
         );
@@ -1617,298 +1613,8 @@ mod tests {
         assert!(
             parse_harness_rules("kind = \"orphan\"\n[[harness]]\nexe_names = [\"x\"]\n").is_empty()
         );
-    }
-
-    #[test]
-    fn same_kind_children_are_one_record() {
-        let procs = vec![
-            Proc {
-                pid: 500,
-                ppid: 1,
-                age_secs: 60,
-                cpu: 0.0,
-                command: "pi".into(),
-                tty: Some("ttys001".into()),
-            },
-            Proc {
-                pid: 501,
-                ppid: 500,
-                age_secs: 60,
-                cpu: 0.0,
-                command: "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
-                    .into(),
-                tty: None,
-            },
-        ];
-        let tail = |_: &str| -> Option<Tail> { None };
-        let records = build(
-            &procs,
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &tail,
-            &Me::default(),
-        );
-        let pis: Vec<&AgentRec> = records
-            .iter()
-            .filter(|r| r.kind.as_deref() == Some("pi"))
-            .collect();
-        assert_eq!(pis.len(), 1);
-        assert_eq!(pis[0].pid, Some(500));
-        assert_eq!(pis[0].tty.as_deref(), Some("ttys001"));
-    }
-
-    #[test]
-    fn host_options_are_read_from_before_the_separator_only() {
-        let spec = parse_host(
-            "/x/h1 host --name w1 --role worker --parent mgr --model muse/muse -C 150 --title a b -- pi --provider other --model hosted",
-        );
-        assert_eq!(
-            (
-                spec.name.as_deref(),
-                spec.role.as_deref(),
-                spec.parent.as_deref(),
-                spec.model.as_deref()
-            ),
-            (Some("w1"), Some("worker"), Some("mgr"), Some("muse/muse"))
-        );
-        assert_eq!(spec.hosted_model().as_deref(), Some("other/hosted"));
-        let legacy = parse_host("h1 host -s /var/T/aws-deploy.sock -r log.jsonl -- pi");
-        assert_eq!(legacy.lab_name().as_deref(), Some("aws-deploy"));
-        let short = parse_host("h1 host -s abac-mgr -C 150 -- pi");
-        assert_eq!(short.lab_name().as_deref(), Some("abac-mgr"));
-        assert!(
-            short
-                .socket_candidates()
-                .iter()
-                .any(|p| p.to_string_lossy().ends_with("abac-mgr.sock"))
-        );
-    }
-
-    #[test]
-    fn labs_become_one_record_per_host_with_the_hosted_agent() {
-        let found = records(Me::default());
-        let expense = find(&found, "cmdr-expense");
-        assert_eq!(expense.kind.as_deref(), Some("pi"));
-        assert_eq!(
-            (expense.role.as_deref(), expense.parent.as_deref()),
-            (Some("commander"), Some("boss"))
-        );
-        assert_eq!(expense.model.as_deref(), Some("muse/muse"));
-        assert_eq!(
-            (expense.status.as_deref(), expense.context.as_deref()),
-            (Some("working"), Some("12.3%/400k"))
-        );
-        assert_eq!((expense.pid, expense.host_pid), (Some(12413), Some(12412)));
-        assert!(expense.managed);
-        let aws = find(&found, "aws");
-        assert_eq!(aws.kind.as_deref(), Some("claude"));
-        assert_eq!(
-            aws.session_id.as_deref(),
-            Some("74dc4afc-cccc"),
-            "the lab's Claude session is joined by pid"
-        );
-        // the hosted agents are not listed a second time
-        assert_eq!(
-            found
-                .iter()
-                .filter(|r| r.pid == Some(12413) || r.pid == Some(65060) || r.pid == Some(25040))
-                .count(),
-            3
-        );
-        assert_eq!(found.iter().filter(|r| r.managed).count(), 4);
-        assert_eq!(
-            find(&found, "abac-mgr").status.as_deref(),
-            Some("up"),
-            "a lab nobody could probe is still listed"
-        );
-    }
-
-    #[test]
-    fn standalone_agents_include_the_users_own_claude_session() {
-        let found = records(Me {
-            ancestors: HashSet::from([76581]),
-            session_id: None,
-        });
-        let mine = find(&found, "ghostty commander");
-        assert!(mine.this_session && !mine.managed);
-        assert_eq!(mine.role.as_deref(), Some("this session (commander)"));
-        assert_eq!(
-            (
-                mine.model.as_deref(),
-                mine.context.as_deref(),
-                mine.last.as_deref()
-            ),
-            (
-                Some("claude-sonnet-5-5"),
-                Some("210k tok"),
-                Some("running the sweep")
-            )
-        );
-        assert_eq!(mine.status.as_deref(), Some("working"));
-        assert_eq!(
-            found[0].name.as_deref(),
-            Some("ghostty commander"),
-            "listed first"
-        );
-        let other = find(&found, "downloads-9b");
-        assert!(!other.this_session);
-        assert_eq!(
-            (other.role.as_deref(), other.status.as_deref()),
-            (Some("interactive session"), Some("idle"))
-        );
-        assert!(
-            found.iter().all(|r| r.pid != Some(80511)),
-            "the browser native host is not an agent"
-        );
-    }
-
-    #[test]
-    fn the_session_in_the_environment_marks_this_session_too() {
-        let found = records(Me {
-            ancestors: HashSet::new(),
-            session_id: Some("e41979bd-bbbb".into()),
-        });
-        assert!(find(&found, "downloads-9b").this_session);
-        assert!(!find(&found, "ghostty commander").this_session);
-    }
-
-    #[test]
-    fn other_agent_programs_and_editor_agents_are_found() {
-        let found = records(Me::default());
-        let editor = found.iter().find(|r| r.pid == Some(8284)).unwrap();
-        assert_eq!(
-            (
-                editor.kind.as_deref(),
-                editor.name.as_deref(),
-                editor.role.as_deref()
-            ),
-            (Some("pi"), Some("pi (editor)"), Some("editor agent"))
-        );
-        assert_eq!(editor.status.as_deref(), Some("working"), "busy by CPU");
-        let open = found.iter().find(|r| r.pid == Some(4001)).unwrap();
-        assert_eq!(
-            (
-                open.kind.as_deref(),
-                open.model.as_deref(),
-                open.status.as_deref()
-            ),
-            (Some("opencode"), Some("opencode/big-pickle"), Some("idle"))
-        );
-    }
-
-    #[test]
-    fn ancestors_walk_up_to_the_session() {
-        let procs = parse_ps(
-            "76581 1 01:00:00 1.0 claude\n300 76581 00:10 0.0 zsh\n301 300 00:05 0.0 h1 agents\n",
-        );
-        assert_eq!(ancestors_of(301, &procs), HashSet::from([300, 76581]));
-    }
-
-    #[test]
-    fn session_files_parse_with_numeric_or_string_pids() {
-        let a = parse_session_file(r#"{"pid":76581,"sessionId":"s1","cwd":"/w","name":"n","kind":"interactive","status":"busy"}"#).unwrap();
-        assert_eq!(
-            (a.pid, a.session_id.as_deref(), a.status.as_deref()),
-            (76581, Some("s1"), Some("busy"))
-        );
-        assert_eq!(
-            parse_session_file(r#"{"pid":"23317","sessionId":"s2"}"#)
-                .unwrap()
-                .pid,
-            23317
-        );
-        assert!(parse_session_file("{ broken").is_none());
-        assert_eq!(claude_status(Some("busy")), "working");
-        assert_eq!(claude_status(Some("shell")), "working");
-        assert_eq!(claude_status(Some("idle")), "idle");
-        assert_eq!(claude_status(Some("permission")), "asking");
-        assert_eq!(claude_status(None), "up");
-    }
-
-    #[test]
-    fn transcript_tail_gives_model_tokens_and_a_redacted_last_message() {
-        // token-shaped strings are assembled at run time so no secret-looking literal sits in the source
-        let fake_token = ["ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat();
-        let leaky = r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Pushed with token FAKETOKEN and   spaces"}],"usage":{"input_tokens":3,"cache_read_input_tokens":200000,"cache_creation_input_tokens":400,"output_tokens":9}}}"#.replace("FAKETOKEN", &fake_token);
-        let lines = [
-            r#"{"type":"user","message":{"role":"user","content":"hello"}}"#,
-            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"older reply"}],"usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":5}}}"#,
-            &leaky,
-            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}"#,
-            "not json at all",
-        ];
-        let tail = tail_of_lines(&lines);
-        assert_eq!(tail.model.as_deref(), Some("claude-sonnet-5-5"));
-        assert_eq!(tail.tokens, Some(200_403));
-        let last = tail.last.unwrap();
-        assert!(
-            last.contains("[redacted]") && !last.contains("ghp_") && last.contains("and spaces"),
-            "{last}"
-        );
-        assert_eq!(tokens_label(200_403), "200k tok");
-        assert_eq!(tokens_label(850), "850 tok");
-    }
-
-    #[test]
-    fn snippets_redact_and_truncate() {
-        assert_eq!(
-            snippet("use Bearer abcdefghijklmnop1234 now", 80),
-            "use [redacted] now"
-        );
-        let aws_key = ["AKIA", "ABCDEFGHIJKLMNOP"].concat();
-        assert_eq!(
-            snippet(&format!("key {aws_key} end"), 80),
-            "key [redacted] end"
-        );
-        let long = "word ".repeat(60);
-        assert!(snippet(&long, 30).ends_with('…') && snippet(&long, 30).chars().count() <= 30);
-    }
-
-    #[test]
-    fn lab_screens_give_a_context_footer_and_a_last_line() {
-        let screen = " editing src/redline.ts now\n────────────\n                                  12.3%/400k (auto)   (muse) muse\n  esc to interrupt\n";
-        assert_eq!(footer_context(screen).as_deref(), Some("12.3%/400k"));
-        assert_eq!(
-            last_screen_line(screen).as_deref(),
-            Some("editing src/redline.ts now")
-        );
-        assert_eq!(footer_context("nothing here"), None);
-    }
-
-    #[test]
-    fn table_and_json_cover_every_kind() {
-        let registry = registry_now(records(Me {
-            ancestors: HashSet::from([76581]),
-            session_id: None,
-        }));
-        let table = render_table(&registry);
-        assert!(table.starts_with("8 agent instances"), "{table}");
-        for needle in [
-            "◆ ghostty commander",
-            "cmdr-expense",
-            "claude",
-            "opencode",
-            "pi (editor)",
-        ] {
-            assert!(table.contains(needle), "{needle} missing in\n{table}");
         }
-        let json = serde_json::to_value(&registry).unwrap();
-        assert!(json["generatedAt"].as_str().unwrap().ends_with('Z'));
-        assert_eq!(json["agents"].as_array().unwrap().len(), 8);
-        assert_eq!(json["agents"][0]["thisSession"], true);
-        let back: Registry = serde_json::from_value(json).unwrap();
-        assert_eq!(back.agents.len(), 8);
-    }
-
-    #[test]
-    fn dates_are_formatted_in_utc() {
-        assert_eq!(civil_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(civil_utc(1_793_685_967), "2026-11-03T06:06:07Z");
-    }
-
-    #[test]
-    fn every_builtin_harness_is_detected_from_script_paths() {
+        {
         let rules = builtin_rules();
         let cases: &[(&str, &str)] = &[
             (
@@ -1961,10 +1667,8 @@ mod tests {
                 "{command}"
             );
         }
-    }
-
-    #[test]
-    fn false_positive_commands_are_not_agents() {
+        }
+        {
         let rules = builtin_rules();
         for command in [
             "/Applications/Cursor.app/Contents/MacOS/Cursor /w",
@@ -1990,10 +1694,49 @@ mod tests {
         ] {
             assert_eq!(detect_kind_with(command, &rules), None, "{command}");
         }
+        }
     }
 
     #[test]
-    fn fixture_table_builds_every_harness_once_and_dedupes_children() {
+    fn build_dedup_and_kind_filter() {
+        {
+        let procs = vec![
+            Proc {
+                pid: 500,
+                ppid: 1,
+                age_secs: 60,
+                cpu: 0.0,
+                command: "pi".into(),
+                tty: Some("ttys001".into()),
+            },
+            Proc {
+                pid: 501,
+                ppid: 500,
+                age_secs: 60,
+                cpu: 0.0,
+                command: "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+                    .into(),
+                tty: None,
+            },
+        ];
+        let tail = |_: &str| -> Option<Tail> { None };
+        let records = build(
+            &procs,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &tail,
+            &Me::default(),
+        );
+        let pis: Vec<&AgentRec> = records
+            .iter()
+            .filter(|r| r.kind.as_deref() == Some("pi"))
+            .collect();
+        assert_eq!(pis.len(), 1);
+        assert_eq!(pis[0].pid, Some(500));
+        assert_eq!(pis[0].tty.as_deref(), Some("ttys001"));
+        }
+        {
         let procs = parse_ps(
             "9101 1 00:10 0.5 ttys001 claude\n9102 1 00:10 0.5 ttys002 pi\n9103 1 00:10 0.5 ttys003 opencode\n9104 1 00:10 0.5 ttys004 codex\n9105 1 00:10 0.5 ttys005 gemini\n9106 1 00:10 0.5 ttys006 aider\n9107 1 00:10 0.5 ttys007 cursor-agent chat\n9108 1 00:10 0.5 ttys008 /opt/homebrew/bin/goose session\n9109 1 00:10 0.5 ttys009 /opt/homebrew/bin/amp threads\n9110 1 00:10 0.5 ttys010 /opt/homebrew/bin/crush\n9111 1 00:10 0.5 ttys011 qwen\n9112 1 00:10 0.5 ttys012 kimi\n9113 1 00:10 0.5 ttys013 /opt/homebrew/bin/droid\n9114 1 00:10 0.5 ttys014 copilot\n9115 1 00:10 0.5 ttys015 /opt/homebrew/bin/cline\n9116 1 00:10 0.5 ttys016 /opt/homebrew/bin/cn\n9117 1 00:10 0.5 ttys017 /opt/homebrew/bin/cody\n9118 9102 00:09 0.0 ttys002 node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js\n9119 9104 00:09 0.0 ttys004 node /usr/lib/node_modules/@openai/codex/cli.js\n9120 9101 00:09 0.0 ?? /Users/me/.local/bin/claude --chrome-native-host\n9121 1 00:09 0.0 ?? node /opt/tools/@modelcontextprotocol/server-filesystem/index.js\n9122 1 00:09 0.0 ?? h1 agents --json\n9123 1 00:09 0.0 ttys018 codex --version\n",
         );
@@ -2048,10 +1791,8 @@ mod tests {
                 .any(|r| (9120..=9123).contains(&r.pid.unwrap_or_default())),
             "false positives excluded"
         );
-    }
-
-    #[test]
-    fn kind_filter_matches_builtin_and_custom_kinds() {
+        }
+        {
         let mut rules = builtin_rules();
         rules.extend(parse_harness_rules(
             "[[harness]]\nkind = \"myagent\"\nexe_names = [\"myagent\"]\n",
@@ -2082,5 +1823,252 @@ mod tests {
         assert_eq!(custom.len(), 1);
         custom.retain(|agent| agent.kind.as_deref() == Some("nosuchagent"));
         assert!(custom.is_empty());
+        }
     }
+
+    #[test]
+    fn host_options_parsing() {
+        {
+        let spec = parse_host(
+            "/x/h1 host --name w1 --role worker --parent mgr --model muse/muse -C 150 --title a b -- pi --provider other --model hosted",
+        );
+        assert_eq!(
+            (
+                spec.name.as_deref(),
+                spec.role.as_deref(),
+                spec.parent.as_deref(),
+                spec.model.as_deref()
+            ),
+            (Some("w1"), Some("worker"), Some("mgr"), Some("muse/muse"))
+        );
+        assert_eq!(spec.hosted_model().as_deref(), Some("other/hosted"));
+        let legacy = parse_host("h1 host -s /var/T/aws-deploy.sock -r log.jsonl -- pi");
+        assert_eq!(legacy.lab_name().as_deref(), Some("aws-deploy"));
+        let short = parse_host("h1 host -s abac-mgr -C 150 -- pi");
+        assert_eq!(short.lab_name().as_deref(), Some("abac-mgr"));
+        assert!(
+            short
+                .socket_candidates()
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with("abac-mgr.sock"))
+        );
+        }
+    }
+
+    #[test]
+    fn records_labs_and_standalone_agents() {
+        {
+        let found = records(Me::default());
+        let expense = find(&found, "cmdr-expense");
+        assert_eq!(expense.kind.as_deref(), Some("pi"));
+        assert_eq!(
+            (expense.role.as_deref(), expense.parent.as_deref()),
+            (Some("commander"), Some("boss"))
+        );
+        assert_eq!(expense.model.as_deref(), Some("muse/muse"));
+        assert_eq!(
+            (expense.status.as_deref(), expense.context.as_deref()),
+            (Some("working"), Some("12.3%/400k"))
+        );
+        assert_eq!((expense.pid, expense.host_pid), (Some(12413), Some(12412)));
+        assert!(expense.managed);
+        let aws = find(&found, "aws");
+        assert_eq!(aws.kind.as_deref(), Some("claude"));
+        assert_eq!(
+            aws.session_id.as_deref(),
+            Some("74dc4afc-cccc"),
+            "the lab's Claude session is joined by pid"
+        );
+        // the hosted agents are not listed a second time
+        assert_eq!(
+            found
+                .iter()
+                .filter(|r| r.pid == Some(12413) || r.pid == Some(65060) || r.pid == Some(25040))
+                .count(),
+            3
+        );
+        assert_eq!(found.iter().filter(|r| r.managed).count(), 4);
+        assert_eq!(
+            find(&found, "abac-mgr").status.as_deref(),
+            Some("up"),
+            "a lab nobody could probe is still listed"
+        );
+        }
+        {
+        let found = records(Me {
+            ancestors: HashSet::from([76581]),
+            session_id: None,
+        });
+        let mine = find(&found, "ghostty commander");
+        assert!(mine.this_session && !mine.managed);
+        assert_eq!(mine.role.as_deref(), Some("this session (commander)"));
+        assert_eq!(
+            (
+                mine.model.as_deref(),
+                mine.context.as_deref(),
+                mine.last.as_deref()
+            ),
+            (
+                Some("claude-sonnet-5-5"),
+                Some("210k tok"),
+                Some("running the sweep")
+            )
+        );
+        assert_eq!(mine.status.as_deref(), Some("working"));
+        assert_eq!(
+            found[0].name.as_deref(),
+            Some("ghostty commander"),
+            "listed first"
+        );
+        let other = find(&found, "downloads-9b");
+        assert!(!other.this_session);
+        assert_eq!(
+            (other.role.as_deref(), other.status.as_deref()),
+            (Some("interactive session"), Some("idle"))
+        );
+        assert!(
+            found.iter().all(|r| r.pid != Some(80511)),
+            "the browser native host is not an agent"
+        );
+        }
+        {
+        let found = records(Me {
+            ancestors: HashSet::new(),
+            session_id: Some("e41979bd-bbbb".into()),
+        });
+        assert!(find(&found, "downloads-9b").this_session);
+        assert!(!find(&found, "ghostty commander").this_session);
+        }
+        {
+        let found = records(Me::default());
+        let editor = found.iter().find(|r| r.pid == Some(8284)).unwrap();
+        assert_eq!(
+            (
+                editor.kind.as_deref(),
+                editor.name.as_deref(),
+                editor.role.as_deref()
+            ),
+            (Some("pi"), Some("pi (editor)"), Some("editor agent"))
+        );
+        assert_eq!(editor.status.as_deref(), Some("working"), "busy by CPU");
+        let open = found.iter().find(|r| r.pid == Some(4001)).unwrap();
+        assert_eq!(
+            (
+                open.kind.as_deref(),
+                open.model.as_deref(),
+                open.status.as_deref()
+            ),
+            (Some("opencode"), Some("opencode/big-pickle"), Some("idle"))
+        );
+        }
+    }
+
+    #[test]
+    fn ancestors_and_session_files() {
+        {
+        let procs = parse_ps(
+            "76581 1 01:00:00 1.0 claude\n300 76581 00:10 0.0 zsh\n301 300 00:05 0.0 h1 agents\n",
+        );
+        assert_eq!(ancestors_of(301, &procs), HashSet::from([300, 76581]));
+        }
+        {
+        let a = parse_session_file(r#"{"pid":76581,"sessionId":"s1","cwd":"/w","name":"n","kind":"interactive","status":"busy"}"#).unwrap();
+        assert_eq!(
+            (a.pid, a.session_id.as_deref(), a.status.as_deref()),
+            (76581, Some("s1"), Some("busy"))
+        );
+        assert_eq!(
+            parse_session_file(r#"{"pid":"23317","sessionId":"s2"}"#)
+                .unwrap()
+                .pid,
+            23317
+        );
+        assert!(parse_session_file("{ broken").is_none());
+        assert_eq!(claude_status(Some("busy")), "working");
+        assert_eq!(claude_status(Some("shell")), "working");
+        assert_eq!(claude_status(Some("idle")), "idle");
+        assert_eq!(claude_status(Some("permission")), "asking");
+        assert_eq!(claude_status(None), "up");
+        }
+    }
+
+    #[test]
+    fn tails_snippets_and_lab_screens() {
+        {
+        // token-shaped strings are assembled at run time so no secret-looking literal sits in the source
+        let fake_token = ["ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat();
+        let leaky = r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Pushed with token FAKETOKEN and   spaces"}],"usage":{"input_tokens":3,"cache_read_input_tokens":200000,"cache_creation_input_tokens":400,"output_tokens":9}}}"#.replace("FAKETOKEN", &fake_token);
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"hello"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"older reply"}],"usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":5}}}"#,
+            &leaky,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}"#,
+            "not json at all",
+        ];
+        let tail = tail_of_lines(&lines);
+        assert_eq!(tail.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(tail.tokens, Some(200_403));
+        let last = tail.last.unwrap();
+        assert!(
+            last.contains("[redacted]") && !last.contains("ghp_") && last.contains("and spaces"),
+            "{last}"
+        );
+        assert_eq!(tokens_label(200_403), "200k tok");
+        assert_eq!(tokens_label(850), "850 tok");
+        }
+        {
+        assert_eq!(
+            snippet("use Bearer abcdefghijklmnop1234 now", 80),
+            "use [redacted] now"
+        );
+        let aws_key = ["AKIA", "ABCDEFGHIJKLMNOP"].concat();
+        assert_eq!(
+            snippet(&format!("key {aws_key} end"), 80),
+            "key [redacted] end"
+        );
+        let long = "word ".repeat(60);
+        assert!(snippet(&long, 30).ends_with('…') && snippet(&long, 30).chars().count() <= 30);
+        }
+        {
+        let screen = " editing src/redline.ts now\n────────────\n                                  12.3%/400k (auto)   (muse) muse\n  esc to interrupt\n";
+        assert_eq!(footer_context(screen).as_deref(), Some("12.3%/400k"));
+        assert_eq!(
+            last_screen_line(screen).as_deref(),
+            Some("editing src/redline.ts now")
+        );
+        assert_eq!(footer_context("nothing here"), None);
+        }
+    }
+
+    #[test]
+    fn table_json_and_dates() {
+        {
+        let registry = registry_now(records(Me {
+            ancestors: HashSet::from([76581]),
+            session_id: None,
+        }));
+        let table = render_table(&registry);
+        assert!(table.starts_with("8 agent instances"), "{table}");
+        for needle in [
+            "◆ ghostty commander",
+            "cmdr-expense",
+            "claude",
+            "opencode",
+            "pi (editor)",
+        ] {
+            assert!(table.contains(needle), "{needle} missing in\n{table}");
+        }
+        let json = serde_json::to_value(&registry).unwrap();
+        assert!(json["generatedAt"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(json["agents"].as_array().unwrap().len(), 8);
+        assert_eq!(json["agents"][0]["thisSession"], true);
+        let back: Registry = serde_json::from_value(json).unwrap();
+        assert_eq!(back.agents.len(), 8);
+        }
+        {
+        assert_eq!(civil_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(civil_utc(1_793_685_967), "2026-11-03T06:06:07Z");
+        }
+    }
+
 }

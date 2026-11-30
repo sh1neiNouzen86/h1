@@ -1,4 +1,4 @@
-//! Executable docs: every fenced block in docs/graphspec.md whose info
+//! Executable docs: every fenced block in docs/battleplan.md whose info
 //! string is exactly `battleplan check` must be a complete .bp file that
 //! passes `h1 check`. Fragments stay ```battleplan and are skipped.
 
@@ -29,14 +29,14 @@ fn marked_blocks(spec: &str) -> Vec<String> {
 }
 
 #[test]
-fn graphspec_battleplan_check_blocks_pass_check() {
-    let spec_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/graphspec.md");
+fn battleplan_check_blocks_pass_check() {
+    let spec_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/battleplan.md");
     let spec = fs::read_to_string(&spec_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", spec_path.display()));
     let blocks = marked_blocks(&spec);
     assert!(
         blocks.len() >= 3,
-        "expected at least 3 ```battleplan check blocks in docs/graphspec.md, found {}",
+        "expected at least 3 ```battleplan check blocks in docs/battleplan.md, found {}",
         blocks.len()
     );
 

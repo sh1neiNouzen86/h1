@@ -146,15 +146,21 @@ mod tests {
     }
 
     #[test]
-    fn claude_with_id_resumes_it() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("claude"), Some("s1"))).unwrap()),
-            ["claude", "--resume", "s1"]
-        );
+    fn resume_command_with_session_id() {
+        for (kind, id, expected) in [
+            ("claude", "s1", vec!["claude", "--resume", "s1"]),
+            ("pi", "s2", vec!["pi", "--session", "s2"]),
+            ("opencode", "s3", vec!["opencode", "--session", "s3"]),
+            ("codex", "s4", vec!["codex", "resume", "s4"]),
+        ] {
+            let got = strings(resume_command(&rec(Some(kind), Some(id))).unwrap());
+            let expected: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+            assert_eq!(got, expected, "case: {kind}");
+        }
     }
 
     #[test]
-    fn claude_without_id_errors() {
+    fn resume_command_without_session_id() {
         let error = resume_command(&rec(Some("claude"), None))
             .unwrap_err()
             .to_string();
@@ -162,75 +168,33 @@ mod tests {
             error,
             "claude session 42 has no recorded session id; cannot adopt"
         );
+        for (kind, expected) in [
+            ("pi", vec!["pi", "--continue"]),
+            ("opencode", vec!["opencode", "--continue"]),
+            ("codex", vec!["codex", "resume", "--last"]),
+        ] {
+            let got = strings(resume_command(&rec(Some(kind), None)).unwrap());
+            let expected: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+            assert_eq!(got, expected, "case: {kind}");
+        }
     }
 
     #[test]
-    fn pi_with_id_uses_session() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("pi"), Some("s2"))).unwrap()),
-            ["pi", "--session", "s2"]
-        );
-    }
-
-    #[test]
-    fn pi_without_id_continues() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("pi"), None)).unwrap()),
-            ["pi", "--continue"]
-        );
-    }
-
-    #[test]
-    fn opencode_with_id_uses_session() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("opencode"), Some("s3"))).unwrap()),
-            ["opencode", "--session", "s3"]
-        );
-    }
-
-    #[test]
-    fn opencode_without_id_continues() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("opencode"), None)).unwrap()),
-            ["opencode", "--continue"]
-        );
-    }
-
-    #[test]
-    fn codex_with_id_resumes_it() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("codex"), Some("s4"))).unwrap()),
-            ["codex", "resume", "s4"]
-        );
-    }
-
-    #[test]
-    fn codex_without_id_resumes_last() {
-        assert_eq!(
-            strings(resume_command(&rec(Some("codex"), None)).unwrap()),
-            ["codex", "resume", "--last"]
-        );
-    }
-
-    #[test]
-    fn unsupported_kind_errors() {
-        let error = resume_command(&rec(Some("gemini"), Some("s5")))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            error,
-            "gemini cannot be adopted: only claude, pi, opencode and codex support resume"
-        );
-    }
-
-    #[test]
-    fn missing_kind_errors() {
-        let error = resume_command(&rec(None, Some("s6")))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            error,
-            "unknown cannot be adopted: only claude, pi, opencode and codex support resume"
-        );
+    fn adopt_errors_for_unknown_kind() {
+        for (kind, expected) in [
+            (
+                Some("gemini"),
+                "gemini cannot be adopted: only claude, pi, opencode and codex support resume",
+            ),
+            (
+                None,
+                "unknown cannot be adopted: only claude, pi, opencode and codex support resume",
+            ),
+        ] {
+            let error = resume_command(&rec(kind, Some("s5")))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(error, expected, "case: {kind:?}");
+        }
     }
 }
