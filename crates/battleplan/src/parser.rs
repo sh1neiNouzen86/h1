@@ -126,6 +126,10 @@ fn split_string(file: &str, text: &str, str_span: Span) -> Result<Vec<StrPart>, 
 /// Maximum number of syntax diagnostics collected in one parse (S5 error recovery).
 const MAX_ERRORS: usize = 20;
 
+/// Deepest nesting of blocks and of list/map values. Every later pass walks the tree, so this one
+/// cap keeps all of them (resolve, schema, fmt, plan) clear of a stack overflow on hostile input.
+const MAX_NESTING: u32 = 64;
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -135,6 +139,8 @@ struct Parser {
     /// Comment trivia collected but not yet attached to a statement (S4),
     /// in source order.
     pending: Vec<(String, Span)>,
+    /// Blocks and values currently open around the token being parsed (see `MAX_NESTING`).
+    depth: u32,
 }
 
 impl Parser {
@@ -348,7 +354,28 @@ impl Parser {
         // Caller has verified the peek is '{'.
         let opener = self.peek_span();
         self.bump();
-        self.parse_statements_until_brace(opener)
+        if self.depth >= MAX_NESTING {
+            let d = self.error(
+                opener,
+                "Nesting too deep",
+                format!("Blocks nest at most {MAX_NESTING} deep."),
+            );
+            self.record(d);
+            // Skip the block with a counter, not by parsing it.
+            let mut open = 1u32;
+            while open > 0 && *self.peek() != Tok::Eof {
+                match self.bump().tok {
+                    Tok::LBrace => open += 1,
+                    Tok::RBrace => open -= 1,
+                    _ => {}
+                }
+            }
+            return Vec::new();
+        }
+        self.depth += 1;
+        let body = self.parse_statements_until_brace(opener);
+        self.depth -= 1;
+        body
     }
 
     /// Parse one statement and attach comment trivia to it (S4). Comments
@@ -463,6 +490,21 @@ impl Parser {
     }
 
     fn parse_value(&mut self) -> Result<Expr, Diagnostics> {
+        if self.depth >= MAX_NESTING {
+            let span = self.peek_span();
+            return Err(self.error(
+                span,
+                "Nesting too deep",
+                format!("Lists and maps nest at most {MAX_NESTING} deep."),
+            ));
+        }
+        self.depth += 1;
+        let result = self.parse_value_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_value_inner(&mut self) -> Result<Expr, Diagnostics> {
         self.collect_comments();
         let span = self.peek_span();
         match self.peek().clone() {
@@ -731,6 +773,7 @@ pub fn parse(file: &str, src: &str) -> Result<ast::File, Diagnostics> {
         file: file.to_string(),
         errors: Diagnostics::default(),
         pending: initial_pending,
+        depth: 0,
     };
     let mut stmts = Vec::new();
     loop {
@@ -1041,6 +1084,31 @@ mod tests {
         let c = b.block("c").unwrap();
         let d = c.block("d").unwrap();
         assert_eq!(d.assign("x").unwrap().value.kind, ExprKind::Num(1.0));
+    }
+
+    #[test]
+    fn hostile_nesting_is_an_error_not_a_stack_overflow() {
+        let n = 100_000;
+        // (source, what the diagnostic is about); each ran the parser off the stack before the cap.
+        let cases = [
+            (format!("battleplan 1\nx = {}{}\n", "[".repeat(n), "]".repeat(n))),
+            (format!("battleplan 1\nx = {}1{}\n", "{ k = ".repeat(n), "}".repeat(n))),
+            (format!("battleplan 1\n{}{}\n", "a { ".repeat(n), "}".repeat(n))),
+        ];
+        for src in cases {
+            // the parse must happen on a normal 2 MiB thread, as under `cargo test`.
+            let diag = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || parse("deep.bp", &src).unwrap_err())
+                .unwrap()
+                .join()
+                .expect("the parser overflowed its stack");
+            assert!(diag.0.iter().any(|d| d.summary == "Nesting too deep"), "{diag:?}");
+        }
+        // the cap itself: 64 levels parse, 65 do not.
+        let at = |depth: usize| format!("battleplan 1\nx = {}{}\n", "[".repeat(depth), "]".repeat(depth));
+        assert!(parse("ok.bp", &at(64)).is_ok());
+        assert!(parse("deep.bp", &at(65)).is_err());
     }
 
     #[test]

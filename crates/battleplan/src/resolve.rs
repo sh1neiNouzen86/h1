@@ -59,14 +59,21 @@ fn plain_string(expr: &Expr) -> Option<String> {
 }
 
 /// True when the expression contains any reference (bare or interpolated), at any depth.
+/// Walks with an explicit stack: the work list is the only thing that grows with the input.
 fn contains_ref(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Ref(_) => true,
-        ExprKind::Str(parts) => parts.iter().any(|p| matches!(p, StrPart::Interp(..))),
-        ExprKind::List(items) => items.iter().any(contains_ref),
-        ExprKind::Map(assigns) => assigns.iter().any(|a| contains_ref(&a.value)),
-        _ => false,
+    let mut pending = vec![expr];
+    while let Some(next) = pending.pop() {
+        match &next.kind {
+            ExprKind::Ref(_) => return true,
+            ExprKind::Str(parts) if parts.iter().any(|p| matches!(p, StrPart::Interp(..))) => {
+                return true;
+            }
+            ExprKind::List(items) => pending.extend(items),
+            ExprKind::Map(assigns) => pending.extend(assigns.iter().map(|a| &a.value)),
+            _ => {}
+        }
     }
+    false
 }
 
 /// Numbers print without a trailing `.0` when integral.

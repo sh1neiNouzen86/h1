@@ -5,8 +5,11 @@ h1 hosts interactive agent CLIs (Pi, Claude Code, Codex) in PTYs and orchestrate
 roles, the models and the vault, and `h1` (or `bp`) checks, plans and launches it.
 
 ```text
-crates/h1            the PTY harness and orchestration runtime (binary: h1)
-crates/battleplan    the .bp parser, vault and launcher plan (binaries: battleplan, bp)
+crates/h1                the PTY harness and orchestration runtime (binary: h1)
+crates/battleplan        the .bp parser, vault and launcher plan (binaries: battleplan, bp)
+crates/h1-ports          listening-port discovery and per-run port claims
+crates/h1-store          the passphrase-encrypted credential file
+crates/h1-reap           session verdicts, retry backoff, attempt caps and session budgets (h1 reap, h1 guard)
 skills/h1-orchestrator   optional agent skill that teaches the judgment around h1
 docs/architecture    design notes for the skill
 ```

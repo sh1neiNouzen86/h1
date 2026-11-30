@@ -164,6 +164,7 @@ Strict mode (vault: "Strict mode: unknown keys or missing required fields = erro
 | `sandbox` | string | no | — |
 | `worktree_root` | template | no | — — **extension**: base directory for per-harness working trees, read as `${defaults.worktree_root}` |
 | `log_dir` | template | no | — — **extension**: base directory for per-harness logs, read as `${defaults.log_dir}` |
+| `max_sessions` | integer >= 1 | no | — — **extension**: most sessions live at once, counting those already running. `plan` and `up` refuse a team that would go past it before anything opens; `--max-sessions N` overrides it. There is no token limit: h1 does not count tokens yet |
 
 ### `provider "<name>"` (0..n)
 

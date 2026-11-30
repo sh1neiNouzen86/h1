@@ -10,7 +10,7 @@
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use h1_store::Store;
 
@@ -69,12 +69,8 @@ fn store_path(flag: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = flag {
         return Ok(path);
     }
-    if let Some(path) = std::env::var_os("H1_STORE") {
-        return Ok(PathBuf::from(path));
-    }
-    crate::battleplan::pick::config_dir()
-        .map(|dir| dir.join("store.age"))
-        .context("no h1 config directory: set H1_CONFIG_DIR, HOME or --store")
+    crate::battleplan::vault::default_store_path(&|name| std::env::var(name).ok())
+        .map_err(|reason| anyhow!("{reason}, or pass --store"))
 }
 
 /// `NAMESPACE.KEY` into its two non-empty halves.

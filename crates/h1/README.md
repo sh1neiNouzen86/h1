@@ -173,29 +173,70 @@ h1 open -n worker --detached --auto-rearm --brief /abs/brief.md --resume-log /ab
 
 If the host itself dies — a crash, a kill, a reboot — the registry record remains, and `h1 recover -n NAME` reopens the lab from it: the recorded command, working directory, size, title, role, parent and model, plus the stored brief, resume log, new-session command and ready pattern. `h1 recover --all` recovers every record whose host is gone. The record stores the **names** of the `--env` variables the lab was opened with, never their values: each value is taken from the current environment, and if a recorded name is not set there, recovery fails listing the missing names only. After reopening, recover runs the same re-arm as `renew` when a brief or resume log is stored, and prints `recovered NAME`. `h1 list` and the console hide a session whose host is gone but never delete its record (`h1 list --all` shows it); only `h1 stop` removes a record. Recover passes the recorded variable names with their current values to the reopened host as `--env NAME=value`, so those values are visible in that host's process arguments, exactly as with `h1 open --env`. A lab whose host still answers is refused and never touched. `h1 doctor` lists sessions that have a record but no host and says `h1 recover` would fix them.
 
+## Credential store
+
+h1 keeps its own secrets in one file of `NAMESPACE.KEY` entries, encrypted with a passphrase (age). The file is `store.age` in the h1 config directory (`$H1_CONFIG_DIR`, else `$XDG_CONFIG_HOME/h1`, else `~/.config/h1`) and is created with mode 0600. `--store FILE` or `$H1_STORE` point somewhere else.
+
+The passphrase is asked for without echo. For scripts, `H1_STORE_PASSPHRASE` supplies it. h1 removes that variable from the environment of every program it hosts, so an agent never sees it.
+
+```sh
+$ h1 secret init
+$ h1 secret set anthropic.api_key        # reads the value from stdin when piped, else asks without echo
+$ h1 secret get anthropic.api_key        # says only whether it exists
+$ h1 secret get anthropic.api_key --reveal
+$ h1 secret list                         # names only, never values
+$ h1 secret rm anthropic.api_key
+```
+
+A battleplan reads the store through a `store` vault and hands each value to the program's environment, never its command line:
+
+```text
+vault "main" {
+  provider = "store"
+  secrets  = { API_KEY = "anthropic.api_key" }
+}
+...
+open { env = { API_KEY = "${vault.main.API_KEY}" } }
+```
+
+Limits, plainly: the key comes from a passphrase only (a system keyring key source is planned, not built), and decrypted values sit in h1's memory as ordinary strings for the length of a command (they are not zeroed). Secrets are scrubbed from errors and plans, and nothing decrypted is written to disk.
+
+## Ports
+
+`h1 ports` lists the listening TCP ports on the machine with the process that holds each and the run that claimed it, if any.
+
+```sh
+$ h1 ports alloc --run r1 --range 46000-46099   # claim the lowest free port in the range, print it
+$ h1 ports check 46000                          # who holds it; exit 1 when it is not free
+$ h1 resources --run r1                         # the claim is a registry record
+$ h1 release --run r1                           # frees every resource recorded for the run
+```
+
+`ports alloc` picks a port that has no listener and that no run has claimed, and records the claim before it prints, so two runs allocating from the same range never get the same port. It prints only the port on stdout, and exits 1 with nothing on stdout when the range is full. The default range is 3000-3999.
+
+`h1 alloc port N` is different: it only records a claim on a port you chose, without looking at other runs. Use `h1 ports alloc` when more than one run may start at once.
+
 ## Lifecycle: reap and guard
 
-> **Status: planned, not implemented.** `reap` and `guard` are not in this build (`h1 reap --help` fails). This section is the design they are being built to. Until they land, use `h1 watch`/`h1 event subscribe` to see finished or failed sessions, `h1 stop` to park a finished one, and `h1 renew`/`h1 recover` to re-arm a failed one.
+Finished agents keep burning tokens when loops keep poking idle labs, and failed agents need a manual renew. `h1 reap` covers the finished case and `h1 guard` the failed case. Both need a scope, because they act on sessions: `--run ID` (the sessions of one run), `-n NAME` (repeatable) or `--all`. Both accept `--dry-run`, which prints what they would do and changes nothing.
 
-Finished agents keep burning tokens when loops keep poking idle labs, and failed agents need a manual renew. `reap` covers the finished case and `guard` covers the failed case. Pass `--run ID` to scope either command to one run. Both accept `--dry-run` to report what they would do without doing it.
-
-A finished agent is one whose log shows DONE, LAB-DONE or 'queue 0 open', whose screen shows no open todo, and which has been idle for the TTL (default 10m). `reap` parks it: it stops the session and records it in the run manifest as finished. Anything that nudges idle labs skips finished ones.
+A finished session is one whose log says DONE, LAB-DONE or `queue 0 open`, whose screen shows no open todo, and which has been idle for the ttl (default 10m), or whose program or host is already gone. The log is the session's `--resume-log`; a session without one is judged by the last lines of its screen. `reap` makes one pass and stops each finished session.
 
 ```sh
 $ h1 reap --run ID --ttl 10s
-$ h1 reap --run ID --dry-run
+$ h1 reap -n worker-1 -n worker-2 --dry-run
 ```
 
-A failed agent is one whose screen contains 'Error:' with an API or proxy error, whose process exited while its host is still registered, whose host is gone but its registry record remains, or which has stalled longer than the configured limit with open todos. `guard` re-arms failed agents with `renew` or `recover`.
+A failed session is one whose screen shows an `Error:` line that names the API or a proxy, whose program exited while its host still answers, whose host is gone but whose registry record remains, or which has open todos and no output for longer than `--stall-limit` (default 30m). With `--spin-limit TIME` (off by default) a session whose screen keeps changing while no file under its directory has been edited for that long also counts as failed. This catches a helper that loops in its todo tool with a busy screen and edits nothing. `guard` re-arms a failed session with `renew`, or with `recover` when its host is gone.
 
 ```sh
 $ h1 guard --run ID --once
-$ h1 guard --run ID --interval 60s
+$ h1 guard --run ID --interval 60s --spin-limit 15m
 ```
 
-`guard` is safe at fleet scale: at most 3 concurrent renews, 5s spacing with jitter between renews, a per-agent attempt cap with exponential backoff, and it never re-arms a finished agent.
+`guard` is a single loop: look at every session in scope, decide, run what was decided, sleep. It never re-arms a finished session. Each session gets at most `--max-attempts` (default 5) renews or recovers, spaced by a doubling backoff from 5s up to 10 minutes; a session that stays healthy for 10 minutes gets its attempts back. A second cap, at most 6 actions per session in any 10 minutes, ends a renew loop that keeps resetting itself. At the cap `guard` gives up or suspends that session and says so, and the others carry on. Actions run one at a time. The loop ends when every session in scope is finished or given up on, when none is left, or after `--max-ticks` looks. `--once` and `--dry-run` make one look.
 
-`guard` writes one line per action to `status/guard.log`. The smoke harness records its commands and outputs in `status/smoke.log`; it is `scripts/smoke-lifecycle.sh` in this package, takes an optional smoke-log path, and uses a short TTL, so the reap step does not wait 10 minutes.
+`reap` and `guard` print one line per action and append it to `reap.log` / `guard.log` in the session directory (`--log FILE` changes that). When the session belongs to a run, the action is also recorded as an event in `<run>.events.jsonl` next to the run manifest, which `h1 down` removes with the manifest. The attempt counters live in the `guard` process: restarting it starts them again.
 
 ## Platforms
 

@@ -147,6 +147,48 @@ pub fn vault_program(vault: &Vault, info: &ProviderInfo) -> String {
     }
 }
 
+/// A vault `path` setting: `~/` is the home directory, an absolute path is itself, anything
+/// else is relative to the `.bp` file.
+pub fn resolve_vault_path(
+    raw: &str,
+    base_dir: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        env("HOME")
+            .map(|home| PathBuf::from(home).join(rest))
+            .ok_or_else(|| "HOME is not set".to_owned())
+    } else if Path::new(raw).is_absolute() {
+        Ok(PathBuf::from(raw))
+    } else {
+        Ok(base_dir.join(raw))
+    }
+}
+
+/// The credential store file when no path is configured: `$H1_STORE`, else `store.age` in the h1
+/// config directory. An empty `H1_STORE` counts as unset. The one place this is decided, so
+/// `up`, `vault status` and `h1 secret` always look at the same file.
+pub fn default_store_path(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    if let Some(path) = env("H1_STORE").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    crate::pick::config_dir()
+        .map(|dir| dir.join("store.age"))
+        .ok_or_else(|| "no h1 config directory (set H1_CONFIG_DIR or HOME)".to_owned())
+}
+
+/// The store file of a `store` vault: its `path` setting when it has one, else the default.
+pub fn store_file(
+    configured: Option<&str>,
+    base_dir: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    match configured {
+        Some(raw) => resolve_vault_path(raw, base_dir, env),
+        None => default_store_path(env),
+    }
+}
+
 pub fn provider(name: &str) -> Option<&'static ProviderInfo> {
     PROVIDERS.iter().find(|p| p.name == name)
 }
@@ -648,18 +690,9 @@ impl<'a> Vaults<'a> {
         )
     }
 
-    /// A vault `path` setting: `~/` is the home directory, an absolute path is itself, anything
-    /// else is relative to the `.bp` file.
+    /// A vault `path` setting, see [`resolve_vault_path`].
     fn resolve_path(&self, raw: &str) -> Result<PathBuf, String> {
-        if let Some(rest) = raw.strip_prefix("~/") {
-            (self.env)("HOME")
-                .map(|h| PathBuf::from(h).join(rest))
-                .ok_or_else(|| "HOME is not set".to_owned())
-        } else if Path::new(raw).is_absolute() {
-            Ok(PathBuf::from(raw))
-        } else {
-            Ok(self.base_dir.join(raw))
-        }
+        resolve_vault_path(raw, &self.base_dir, self.env)
     }
 
     /// `store` provider: a value from h1's own encrypted store. The reference is
@@ -672,15 +705,7 @@ impl<'a> Vaults<'a> {
             .ok_or_else(|| {
                 format!("store reference {reference:?} must look like NAMESPACE.KEY")
             })?;
-        let path = match vault.path.as_deref() {
-            Some(raw) => self.resolve_path(raw)?,
-            None => match (self.env)("H1_STORE") {
-                Some(path) => PathBuf::from(path),
-                None => crate::pick::config_dir()
-                    .ok_or_else(|| "no h1 config directory (set H1_CONFIG_DIR or HOME)".to_owned())?
-                    .join("store.age"),
-            },
-        };
+        let path = store_file(vault.path.as_deref(), &self.base_dir, self.env)?;
         if !self.stores.borrow().contains_key(&path) {
             let passphrase = (self.env)("H1_STORE_PASSPHRASE").ok_or_else(|| {
                 "H1_STORE_PASSPHRASE is not set: it unlocks the store (`h1 secret init` creates one)"
@@ -861,5 +886,28 @@ mod tests {
             std::fs::read_to_string(&counter).unwrap().lines().count(),
             1
         );
+    }
+
+    #[test]
+    fn store_file_is_decided_in_one_place() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+        };
+        let base = Path::new("/plans");
+        // (configured path, environment, expected file name or error)
+        let rows: [(Option<&str>, &'static [(&str, &str)], Result<&str, &str>); 5] = [
+            (Some("s.age"), &[], Ok("/plans/s.age")),
+            (Some("/abs/s.age"), &[("H1_STORE", "/ignored")], Ok("/abs/s.age")),
+            (Some("~/s.age"), &[("HOME", "/home/u")], Ok("/home/u/s.age")),
+            (Some("~/s.age"), &[], Err("HOME is not set")),
+            (None, &[("H1_STORE", "/env/s.age")], Ok("/env/s.age")),
+        ];
+        for (configured, vars, want) in rows {
+            let got = store_file(configured, base, &env(vars));
+            assert_eq!(got, want.map(PathBuf::from).map_err(str::to_owned), "{configured:?} {vars:?}");
+        }
+        // an empty H1_STORE is unset, never the empty path.
+        let got = default_store_path(&env(&[("H1_STORE", "")]));
+        assert!(got.as_ref().map_or(true, |p| p.ends_with("store.age")), "{got:?}");
     }
 }

@@ -203,6 +203,9 @@ fn node_line(step: &OpenStep, resolved: &[Resolved]) -> String {
     }
 }
 
+/// Draws the subtree under `parent`, depth first, children in plan order. An explicit stack of
+/// (children, next child, prefix) replaces the recursion: a long chain of parents is team data
+/// and must not be able to overflow the stack.
 fn append_children(
     out: &mut String,
     plan: &Plan,
@@ -211,13 +214,20 @@ fn append_children(
     prefix: &str,
     visited: &mut HashSet<String>,
 ) {
-    let kids: Vec<&OpenStep> = plan
-        .steps
-        .iter()
-        .filter(|s| s.parent.as_deref() == Some(parent) && !visited.contains(&s.name))
-        .collect();
-    for (i, kid) in kids.iter().enumerate() {
-        let last = i + 1 == kids.len();
+    let children_of = |name: &str, visited: &HashSet<String>| -> Vec<&OpenStep> {
+        plan.steps
+            .iter()
+            .filter(|s| s.parent.as_deref() == Some(name) && !visited.contains(&s.name))
+            .collect()
+    };
+    let mut stack = vec![(children_of(parent, visited), 0usize, prefix.to_owned())];
+    while let Some((kids, at, prefix)) = stack.last_mut() {
+        let Some(kid) = kids.get(*at).copied() else {
+            stack.pop();
+            continue;
+        };
+        let last = *at + 1 == kids.len();
+        *at += 1;
         visited.insert(kid.name.clone());
         out.push_str(prefix);
         out.push_str(if last {
@@ -228,7 +238,8 @@ fn append_children(
         out.push_str(&node_line(kid, resolved));
         out.push('\n');
         let next = format!("{}{}", prefix, if last { "    " } else { "\u{2502}   " });
-        append_children(out, plan, resolved, &kid.name, &next, visited);
+        let below = children_of(&kid.name, visited);
+        stack.push((below, 0, next));
     }
 }
 
@@ -722,15 +733,7 @@ pub fn down_core(
 
 fn dotenv_path(vault: &Vault, base_dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     let raw = vault.path.as_deref().unwrap_or(".env");
-    if let Some(rest) = raw.strip_prefix("~/") {
-        env("HOME")
-            .map(|h| PathBuf::from(h).join(rest))
-            .unwrap_or_else(|| PathBuf::from(raw))
-    } else if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        base_dir.join(raw)
-    }
+    crate::vault::resolve_vault_path(raw, base_dir, env).unwrap_or_else(|_| PathBuf::from(raw))
 }
 
 fn program_found(program: &str, env: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -788,14 +791,9 @@ fn vault_presence(
         }
         "env" => (true, None),
         "store" => {
-            let path = if vault.path.is_some() {
-                dotenv_path(vault, base_dir, env)
-            } else if let Some(p) = env("H1_STORE") {
-                PathBuf::from(p)
-            } else if let Some(dir) = crate::pick::config_dir() {
-                dir.join("store.age")
-            } else {
-                PathBuf::from("store.age")
+            let path = match crate::vault::store_file(vault.path.as_deref(), base_dir, env) {
+                Ok(path) => path,
+                Err(reason) => return (false, Some(reason)),
             };
             match std::fs::metadata(&path) {
                 Ok(_) => (true, None),
