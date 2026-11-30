@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn named_keys_match_a_terminal() {
+    fn named_keys_and_arrows_follow_cursor_mode() {
         assert_eq!(keys(&["Enter"], false), b"\r");
         assert_eq!(keys(&["esc"], false), b"\x1b");
         assert_eq!(keys(&["TAB"], false), b"\t");
@@ -159,10 +159,7 @@ mod tests {
         assert_eq!(keys(&["Backspace"], false), b"\x7f");
         assert_eq!(keys(&["Delete", "PageDown"], false), b"\x1b[3~\x1b[6~");
         assert_eq!(keys(&["F1", "F5", "F12"], false), b"\x1bOP\x1b[15~\x1b[24~");
-    }
 
-    #[test]
-    fn arrows_follow_the_application_cursor_mode() {
         assert_eq!(keys(&["Down"], false), b"\x1b[B");
         assert_eq!(keys(&["Down"], true), b"\x1bOB");
         assert_eq!(
@@ -172,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn control_alt_and_plain_characters() {
+    fn control_alt_plain_characters_and_repeats_are_bounded() {
         assert_eq!(keys(&["Ctrl-C"], false), [0x03]);
         assert_eq!(keys(&["ctrl-d"], false), [0x04]);
         assert_eq!(keys(&["Ctrl-]"], false), [0x1d]);
@@ -180,10 +177,7 @@ mod tests {
         assert_eq!(keys(&["Alt-Enter"], false), b"\x1b\r");
         assert_eq!(keys(&["y", "é"], false), "yé".as_bytes());
         assert_eq!(keys(&["*"], false), b"*");
-    }
 
-    #[test]
-    fn repeats_are_bounded() {
         assert_eq!(keys(&["Down*3", "Enter"], false), b"\x1b[B\x1b[B\x1b[B\r");
         assert!(encode(&["Down*0".into()], false).is_err());
         assert!(encode(&["Down*101".into()], false).is_err());

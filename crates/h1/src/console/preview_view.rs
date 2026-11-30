@@ -664,9 +664,9 @@ mod tests {
     }
 
     #[test]
-    fn renders_planned_graph_panel_and_warnings_at_a_fixed_size() {
-        let mut app = app();
-        let text = render_text(&mut app, 150, 36).unwrap();
+    fn renders_planned_graph_and_diff_lists() {
+        let mut rendered = app();
+        let text = render_text(&mut rendered, 150, 36).unwrap();
         for needle in [
             "PLANNED",
             "team demo",
@@ -688,19 +688,16 @@ mod tests {
             "nothing may look live:\n{text}"
         );
         assert_eq!(text.lines().count(), 36.min(text.lines().count()));
-    }
 
-    #[test]
-    fn diff_lists_start_running_and_stop() {
-        let app = app();
-        let diff = app.preview_diff();
+        let fresh = app();
+        let diff = fresh.preview_diff();
         assert_eq!(diff.will_start, ["builder", "tester"]);
         assert_eq!(diff.already_running, ["commander"]);
         assert_eq!(diff.would_stop, ["old-helper"]);
     }
 
     #[test]
-    fn keys_enter_u_q_and_p() {
+    fn keys_and_p_prompt_loads_json() {
         let mut app = app();
         press(&mut app, KeyCode::Down);
         assert_eq!(
@@ -738,10 +735,7 @@ mod tests {
         assert_eq!(app.view, View::Preview, "p toggles back in");
         press(&mut app, KeyCode::Char('p'));
         assert_eq!(app.view, View::Labs);
-    }
 
-    #[test]
-    fn p_without_a_preview_says_how_to_load_one_and_p_prompt_loads_json() {
         let mut app = App::new(View::Labs, 1000);
         press(&mut app, KeyCode::Char('p'));
         assert_eq!(app.view, View::Labs);
@@ -763,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn loading_a_preview_is_side_effect_free() {
+    fn loading_preview_and_bad_source() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.json");
         std::fs::write(&path, DOC).unwrap();
@@ -786,10 +780,7 @@ mod tests {
             "no manifest dir created"
         );
         assert!(app.labs.is_empty(), "no sessions appeared");
-    }
 
-    #[test]
-    fn a_bad_source_shows_an_error_and_keeps_the_view() {
         let mut app = App::new(View::Labs, 1000);
         app.load_preview("/definitely/not/here.json");
         assert_eq!(app.view, View::Labs);

@@ -337,32 +337,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removes_the_request_and_asks_for_a_reply() {
+    fn handshake_filter() {
         let mut filter = HandshakeFilter::default();
         let (data, reply) = filter.filter(b"\x1b[6nhello");
         assert_eq!(&*data, b"hello");
         assert!(reply);
-    }
 
-    #[test]
-    fn leaves_output_without_a_request_untouched() {
         let mut filter = HandshakeFilter::default();
         let (data, reply) = filter.filter(b"hello \x1b[1mworld");
         assert_eq!(&*data, b"hello \x1b[1mworld");
         assert!(!reply);
-    }
 
-    #[test]
-    fn only_the_first_request_is_a_handshake() {
         let mut filter = HandshakeFilter::default();
         assert!(filter.filter(b"\x1b[6n").1);
         let (data, reply) = filter.filter(b"\x1b[6n");
         assert_eq!(&*data, b"\x1b[6n");
         assert!(!reply);
-    }
 
-    #[test]
-    fn stops_looking_after_the_start_of_the_output() {
         let mut filter = HandshakeFilter::default();
         assert!(!filter.filter(&[b'x'; SEARCH_LIMIT]).1);
         let (data, reply) = filter.filter(b"\x1b[6n");
@@ -379,14 +370,11 @@ mod tests {
     }
 
     #[test]
-    fn title_sequences_are_removed_and_text_is_kept() {
+    fn title_sequences_and_other_sequences() {
         assert_eq!(filtered(&[b"a\x1b]0;my title\x07b"]), b"ab");
         assert_eq!(filtered(&[b"a\x1b]2;my title\x1b\\b"]), b"ab");
         assert_eq!(filtered(&[b"\x1b]1;icon\x07\x1b]2;win\x07x"]), b"x");
-    }
 
-    #[test]
-    fn other_sequences_pass_through_untouched() {
         let colours: &[u8] = b"\x1b[31mred\x1b[0m";
         assert_eq!(filtered(&[colours]), colours);
         let hyperlink: &[u8] = b"\x1b]8;;http://x\x07link\x1b]8;;\x07";

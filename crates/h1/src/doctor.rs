@@ -781,7 +781,7 @@ mod tests {
 
 
     #[test]
-    fn old_registries_need_attention_and_empty_is_informational() {
+    fn old_registries_clean_setup_and_system_one() {
         // from planted_old_registry_session_warns_on_one_line_and_needs_attention:
         let root = temp_root("oldreg");
         let registry = root.join("sessions");
@@ -868,11 +868,7 @@ mod tests {
             "lines: {:?}",
             report.lines
         );
-        let _ = fs::remove_dir_all(&root);
-    }
 
-    #[test]
-    fn clean_setup_system_one_and_clean_processes_need_no_attention() {
         // from clean_temp_setup_needs_no_attention:
         let root = temp_root("clean");
         let registry = root.join("sessions");
@@ -969,7 +965,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn fix_hints_and_resolved_link_target() {
+    fn fix_hints_resolved_link_old_processes_and_doctor_docs() {
         // from resolved_link_target_returns_the_stored_symlink_target:
         let root = temp_root("linksrc");
         let target = root.join("skill-target");
@@ -1136,11 +1132,7 @@ mod tests {
             "fallback exactly once in {:?}",
             report.lines
         );
-        let _ = fs::remove_dir_all(&root);
-    }
 
-    #[test]
-    fn old_processes_worktrees_and_doctor_docs() {
         // from doctor_help_states_what_it_checks:
         use clap::CommandFactory;
         let command = crate::Cli::command();

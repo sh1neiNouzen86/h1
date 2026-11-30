@@ -1757,17 +1757,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_child_flags_without_interpreting_them() {
+    fn parses_child_flags_and_send_enter() {
         let cli = Cli::try_parse_from(["lab", "run", "--", "tool", "--flag", "value"])
             .expect("arguments should parse");
         match cli.command {
             Commands::Run(args) => assert_eq!(args.command, ["tool", "--flag", "value"]),
             _ => panic!("expected run command"),
         }
-    }
-
-    #[test]
-    fn send_enter_uses_carriage_return() {
         let cli =
             Cli::try_parse_from(["lab", "send", "-s", "/tmp/test.sock", "-e", "hello"]).unwrap();
         match cli.command {
@@ -1780,7 +1776,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_default_socket_precedence() {
+    fn resolves_default_socket_precedence_and_defaults_socket() {
         assert_eq!(
             default_socket_from(
                 Some(OsString::from("/chosen.sock")),
@@ -1812,10 +1808,6 @@ mod tests {
             default_socket_from(None, None, None, PathBuf::from("/system")),
             PathBuf::from("/system/h1.sock")
         );
-    }
-
-    #[test]
-    fn defaults_socket_for_host_and_control_commands() {
         let cli = Cli::try_parse_from(["lab", "host", "--", "tool"]).unwrap();
         match cli.command {
             Commands::Host(args) => assert!(
@@ -1853,7 +1845,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_short_control_flags() {
+    fn parses_short_control_flags_and_requires_a_child_command() {
         let cli = Cli::try_parse_from(["lab", "send", "-e", "-c", "-d", "hello"]).unwrap();
         match cli.command {
             Commands::Send(args) => {
@@ -1886,10 +1878,6 @@ mod tests {
             }
             _ => panic!("expected host command"),
         }
-    }
-
-    #[test]
-    fn requires_a_child_command() {
         assert!(Cli::try_parse_from(["lab", "run"]).is_err());
         assert!(Cli::try_parse_from(["lab", "host"]).is_err());
     }

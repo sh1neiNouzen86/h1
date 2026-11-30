@@ -228,14 +228,11 @@ mod tests {
     }
 
     #[test]
-    fn seq_starts_at_one_and_increases() {
+    fn seq_and_signal_names() {
         let hub = Hub::new();
         assert_eq!(hub.next_seq(), 1);
         assert_eq!(hub.next_seq(), 2);
-    }
 
-    #[test]
-    fn signal_names_are_validated() {
         assert!(valid_signal_name("build.done"));
         assert!(valid_signal_name("a-1_B"));
         assert!(!valid_signal_name(""));
@@ -244,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn delivery_matches_name_and_type_filters_and_prunes_dead() {
+    fn delivery_and_events() {
         let hub = Hub::new();
         let (tx_all, rx_all) = mpsc::channel();
         let (tx_named, rx_named) = mpsc::channel();
@@ -258,10 +255,7 @@ mod tests {
         assert!(matches!(rx_all.try_recv(), Ok(Frame::Signal(_))));
         assert!(matches!(rx_named.try_recv(), Ok(Frame::Signal(_))));
         assert!(rx_named.try_recv().is_err());
-    }
 
-    #[test]
-    fn events_fan_out_by_kind_and_replay_is_the_last_event() {
         let hub = Hub::new();
         let (tx, rx) = mpsc::channel();
         hub.add_event_sub(vec![EventKind::Asking], tx);
@@ -274,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn edges_dedup_sort_and_take_involving() {
+    fn edges_and_close() {
         let hub = Hub::new();
         assert!(hub.add_edge(edge("b", RelationKind::Parent, "c", true)));
         assert!(!hub.add_edge(edge("b", RelationKind::Parent, "c", true)));
@@ -286,10 +280,7 @@ mod tests {
         assert_eq!(taken.len(), 2);
         assert!(hub.edges().is_empty());
         assert!(!hub.remove_edge(&edge("x", RelationKind::Parent, "y", false)));
-    }
 
-    #[test]
-    fn close_drops_subscribers() {
         let hub = Hub::new();
         let (tx, rx) = mpsc::channel();
         hub.add_signal_sub(vec![], vec![], tx);

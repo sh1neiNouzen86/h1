@@ -2885,7 +2885,7 @@ mod tests {
     }
 
     #[test]
-    fn arrange_layout_roles_and_spark() {
+    fn labs_layout_views_and_table() {
         {
         let labs = arrange(&fleet(), &HashMap::new());
         let names: Vec<_> = labs.iter().map(|l| l.name().to_owned()).collect();
@@ -2946,10 +2946,6 @@ mod tests {
         assert_eq!(spark(&[1, 8], 4), "  ▁█");
         assert_eq!(spark(&[], 2), "  ");
         }
-    }
-
-    #[test]
-    fn views_labs_graph_and_models() {
         {
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
@@ -3074,10 +3070,6 @@ mod tests {
         assert!(text.contains("muse/muse"), "{text}");
         assert!(text.contains("opencode-cli/opencode/gpt-6-luna"), "{text}");
         }
-    }
-
-    #[test]
-    fn table_filter_keys_and_walk() {
         {
         let mut app = App::new(View::Labs, 1000);
         app.apply(fleet());
@@ -3167,7 +3159,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_peek_and_describe() {
+    fn empty_peek_describe_and_agents_view() {
         {
         let mut app = App::new(View::Labs, 1000);
         app.apply(Vec::new());
@@ -3227,10 +3219,6 @@ mod tests {
             "no vault_env must render unchanged in\n{text}"
         );
         }
-    }
-
-    #[test]
-    fn agents_view_and_switching() {
         {
         let registry: Registry = serde_json::from_str(
             r#"{"generatedAt":"2026-11-03T06:00:00Z","agents":[

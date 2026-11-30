@@ -1524,7 +1524,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no {name} in {records:#?}"))
     }
     #[test]
-    fn parsing_etime_and_ps_lines() {
+    fn parsing_and_detection() {
         {
         assert_eq!(parse_etime("05:09"), Some(309));
         assert_eq!(parse_etime("02:49:03"), Some(10_143));
@@ -1549,10 +1549,7 @@ mod tests {
         assert_eq!(procs[1].tty, None);
         assert_eq!(procs[1].command, "pi --flag");
         }
-    }
 
-    #[test]
-    fn program_and_kind_detection() {
         {
         assert_eq!(program_of("claude"), Some(Program::Claude));
         assert_eq!(
@@ -1698,7 +1695,7 @@ mod tests {
     }
 
     #[test]
-    fn build_dedup_and_kind_filter() {
+    fn build_dedup_and_host_options() {
         {
         let procs = vec![
             Proc {
@@ -1824,10 +1821,7 @@ mod tests {
         custom.retain(|agent| agent.kind.as_deref() == Some("nosuchagent"));
         assert!(custom.is_empty());
         }
-    }
 
-    #[test]
-    fn host_options_parsing() {
         {
         let spec = parse_host(
             "/x/h1 host --name w1 --role worker --parent mgr --model muse/muse -C 150 --title a b -- pi --provider other --model hosted",
@@ -1856,7 +1850,7 @@ mod tests {
     }
 
     #[test]
-    fn records_labs_and_standalone_agents() {
+    fn records_ancestors_and_sessions() {
         {
         let found = records(Me::default());
         let expense = find(&found, "cmdr-expense");
@@ -1961,10 +1955,7 @@ mod tests {
             (Some("opencode"), Some("opencode/big-pickle"), Some("idle"))
         );
         }
-    }
 
-    #[test]
-    fn ancestors_and_session_files() {
         {
         let procs = parse_ps(
             "76581 1 01:00:00 1.0 claude\n300 76581 00:10 0.0 zsh\n301 300 00:05 0.0 h1 agents\n",
@@ -1993,7 +1984,7 @@ mod tests {
     }
 
     #[test]
-    fn tails_snippets_and_lab_screens() {
+    fn tails_and_table() {
         {
         // token-shaped strings are assembled at run time so no secret-looking literal sits in the source
         let fake_token = ["ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat();
@@ -2038,10 +2029,7 @@ mod tests {
         );
         assert_eq!(footer_context("nothing here"), None);
         }
-    }
 
-    #[test]
-    fn table_json_and_dates() {
         {
         let registry = registry_now(records(Me {
             ancestors: HashSet::from([76581]),

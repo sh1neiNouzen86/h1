@@ -175,22 +175,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pipe_name_is_stable_and_case_insensitive() {
+    fn pipe_name_and_paths() {
         let name = pipe_name(r"C:\Temp\Pi.sock", "S-1-5-21-1");
         assert_eq!(name, pipe_name(r"c:\temp\pi.sock", "S-1-5-21-1"));
         assert!(name.starts_with("h1-"));
         assert_eq!(name.len(), "h1-".len() + 16);
-    }
 
-    #[test]
-    fn pipe_name_differs_by_path_and_user() {
         let name = pipe_name(r"C:\a", "S-1-5-21-1");
         assert_ne!(name, pipe_name(r"C:\b", "S-1-5-21-1"));
         assert_ne!(name, pipe_name(r"C:\a", "S-1-5-21-2"));
-    }
 
-    #[test]
-    fn recognizes_pipe_paths() {
         assert!(is_pipe_path(Path::new(r"\\.\pipe\agent")));
         assert!(is_pipe_path(Path::new("//./pipe/agent")));
         assert!(is_pipe_path(Path::new(r"\\server\PIPE\agent")));
@@ -416,7 +410,7 @@ mod access_tests {
     }
 
     #[test]
-    fn only_the_current_user_can_open_the_pipe() {
+    fn only_current_user_can_open_and_second_listener_refused() {
         let directory = tempfile::tempdir().unwrap();
         let socket = directory.path().join("acl.sock");
         let listener = bind(&socket).unwrap();
@@ -454,10 +448,7 @@ mod access_tests {
                 .expect_err("another identity must not open the pipe");
             assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied, "{denied}");
         });
-    }
 
-    #[test]
-    fn a_second_listener_on_the_same_name_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let socket = directory.path().join("twice.sock");
         let _first = bind(&socket).unwrap();
