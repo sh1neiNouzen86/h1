@@ -1090,10 +1090,14 @@ fn parse_defaults(
             "status_dir",
             "target_dir",
             "max_sessions",
+            "max_tokens",
         ],
         &[],
         &ctx,
     );
+    if let Some(a) = assigns.get("max_tokens") {
+        spec.defaults.max_tokens = token_limit_value(cx, a, &ctx);
+    }
     if let Some(a) = assigns.get("max_sessions") {
         spec.defaults.max_sessions = uint_value(cx, a, &ctx).filter(|&n| {
             let ok = n >= 1;
@@ -2075,6 +2079,32 @@ fn effective_harness(
 }
 
 type PoolRefs = (Option<StrRef>, Option<StrRef>);
+
+/// Largest token limit accepted; far below where an `f64` stops holding whole numbers.
+const MAX_TOKEN_LIMIT: f64 = 1e12;
+
+/// A token limit: a whole number from 1 to [`MAX_TOKEN_LIMIT`]. `uint_value` stops at 1000, which
+/// is too small for tokens.
+fn token_limit_value(cx: &mut Cx, a: &crate::ast::Assign, ctx: &str) -> Option<u64> {
+    match &a.value.kind {
+        ExprKind::Num(v) if v.fract() == 0.0 && *v >= 1.0 && *v <= MAX_TOKEN_LIMIT => {
+            Some(*v as u64)
+        }
+        ExprKind::Num(v) => {
+            cx.invalid_value(
+                a.value.span,
+                &a.key,
+                format!("Invalid value for attribute \"{}\": expected a whole number from 1 to 1000000000000, got {v}.", a.key),
+                ctx,
+            );
+            None
+        }
+        _ => {
+            cx.type_err(a.value.span, &a.key, "a number", ctx);
+            None
+        }
+    }
+}
 
 fn uint_value(cx: &mut Cx, a: &crate::ast::Assign, ctx: &str) -> Option<u32> {
     match &a.value.kind {

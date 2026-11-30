@@ -164,6 +164,7 @@ fn plan() -> Plan {
         argv,
     };
     Plan {
+        max_tokens: None,
         team: "t".into(),
         root: "alpha".into(),
         steps: vec![step],

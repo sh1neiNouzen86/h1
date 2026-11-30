@@ -38,6 +38,9 @@ pub struct Manifest {
     pub created_ms: u64,
     #[serde(default)]
     pub trace_dir: Option<String>,
+    /// Most tokens the run may use (`defaults.max_tokens` or `--max-tokens`); `h1 guard --run` enforces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
 }

@@ -9,6 +9,7 @@ license = "MIT"
 h1-ports = { path = "../h1-ports" }
 h1-reap = { path = "../h1-reap" }
 h1-store = { path = "../h1-store" }
+h1-tokens = { path = "../h1-tokens" }
 rpassword = "7"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }

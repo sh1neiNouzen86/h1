@@ -454,6 +454,7 @@ pub fn build_manifest(
         root: plan.root.clone(),
         created_ms: now_ms,
         trace_dir: Some(trace_dir.display().to_string()),
+        max_tokens: plan.max_tokens,
         nodes,
         edges: plan.edges.clone(),
     }
@@ -1273,6 +1274,9 @@ pub struct FileArgs {
     /// Refuse a team that would leave more than N sessions live (overrides `defaults.max_sessions`)
     #[arg(long, value_name = "N")]
     max_sessions: Option<usize>,
+    /// Record N as the run's token limit for `h1 guard --run` (overrides `defaults.max_tokens`)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    max_tokens: Option<u64>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1434,7 +1438,8 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                 trace_dir: Some(trace_dir),
                 detached: args.detached,
             };
-            let plan = build_plan(&spec, &team, &resolved, opts)?;
+            let mut plan = build_plan(&spec, &team, &resolved, opts)?;
+            plan.max_tokens = args.max_tokens.or(plan.max_tokens);
             let runner = ProcessRunner::from_env();
             // A dry run opens nothing, so only the plan itself is counted; a real run adds what is live.
             let live = if dry_run {

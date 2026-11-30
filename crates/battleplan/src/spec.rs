@@ -165,6 +165,9 @@ pub struct Defaults {
     /// Most sessions a run may have live at once, counting those already running. `plan` and `up`
     /// refuse a team that would go past it, before anything opens.
     pub max_sessions: Option<u32>,
+    /// Most tokens (input + output + cache writes) a run's sessions may use. `h1 guard --run`
+    /// stops re-arming failed sessions once the run has used this many.
+    pub max_tokens: Option<u64>,
 }
 
 /// `pool "label" { prototype, parent, min, max, idle_ttl, constraints }`: a conventional way to

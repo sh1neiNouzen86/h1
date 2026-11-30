@@ -261,6 +261,28 @@ $ h1 guard --run ID --interval 60s --spin-limit 15m
 
 `reap` and `guard` print one line per action and append it to `reap.log` / `guard.log` in the session directory (`--log FILE` changes that). When the session belongs to a run, the action is also recorded as an event in `<run>.events.jsonl` next to the run manifest, which `h1 down` removes with the manifest. The attempt counters live in the `guard` process: restarting it starts them again.
 
+## Tokens
+
+h1 hosts a program in a PTY and never sees its API traffic, so it counts tokens from the transcript the program writes. Only Claude Code's is read so far (`$CLAUDE_CONFIG_DIR/projects/<directory>/*.jsonl`, default `~/.claude`). A session of any other program is listed as not counted, never as zero.
+
+```sh
+$ h1 tokens --run ID
+$ h1 tokens -n worker-1 --json
+```
+
+Claude Code repeats a message's usage on every line that carries one of its content blocks, so h1 counts each message id once, keeping the larger value if a record grew while it streamed. A message replayed into a resumed session's new file is counted once across files. What counts as *spent* is input + output + cache writes. Cache reads are the same context read again every turn; they are shown and left out of the total, because counting them would use up a limit on idle history instead of new work.
+
+Which transcript belongs to which session is a guess: the files in the session's directory that changed since it started. With `--run` the start is the run's creation time, so sessions that already stopped still count. Two Claude Code sessions in one directory look the same, and so would your own interactive session started there after the run began. The files that were counted are always printed, and a file claimed by several sessions is marked as one that cannot be split.
+
+A run's limit is `defaults { max_tokens = N }` in the `.bp` file or `h1 up --max-tokens N`; `up` writes it into the run manifest. `h1 guard` stops re-arming once the sessions in scope have spent that much:
+
+```sh
+$ h1 guard --run ID --interval 60s
+$ h1 guard -n worker-1 --max-tokens 2000000
+```
+
+`--max-tokens` on `guard` overrides the manifest's limit. When the limit is reached the guard prints one `budget:` line, logs it (and records a `budget` event for the run), and exits with status 1. Sessions that are running are left alone; only the bringing back of failed ones stops. `reap` ignores the limit, since stopping finished sessions only saves tokens. A guard that is never started enforces nothing, and the limit is checked once per look, so a session can pass it by up to one interval of work.
+
 ## Platforms
 
 Linux, macOS and Windows (native, through ConPTY) are supported. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds and tests all three; see [`specs/006-cross-platform.md`](specs/006-cross-platform.md) for what has been verified on each.

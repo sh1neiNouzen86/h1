@@ -164,7 +164,8 @@ Strict mode (vault: "Strict mode: unknown keys or missing required fields = erro
 | `sandbox` | string | no | — |
 | `worktree_root` | template | no | — — **extension**: base directory for per-harness working trees, read as `${defaults.worktree_root}` |
 | `log_dir` | template | no | — — **extension**: base directory for per-harness logs, read as `${defaults.log_dir}` |
-| `max_sessions` | integer >= 1 | no | — — **extension**: most sessions live at once, counting those already running. `plan` and `up` refuse a team that would go past it before anything opens; `--max-sessions N` overrides it. There is no token limit: h1 does not count tokens yet |
+| `max_sessions` | integer >= 1 | no | — — **extension**: most sessions live at once, counting those already running. `plan` and `up` refuse a team that would go past it before anything opens; `--max-sessions N` overrides it. |
+| `max_tokens` | integer 1 to 10^12 | no | — — **extension**: most tokens (input + output + cache writes) a run's sessions may use, read from the harness's transcript (Claude Code only so far; see `h1 tokens`). `up` writes it into the run manifest, `up --max-tokens N` overrides it, and `h1 guard --run` stops re-arming failed sessions once it is reached. It does not stop a session that is running, and `plan` does not check it |
 
 ### `provider "<name>"` (0..n)
 

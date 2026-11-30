@@ -67,6 +67,8 @@ pub struct Plan {
     /// Parents before children (topological, stable in declaration order).
     pub steps: Vec<OpenStep>,
     pub edges: Vec<Edge>,
+    /// Token limit for the run, from `defaults.max_tokens` or `--max-tokens`.
+    pub max_tokens: Option<u64>,
 }
 
 /// Session name for a harness label: `PREFIX-label`, or the label itself without a prefix.
@@ -483,6 +485,7 @@ pub fn build(
         root: session_name(&team_block.root, prefix),
         steps,
         edges: edges(spec, team_block, prefix),
+        max_tokens: spec.defaults.max_tokens,
     })
 }
 
@@ -558,6 +561,7 @@ pub fn manifest(
         root: plan.root.clone(),
         created_ms,
         trace_dir: opts.trace_dir.as_ref().map(|dir| dir.display().to_string()),
+        max_tokens: plan.max_tokens,
         nodes,
         edges: plan.edges.clone(),
     }

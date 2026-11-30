@@ -10,6 +10,7 @@ crates/battleplan        the .bp parser, vault and launcher plan (binaries: batt
 crates/h1-ports          listening-port discovery and per-run port claims
 crates/h1-store          the passphrase-encrypted credential file
 crates/h1-reap           session verdicts, retry backoff, attempt caps and session budgets (h1 reap, h1 guard)
+crates/h1-tokens         token usage read from harness transcripts (h1 tokens, h1 guard --max-tokens)
 skills/h1-orchestrator   optional agent skill that teaches the judgment around h1
 docs/architecture    design notes for the skill
 ```

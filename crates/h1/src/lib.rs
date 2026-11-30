@@ -22,6 +22,7 @@ mod secretcmd;
 mod session;
 mod signals;
 mod state;
+mod tokens;
 #[cfg(windows)]
 mod windows_killer;
 mod wire;
@@ -151,6 +152,8 @@ enum Commands {
     Reap(lifecycle::ReapArgs),
     /// Re-arm sessions that failed: API or proxy error, program exited, host gone, stalled or spinning.
     Guard(lifecycle::GuardArgs),
+    /// Show the tokens sessions have used, read from the harness's own transcripts.
+    Tokens(tokens::TokensArgs),
     /// Release resources recorded for a run (all runs when --run is omitted).
     Release(RunFilterArgs),
     /// Garbage-collect resources: the same release operation, called by teardown.
@@ -773,6 +776,7 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Audit(args) => audit::run(args),
         Commands::Reap(args) => lifecycle::reap(args),
         Commands::Guard(args) => lifecycle::guard(args),
+        Commands::Tokens(args) => tokens::run(args),
         Commands::Ports(args) => portcmd::run(args),
         Commands::Secret(args) => secretcmd::run(args),
         Commands::Release(args) => release_resources(args),

@@ -17,13 +17,13 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use clap::Args;
-use h1_reap::{Effect, Mode, Observation, Policy, Supervisor, Verdict, classify};
+use h1_reap::{Budget, Effect, Mode, Observation, Policy, Supervisor, Verdict, classify};
 use serde_json::{Value, json};
 
 use crate::{
     battleplan::manifest::{self, RunEvent},
     commands::request_with_timeout,
-    hub, session, state,
+    hub, session, state, tokens,
 };
 
 /// Sessions to look at, and how to report.
@@ -77,6 +77,10 @@ pub(crate) struct GuardArgs {
     /// Stop after this many looks, however many sessions are left.
     #[arg(long, value_name = "N")]
     max_ticks: Option<u64>,
+    /// Stop re-arming once the sessions have used N tokens (see `h1 tokens`). With --run, the
+    /// run's own `max_tokens` applies when this is left out.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    max_tokens: Option<u64>,
     /// A session whose log says done and whose screen has no open todo is finished (and left alone) after this much idle time.
     #[arg(long, default_value = "10m", value_name = "TIME", value_parser = parse_duration)]
     ttl: Duration,
@@ -117,6 +121,7 @@ pub(crate) fn reap(args: ReapArgs) -> Result<i32> {
         args.scope.dry_run,
         Duration::ZERO,
         Some(1),
+        None,
     )
 }
 
@@ -133,6 +138,7 @@ pub(crate) fn guard(args: GuardArgs) -> Result<i32> {
     } else {
         args.max_ticks
     };
+    let gate = tokens::gate_for(args.scope.run.as_deref(), args.max_tokens)?;
     run_loop(
         &args.scope,
         Mode::Guard,
@@ -140,6 +146,7 @@ pub(crate) fn guard(args: GuardArgs) -> Result<i32> {
         args.scope.dry_run,
         args.interval,
         ticks,
+        gate.as_ref(),
     )
 }
 
@@ -152,6 +159,7 @@ fn run_loop(
     dry_run: bool,
     interval: Duration,
     max_ticks: Option<u64>,
+    gate: Option<&tokens::Gate>,
 ) -> Result<i32> {
     check_scope(scope)?;
     let log_path = scope.log.clone().unwrap_or_else(|| {
@@ -168,6 +176,17 @@ fn run_loop(
     let mut failures = 0;
     loop {
         let entries = scoped_entries(scope)?;
+        if let Some(gate) = gate {
+            let spent = tokens::measure(&entries, gate.floor_ms, &gate.claude_dir).spent();
+            let budget = Budget {
+                max_sessions: None,
+                max_tokens: Some(gate.limit),
+            };
+            if let Err(over) = budget.check_spawn(0, spent) {
+                stop_for_budget(&over.to_string(), scope, &log_path, dry_run);
+                return Ok(1);
+            }
+        }
         let seen: Vec<(String, Verdict)> = entries
             .iter()
             .map(|entry| {
@@ -196,6 +215,33 @@ fn run_loop(
     Ok(i32::from(failures > 0))
 }
 
+/// The guard's token limit is reached: say so once, log it, and leave. Sessions that are running
+/// are not touched; the guard just stops bringing failed ones back.
+fn stop_for_budget(over: &str, scope: &ScopeArgs, log: &Path, dry_run: bool) {
+    let line = format!("budget: {over}; not re-arming anything, running sessions are left alone");
+    println!("{line}");
+    if dry_run {
+        return;
+    }
+    if let Some(parent) = log.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(file, "{} {line}", hub::now_ms());
+    }
+    if let Some(run) = &scope.run {
+        let _ = manifest::append_event(
+            run,
+            RunEvent {
+                at_ms: hub::now_ms(),
+                node: String::new(),
+                kind: "budget".to_owned(),
+                detail: over.to_owned(),
+            },
+        );
+    }
+}
+
 fn check_scope(scope: &ScopeArgs) -> Result<()> {
     if scope.run.is_none() && scope.names.is_empty() && !scope.all {
         return Err(anyhow!(
@@ -207,18 +253,27 @@ fn check_scope(scope: &ScopeArgs) -> Result<()> {
 
 /// The registry entries the scope names, looked up again on every pass.
 fn scoped_entries(scope: &ScopeArgs) -> Result<Vec<session::Entry>> {
+    entries_in_scope(scope.run.as_deref(), &scope.names, scope.all)
+}
+
+/// The same lookup for a command that takes `--run`, `-n` and `--all` without the rest of `ScopeArgs`.
+pub(crate) fn entries_in_scope(
+    run: Option<&str>,
+    names: &[String],
+    all: bool,
+) -> Result<Vec<session::Entry>> {
     let entries = session::entries();
-    if scope.all {
+    if all {
         return Ok(entries);
     }
-    let wanted: HashSet<String> = match &scope.run {
+    let wanted: HashSet<String> = match run {
         Some(run) => manifest::Manifest::read(&manifest::path_for(run))
             .map_err(|_| anyhow!("no run named {run:?} (see `h1 runs`)"))?
             .nodes
             .into_iter()
             .map(|node| node.name)
             .collect(),
-        None => scope.names.iter().cloned().collect(),
+        None => names.iter().cloned().collect(),
     };
     Ok(entries
         .into_iter()

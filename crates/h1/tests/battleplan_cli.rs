@@ -3,6 +3,7 @@
 //! The cores are driven with a hand-built `Plan`/`Resolved` and a fake
 //! `h1`: a small sh script that logs its argv, answers `list --json`
 //! from a fixture, and can be told to fail one open/stop by session name.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -68,6 +69,7 @@ fn builder_step() -> OpenStep {
 
 fn sample_plan() -> Plan {
     Plan {
+        max_tokens: None,
         team: "default".into(),
         root: "commander".into(),
         steps: vec![commander_step(), builder_step()],
@@ -168,6 +170,7 @@ fn sample_team() -> Team {
 
 fn sample_manifest(run: &str, created_ms: u64, trace_dir: Option<String>) -> Manifest {
     Manifest {
+        max_tokens: None,
         version: 1,
         run: run.into(),
         team: "default".into(),

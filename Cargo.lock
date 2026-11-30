@@ -1065,6 +1065,7 @@ dependencies = [
  "h1-ports",
  "h1-reap",
  "h1-store",
+ "h1-tokens",
  "interprocess",
  "portable-pty",
  "ratatui",
@@ -1093,6 +1094,13 @@ dependencies = [
  "age",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "h1-tokens"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

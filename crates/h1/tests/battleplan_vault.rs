@@ -4,6 +4,7 @@
 //! a secret reaches the lab through its ENVIRONMENT only, never through a command line; a secret
 //! that cannot be fetched stops the run before any lab is opened; and no file written by a run
 //! (manifest, run directory) contains a secret value.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -250,6 +251,7 @@ fn vault_plan() -> Plan {
         argv,
     };
     Plan {
+        max_tokens: None,
         team: "t".into(),
         root: "alpha".into(),
         steps: vec![step],
