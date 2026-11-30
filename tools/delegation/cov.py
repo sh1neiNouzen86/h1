@@ -10,11 +10,13 @@ Only lines ABOVE each file's `#[cfg(test)]` block count, so deleting unit tests 
 always-covered lines themselves) does not make the percentage drop by itself.
 Builds into its own target dir (scratchpad/target-cov): the repo's target/ is untouched.
 """
-import json, os, re, subprocess, sys, glob, shutil
+import json, os, re, subprocess, sys, glob, shutil, tempfile
 from pathlib import Path
 
 REPO = Path('/home/shin/Projects/h1')
-S = Path('/tmp/claude-1000/-home-shin-Work/8ab4f5c6-8b9c-4773-8d95-b08e032851b1/scratchpad')
+# Scratch space for profiles and the instrumented build; COV_SCRATCH overrides it.
+S = Path(os.environ.get('COV_SCRATCH') or Path(tempfile.gettempdir()) / 'h1-cov')
+S.mkdir(parents=True, exist_ok=True)
 TARGET = S / 'target-cov'
 
 

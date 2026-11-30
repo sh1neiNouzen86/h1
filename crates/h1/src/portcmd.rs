@@ -167,6 +167,11 @@ fn check(port: u16) -> Result<i32> {
         free = false;
         println!("port {port}: claimed by run {}", runs.join(", "));
     }
+    // Where listeners cannot be listed (anything but Linux), a port that cannot be bound is still taken.
+    if holder.is_none() && !h1_ports::is_free(port) {
+        free = false;
+        println!("port {port}: in use (the holder cannot be named on this platform)");
+    }
     if free {
         println!("port {port}: free");
     }
