@@ -23,6 +23,18 @@ pub enum Tok {
     Eq,
     Comma,
     Dot,
+    /// Condition operators, used only by `when` (see `ast::CondOp`).
+    Bang,
+    EqEq,
+    NotEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    AndAnd,
+    OrOr,
+    LParen,
+    RParen,
     Eof,
     /// A `//` comment to end of line, kept as trivia for the parser to attach
     /// to a statement. The text includes the leading `//`, verbatim.
@@ -365,8 +377,48 @@ pub fn lex(file: &str, src: &str) -> Vec<Token> {
             }
             '=' => {
                 lx.bump();
+                let tok = if lx.peek() == Some('=') {
+                    lx.bump();
+                    Tok::EqEq
+                } else {
+                    Tok::Eq
+                };
                 Token {
-                    tok: Tok::Eq,
+                    tok,
+                    span: lx.end_span(span),
+                }
+            }
+            '!' | '<' | '>' => {
+                lx.bump();
+                let with_eq = lx.peek() == Some('=');
+                if with_eq {
+                    lx.bump();
+                }
+                let tok = match (c, with_eq) {
+                    ('!', false) => Tok::Bang,
+                    ('!', true) => Tok::NotEq,
+                    ('<', false) => Tok::Lt,
+                    ('<', true) => Tok::Le,
+                    ('>', false) => Tok::Gt,
+                    (_, _) => Tok::Ge,
+                };
+                Token {
+                    tok,
+                    span: lx.end_span(span),
+                }
+            }
+            '&' | '|' if lx.peek_at(1) == Some(c) => {
+                lx.bump();
+                lx.bump();
+                Token {
+                    tok: if c == '&' { Tok::AndAnd } else { Tok::OrOr },
+                    span: lx.end_span(span),
+                }
+            }
+            '(' | ')' => {
+                lx.bump();
+                Token {
+                    tok: if c == '(' { Tok::LParen } else { Tok::RParen },
                     span: lx.end_span(span),
                 }
             }

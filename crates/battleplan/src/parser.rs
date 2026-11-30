@@ -130,6 +130,9 @@ const MAX_ERRORS: usize = 20;
 /// cap keeps all of them (resolve, schema, fmt, plan) clear of a stack overflow on hostile input.
 const MAX_NESTING: u32 = 64;
 
+/// Deepest nesting of parentheses in a `when` condition.
+const MAX_PARENS: usize = 32;
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -437,7 +440,12 @@ impl Parser {
         match self.peek().clone() {
             Tok::Eq => {
                 self.bump();
-                let value = self.parse_value()?;
+                // `when` alone takes the condition grammar; every other key takes a plain value.
+                let value = if kind == "when" {
+                    self.parse_cond()?
+                } else {
+                    self.parse_value()?
+                };
                 Ok(ast::Stmt::Assign(ast::Assign {
                     key: kind,
                     value,
@@ -487,6 +495,120 @@ impl Parser {
                 ))
             }
         }
+    }
+
+    /// A `when` condition: operands joined by `!`, comparisons, `&&`, `||` and parentheses,
+    /// turned into postfix order by shunting-yard. Two explicit stacks, no recursion; parentheses
+    /// may nest at most `MAX_PARENS` deep.
+    fn parse_cond(&mut self) -> Result<Expr, Diagnostics> {
+        use crate::ast::{CondItem, CondOp};
+        enum Held {
+            Paren,
+            Op(CondOp),
+        }
+        self.collect_comments();
+        let start = self.peek_span();
+        let mut out: Vec<CondItem> = Vec::new();
+        let mut held: Vec<Held> = Vec::new();
+        let mut parens = 0usize;
+        let mut want_operand = true;
+        loop {
+            self.collect_comments();
+            let span = self.peek_span();
+            let binary = match self.peek() {
+                Tok::EqEq => Some(CondOp::Eq),
+                Tok::NotEq => Some(CondOp::Ne),
+                Tok::Lt => Some(CondOp::Lt),
+                Tok::Le => Some(CondOp::Le),
+                Tok::Gt => Some(CondOp::Gt),
+                Tok::Ge => Some(CondOp::Ge),
+                Tok::AndAnd => Some(CondOp::And),
+                Tok::OrOr => Some(CondOp::Or),
+                _ => None,
+            };
+            if want_operand {
+                match self.peek() {
+                    Tok::LParen => {
+                        parens += 1;
+                        if parens > MAX_PARENS {
+                            return Err(self.error(
+                                span,
+                                "Nesting too deep",
+                                format!("Parentheses nest at most {MAX_PARENS} deep."),
+                            ));
+                        }
+                        held.push(Held::Paren);
+                        self.bump();
+                    }
+                    Tok::Bang => {
+                        held.push(Held::Op(CondOp::Not));
+                        self.bump();
+                    }
+                    // A bare word is only a value when it is true/false; `open` on the next line
+                    // after a dangling `&&` must not be swallowed as an operand.
+                    Tok::Ident(word)
+                        if *self.peek_at(1) != Tok::Dot && word != "true" && word != "false" =>
+                    {
+                        return Err(self.error(
+                            span,
+                            "Expected a value",
+                            "A condition reads var.NAME or env.NAME, a string, a number, or true/false.",
+                        ));
+                    }
+                    Tok::Ident(_) | Tok::Str(_) | Tok::Raw(_) | Tok::Num(_) => {
+                        out.push(CondItem::Operand(self.parse_value_inner()?));
+                        want_operand = false;
+                    }
+                    _ => {
+                        return Err(self.error(
+                            span,
+                            "Expected a value",
+                            "A condition needs a reference, string, number or true/false here.",
+                        ));
+                    }
+                }
+            } else if let Some(op) = binary {
+                while let Some(Held::Op(top)) = held.last() {
+                    if top.precedence() < op.precedence() {
+                        break;
+                    }
+                    out.push(CondItem::Op(*top));
+                    held.pop();
+                }
+                held.push(Held::Op(op));
+                self.bump();
+                want_operand = true;
+            } else if *self.peek() == Tok::RParen && parens > 0 {
+                while let Some(top) = held.pop() {
+                    match top {
+                        Held::Op(op) => out.push(CondItem::Op(op)),
+                        Held::Paren => break,
+                    }
+                }
+                parens -= 1;
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if want_operand {
+            return Err(self.error(start, "Incomplete condition", "The condition ends where a value is expected."));
+        }
+        while let Some(top) = held.pop() {
+            match top {
+                Held::Op(op) => out.push(CondItem::Op(op)),
+                Held::Paren => {
+                    return Err(self.error(start, "Unclosed parenthesis", "A \"(\" in this condition is never closed."));
+                }
+            }
+        }
+        if let [CondItem::Operand(only)] = &out[..] {
+            return Ok(only.clone());
+        }
+        Ok(Expr {
+            kind: ExprKind::Cond(out),
+            span: start,
+        })
     }
 
     fn parse_value(&mut self) -> Result<Expr, Diagnostics> {

@@ -459,6 +459,76 @@ team "fleet" {
 }
 ```
 
+## Replicas and conditions: `count` and `when`
+
+Two extensions to a `harness` block (version 1 files that do not use them are unchanged). Both are resolved when the file is loaded, so `check`, `plan`, `preview`, `up` and the run manifest only ever see ordinary harnesses.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `count` | whole number >= 0, or `var.NAME` of `type = "number"` | stamp N harnesses from the block, labelled `<name>-1` .. `<name>-N`; `0` stamps none |
+| `count_max` | whole number | an error at load time when `count` is larger |
+| `when` | condition | a false condition removes the harness (all its replicas) |
+
+At most 1000 harnesses come from one block. The unstamped label (`worker`) does not exist when the block has `count`: name `worker-2`, or leave `members` out of the team so it owns every harness below its root.
+
+In a block with `count`, `${index}` is the 1-based position of the stamped harness and `${count}` is how many were stamped. They are plain text by the time anything else sees them, so they work in `parent`, `open.title`, `open.cwd`, `open.env` and any other template. Outside a block with `count` they are an error.
+
+`when` takes `var.NAME`, `env.NAME`, strings, numbers and `true`/`false`, joined by `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||` and parentheses (at most 32 deep). `!` binds tightest, then comparisons, then `==`/`!=`, then `&&`, then `||`. `env.NAME` is read when the file is loaded and is the empty string when unset; as a bool it must be `true`, `false` or empty. There are no functions and no assignment. `<` and friends need numbers (or text that parses as one).
+
+```battleplan check
+battleplan 1
+
+variable "workers" {
+  type    = "number"
+  default = 3
+}
+variable "tier" {
+  type    = "string"
+  default = "full"
+}
+
+provider "anthropic" { type = "anthropic" }
+model "haiku" {
+  provider     = "anthropic"
+  id           = "claude-haiku-5-5"
+  capabilities = ["chat"]
+}
+system_one { fallback = "haiku" }
+
+harness "lead" {
+  kind  = "h1"
+  role  = "commander"
+  model = "system-one"
+  open { command = ["pi", "--no-session"] }
+}
+
+harness "worker" {
+  kind   = "h1"
+  role   = "worker"
+  parent = "lead"
+  model  = "system-one"
+  count  = var.workers
+  open {
+    command = ["pi", "--no-session"]
+    title   = "worker ${index} of ${count}"
+  }
+}
+
+harness "reviewer" {
+  kind   = "h1"
+  role   = "reviewer"
+  parent = "worker-${index}"
+  model  = "system-one"
+  count  = var.workers
+  when   = var.tier == "full" && var.workers > 0
+  open { command = ["pi", "--no-session"] }
+}
+
+team "default" { root = "lead" }
+```
+
+`--var workers=1` opens `lead`, `worker-1` and `reviewer-1`; `--var workers=0` opens only `lead`; `--var tier=lite` opens no reviewer. A harness that names a removed harness as its `parent`, or a team that names one as `root` or in `members`, is an error that says which condition removed it; give the child the same `when`, or change the parent.
+
 ## `defaults` paths
 
 `worktree_root` and `log_dir` give derived locations one home: `cwd = "${defaults.worktree_root}/${name}"` ties a directory to a label without repeating either. `${defaults.<key>}` may be used in any template; an unset key is an error at resolve time, like an unset `var`.

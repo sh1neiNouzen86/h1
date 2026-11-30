@@ -20,6 +20,8 @@ pub struct Scope {
     pub vault_keys: HashMap<String, Vec<String>>,
     /// Labels of `harness` blocks.
     pub harnesses: Vec<String>,
+    /// Labels of `harness` blocks that carry `count`: they stamp `<label>-1 ..`, see `expand`.
+    pub replicated: Vec<String>,
 }
 
 impl Scope {
@@ -40,7 +42,12 @@ impl Scope {
                     };
                     scope.vault_keys.insert(label.clone(), keys);
                 }
-                "harness" => scope.harnesses.push(label.clone()),
+                "harness" => {
+                    scope.harnesses.push(label.clone());
+                    if block.assign("count").is_some() {
+                        scope.replicated.push(label.clone());
+                    }
+                }
                 _ => {}
             }
         }

@@ -257,3 +257,18 @@ fn gc_kills_a_recorded_process_on_windows() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// Two runs can no longer both claim one port with `h1 alloc port`; one run re-claiming its own is fine.
+#[test]
+fn alloc_port_refuses_a_port_another_run_claimed() {
+    let h1_dir = tempfile::tempdir().expect("h1 dir");
+    let (out, ok) = h1(h1_dir.path(), &["alloc", "port", "41999", "--run", "r1"]);
+    assert!(ok, "first claim: {out}");
+    let (_, ok) = h1(h1_dir.path(), &["alloc", "port", "41999", "--run", "r2"]);
+    assert!(!ok, "a second run must not claim a port r1 holds");
+    let (_, ok) = h1(h1_dir.path(), &["alloc", "port", "41999", "--run", "r1"]);
+    assert!(ok, "a run may claim its own port again");
+    let (listing, _) = h1(h1_dir.path(), &["resources", "--run", "r2"]);
+    assert!(listing.contains("no resources"), "the refused claim recorded nothing: {listing}");
+    let _ = h1(h1_dir.path(), &["release"]);
+}

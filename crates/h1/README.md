@@ -214,7 +214,7 @@ $ h1 release --run r1                           # frees every resource recorded 
 
 `ports alloc` picks a port that has no listener and that no run has claimed, and records the claim before it prints, so two runs allocating from the same range never get the same port. It prints only the port on stdout, and exits 1 with nothing on stdout when the range is full. The default range is 3000-3999.
 
-`h1 alloc port N` is different: it only records a claim on a port you chose, without looking at other runs. Use `h1 ports alloc` when more than one run may start at once.
+`h1 alloc port N` records a claim on a port you chose. It refuses (exit 1) when a different run already claimed that port, and it does not look at listeners, so a run can record a port its own service already uses. Use `h1 ports alloc` to be given a free one.
 
 ## Lifecycle: reap and guard
 

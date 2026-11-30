@@ -70,6 +70,10 @@ fn contains_ref(expr: &Expr) -> bool {
             }
             ExprKind::List(items) => pending.extend(items),
             ExprKind::Map(assigns) => pending.extend(assigns.iter().map(|a| &a.value)),
+            ExprKind::Cond(items) => pending.extend(items.iter().filter_map(|item| match item {
+                crate::ast::CondItem::Operand(operand) => Some(operand),
+                crate::ast::CondItem::Op(_) => None,
+            })),
             _ => {}
         }
     }
@@ -94,6 +98,7 @@ fn kind_name(kind: &ExprKind) -> &'static str {
         ExprKind::List(_) => "list",
         ExprKind::Map(_) => "map",
         ExprKind::Ref(_) => "reference",
+        ExprKind::Cond(_) => "condition",
     }
 }
 
@@ -168,6 +173,8 @@ enum Class {
 }
 
 struct Walker<'a> {
+    /// Labels of harness blocks that carry `count`: `<label>-<n>` names one of their stamped harnesses.
+    replicated: &'a [String],
     file: &'a str,
     vars: &'a BTreeMap<String, Expr>,
     defaults: &'a BTreeMap<String, Expr>,
@@ -179,6 +186,15 @@ struct Walker<'a> {
 }
 
 impl Walker<'_> {
+    /// `worker-3` when `worker` is a harness with `count`. Whether `3` is in range is checked after expansion.
+    fn is_stamped(&self, label: &str) -> bool {
+        label.rsplit_once('-').is_some_and(|(base, n)| {
+            !n.is_empty()
+                && n.chars().all(|c| c.is_ascii_digit())
+                && self.replicated.iter().any(|r| r == base)
+        })
+    }
+
     fn classify(&self, path: &[String], span: Span, context: Option<&str>) -> Class {
         let joined = path.join(".");
         let forms = refs::valid_forms();
@@ -225,7 +241,7 @@ impl Walker<'_> {
                     )
                 }
             },
-            Ok(Reference::Env(_)) => Class::LateBound,
+            Ok(Reference::Env(_) | Reference::Index | Reference::Count) => Class::LateBound,
             Ok(Reference::Vault { vault, .. }) => {
                 if self.vaults.iter().any(|v| v == &vault) {
                     Class::LateBound
@@ -239,7 +255,7 @@ impl Walker<'_> {
                 }
             }
             Ok(Reference::HarnessModel(harness) | Reference::HarnessModelId(harness)) => {
-                if self.harnesses.iter().any(|h| h == &harness) {
+                if self.harnesses.iter().any(|h| h == &harness) || self.is_stamped(&harness) {
                     Class::LateBound
                 } else {
                     unknown(
@@ -278,7 +294,7 @@ impl Visitor for Walker<'_> {
     }
 
     fn visit_expr(&mut self, expr: &mut Expr) {
-        if matches!(expr.kind, ExprKind::List(_) | ExprKind::Map(_)) {
+        if matches!(expr.kind, ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Cond(_)) {
             visit::walk_expr(self, expr);
             return;
         }
@@ -318,8 +334,7 @@ impl Visitor for Walker<'_> {
                 }
                 *parts = out;
             }
-            ExprKind::List(_) => {}
-            ExprKind::Map(_) => {}
+            ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Cond(_) => {}
             ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Null => {}
         }
     }
@@ -433,6 +448,7 @@ pub fn resolve(
     {
         let none = BTreeMap::new();
         let mut pre = Walker {
+            replicated: &scope.replicated,
             file: &file_name,
             vars: &vars,
             defaults: &none,
@@ -460,6 +476,7 @@ pub fn resolve(
     }
     // Pass 2: walk every value, substituting and checking references.
     let mut walker = Walker {
+        replicated: &scope.replicated,
         file: &file_name,
         vars: &vars,
         defaults: &defaults,

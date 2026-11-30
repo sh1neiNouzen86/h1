@@ -87,6 +87,58 @@ pub enum ExprKind {
     Map(Vec<Assign>),
     /// `env.NAME`, `var.name`, `harnesses.builder.model`: dotted identifiers.
     Ref(Vec<String>),
+    /// A `when` condition with more than one part, in postfix order (operands before the
+    /// operator that uses them). A lone operand is stored as that operand's own expression.
+    Cond(Vec<CondItem>),
+}
+
+/// One element of a postfix condition.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CondItem {
+    /// A reference, string, number or bool.
+    Operand(Expr),
+    Op(CondOp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CondOp {
+    Not,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl CondOp {
+    /// Binding strength: higher binds tighter. `!` is a prefix operator.
+    pub fn precedence(self) -> u8 {
+        match self {
+            CondOp::Not => 5,
+            CondOp::Lt | CondOp::Le | CondOp::Gt | CondOp::Ge => 4,
+            CondOp::Eq | CondOp::Ne => 3,
+            CondOp::And => 2,
+            CondOp::Or => 1,
+        }
+    }
+
+    /// The operator as written.
+    pub fn text(self) -> &'static str {
+        match self {
+            CondOp::Not => "!",
+            CondOp::Eq => "==",
+            CondOp::Ne => "!=",
+            CondOp::Lt => "<",
+            CondOp::Le => "<=",
+            CondOp::Gt => ">",
+            CondOp::Ge => ">=",
+            CondOp::And => "&&",
+            CondOp::Or => "||",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

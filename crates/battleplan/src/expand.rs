@@ -1,0 +1,514 @@
+//! Replicas and conditions: `count` on a `harness` stamps N harnesses, `<label>-1` ..= `<label>-N`,
+//! and a false `when` removes the harness (all its replicas) before anything else sees it.
+//!
+//! This runs on the resolved tree, where `count = var.workers` is already a number, and before the
+//! schema pass, so everything after it (check, plan, preview, the run manifest) only ever sees
+//! ordinary harness blocks. In a stamped block `${index}` is its 1-based position and `${count}`
+//! the number stamped. Both are plain text by the time the schema sees them.
+//!
+//! Control flow is one counted loop per block, capped at [`MAX_COUNT`]; nothing here recurses
+//! except the tree walk of the visitor, whose depth the parser already bounds.
+
+use crate::ast::{Block, CondItem, CondOp, Expr, ExprKind, File, Span, Stmt, StrPart};
+use crate::diag::{Diagnostic, Diagnostics};
+use crate::refs::Reference;
+use crate::visit::{self, Visitor};
+
+/// Most harnesses one block may stamp. A typo like `count = 100000` must not open a plan that big.
+pub const MAX_COUNT: u32 = 1000;
+
+/// Applies `when`, then stamps every `harness` block that has `count`; all other statements pass
+/// through unchanged.
+pub fn expand(mut file: File) -> Result<File, Diagnostics> {
+    let mut diags = Diagnostics::default();
+    let mut out = Vec::with_capacity(file.stmts.len());
+    let mut dropped: Vec<String> = Vec::new();
+    for stmt in std::mem::take(&mut file.stmts) {
+        match stmt {
+            Stmt::Block(block) if block.kind == "harness" => {
+                let label = block.label.clone().unwrap_or_default();
+                match keep(&file.name, &block, &label) {
+                    Ok(true) => {
+                        out.extend(stamp(&file.name, block, &mut diags).into_iter().map(Stmt::Block));
+                    }
+                    Ok(false) => dropped.push(label),
+                    Err(d) => diags.push(d),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    reject_orphans(&file.name, &out, &dropped, &mut diags);
+    file.stmts = out;
+    if diags.is_empty() { Ok(file) } else { Err(diags) }
+}
+
+/// True when `name` is a removed harness, or one of the numbered harnesses a removed block would have stamped.
+fn removed(name: &str, dropped: &[String]) -> bool {
+    dropped.iter().any(|gone| {
+        name == gone
+            || name
+                .strip_prefix(gone.as_str())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// A removed harness must not leave a child behind: that child's `parent` would name nothing.
+fn reject_orphans(file: &str, stmts: &[Stmt], dropped: &[String], diags: &mut Diagnostics) {
+    if dropped.is_empty() {
+        return;
+    }
+    for stmt in stmts {
+        let Stmt::Block(block) = stmt else { continue };
+        if block.kind == "team" {
+            let label = block.label.clone().unwrap_or_default();
+            let named = block.assign("root").into_iter().chain(block.assign("members"));
+            for assign in named {
+                let items: Vec<&Expr> = match &assign.value.kind {
+                    ExprKind::List(items) => items.iter().collect(),
+                    _ => vec![&assign.value],
+                };
+                for item in items {
+                    if let ExprKind::Str(parts) = &item.kind
+                        && let [StrPart::Lit(name)] = &parts[..]
+                        && removed(name, dropped)
+                    {
+                        diags.push(
+                            Diagnostic::error(
+                                file,
+                                item.span,
+                                "Team names a harness removed by a condition",
+                                format!("The team {label:?} names {name:?}, which its \"when\" removes."),
+                            )
+                            .with_context(format!("team {label:?}"))
+                            .with_hint("Remove it from the team, or keep the harness."),
+                        );
+                    }
+                }
+            }
+            continue;
+        }
+        if block.kind != "harness" {
+            continue;
+        }
+        let Some(parent) = block.assign("parent") else { continue };
+        let ExprKind::Str(parts) = &parent.value.kind else { continue };
+        let [StrPart::Lit(name)] = &parts[..] else { continue };
+        if removed(name, dropped) {
+            let label = block.label.clone().unwrap_or_default();
+            diags.push(
+                error(
+                    file,
+                    parent.value.span,
+                    "Parent removed by a condition",
+                    format!("The harness {label:?} has parent {name:?}, which its \"when\" removes."),
+                    &label,
+                )
+                .with_hint("Give this harness the same \"when\", or change its parent."),
+            );
+        }
+    }
+}
+
+fn error(file: &str, span: Span, summary: &str, detail: String, label: &str) -> Diagnostic {
+    Diagnostic::error(file, span, summary, detail).with_context(format!("harness {label:?}"))
+}
+
+/// A whole non-negative number written as a number, or None.
+fn whole(expr: &Expr) -> Option<u32> {
+    match expr.kind {
+        ExprKind::Num(n) if n >= 0.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => Some(n as u32),
+        _ => None,
+    }
+}
+
+fn stamp(file: &str, block: Block, diags: &mut Diagnostics) -> Vec<Block> {
+    let label = block.label.clone().unwrap_or_default();
+    let Some(count_assign) = block.assign("count") else {
+        reject_leftovers(file, &block, &label, diags);
+        let mut block = block;
+        block.body.retain(|st| !matches!(st, Stmt::Assign(a) if a.key == "when"));
+        return vec![block];
+    };
+    let span = count_assign.value.span;
+    let Some(count) = whole(&count_assign.value) else {
+        diags.push(
+            error(
+                file,
+                span,
+                "Invalid value",
+                "\"count\" must be a whole number, written as a number or as var.NAME.".to_owned(),
+                &label,
+            )
+            .with_hint("A variable used as a count needs type = \"number\"."),
+        );
+        return Vec::new();
+    };
+    if let Some(max_assign) = block.assign("count_max") {
+        match whole(&max_assign.value) {
+            Some(max) if count > max => {
+                diags.push(error(file, span, "Count above its limit", format!("\"count\" is {count}, above \"count_max\" {max}."), &label));
+                return Vec::new();
+            }
+            Some(_) => {}
+            None => {
+                diags.push(error(file, max_assign.value.span, "Invalid value", "\"count_max\" must be a whole number.".to_owned(), &label));
+                return Vec::new();
+            }
+        }
+    }
+    if count > MAX_COUNT {
+        diags.push(error(file, span, "Count too large", format!("\"count\" is {count}; one block stamps at most {MAX_COUNT} harnesses."), &label));
+        return Vec::new();
+    }
+    let mut stamped = Vec::with_capacity(count as usize);
+    for index in 1..=count {
+        let mut copy = block.clone();
+        copy.label = Some(format!("{label}-{index}"));
+        copy.body.retain(|st| !matches!(st, Stmt::Assign(a) if matches!(a.key.as_str(), "count" | "count_max" | "when")));
+        visit::walk_block(&mut Stamp { index, count }, &mut copy);
+        stamped.push(copy);
+    }
+    stamped
+}
+
+/// Puts `${index}` and `${count}` in as text.
+struct Stamp {
+    index: u32,
+    count: u32,
+}
+
+impl Visitor for Stamp {
+    fn visit_expr(&mut self, expr: &mut Expr) {
+        if let ExprKind::Str(parts) = &mut expr.kind {
+            let mut out: Vec<StrPart> = Vec::with_capacity(parts.len());
+            for part in std::mem::take(parts) {
+                let text = match &part {
+                    StrPart::Interp(path, _) => match Reference::parse(path) {
+                        Ok(Reference::Index) => Some(self.index.to_string()),
+                        Ok(Reference::Count) => Some(self.count.to_string()),
+                        _ => None,
+                    },
+                    StrPart::Lit(_) => None,
+                };
+                match (text, out.last_mut()) {
+                    (Some(text), Some(StrPart::Lit(prev))) => prev.push_str(&text),
+                    (Some(text), _) => out.push(StrPart::Lit(text)),
+                    (None, _) => match (part, out.last_mut()) {
+                        (StrPart::Lit(more), Some(StrPart::Lit(prev))) => prev.push_str(&more),
+                        (part, _) => out.push(part),
+                    },
+                }
+            }
+            *parts = out;
+        }
+        visit::walk_expr(self, expr);
+    }
+}
+
+/// Whether a harness stays: true without a `when`, else what its condition says.
+fn keep(file: &str, block: &Block, label: &str) -> Result<bool, Diagnostic> {
+    let Some(when) = block.assign("when") else {
+        return Ok(true);
+    };
+    let outcome = match &when.value.kind {
+        ExprKind::Cond(items) => evaluate(items),
+        _ => operand(&when.value).and_then(truth),
+    };
+    outcome.map_err(|reason| error(file, when.value.span, "Invalid condition", reason, label))
+}
+
+/// A value inside a condition.
+#[derive(Debug, Clone, PartialEq)]
+enum Val {
+    Bool(bool),
+    Num(f64),
+    Str(String),
+}
+
+/// An operand's value. `var.*` and `defaults.*` are already folded in by `resolve`; `env.NAME` is
+/// read now, as a string that is empty when the variable is unset.
+fn operand(expr: &Expr) -> Result<Val, String> {
+    match &expr.kind {
+        ExprKind::Bool(b) => Ok(Val::Bool(*b)),
+        ExprKind::Num(n) => Ok(Val::Num(*n)),
+        ExprKind::Str(parts) if parts.iter().all(|p| matches!(p, StrPart::Lit(_))) => Ok(Val::Str(
+            parts
+                .iter()
+                .map(|p| match p {
+                    StrPart::Lit(text) => text.as_str(),
+                    StrPart::Interp(..) => "",
+                })
+                .collect(),
+        )),
+        ExprKind::Ref(path) => match Reference::parse(path) {
+            Ok(Reference::Env(name)) => Ok(Val::Str(std::env::var(name).unwrap_or_default())),
+            _ => Err(format!("\"{}\" cannot be used in a condition; use var.NAME or env.NAME.", path.join("."))),
+        },
+        _ => Err("a condition takes references, strings, numbers and true/false.".to_owned()),
+    }
+}
+
+fn truth(value: Val) -> Result<bool, String> {
+    match value {
+        Val::Bool(b) => Ok(b),
+        Val::Str(s) if s == "true" => Ok(true),
+        Val::Str(s) if s == "false" || s.is_empty() => Ok(false),
+        Val::Str(s) => Err(format!("{s:?} is not true or false.")),
+        Val::Num(_) => Err("a number is not true or false.".to_owned()),
+    }
+}
+
+fn number(value: Val) -> Result<f64, String> {
+    match value {
+        Val::Num(n) => Ok(n),
+        Val::Str(s) => s.trim().parse().map_err(|_| format!("{s:?} is not a number.")),
+        Val::Bool(_) => Err("a bool is not a number.".to_owned()),
+    }
+}
+
+fn equal(a: Val, b: Val) -> Result<bool, String> {
+    Ok(match (a, b) {
+        (Val::Bool(x), Val::Bool(y)) => x == y,
+        (Val::Num(x), Val::Num(y)) => x == y,
+        (Val::Str(x), Val::Str(y)) => x == y,
+        (Val::Bool(x), Val::Str(s)) | (Val::Str(s), Val::Bool(x)) => x == truth(Val::Str(s))?,
+        (Val::Num(x), Val::Str(s)) | (Val::Str(s), Val::Num(x)) => x == number(Val::Str(s))?,
+        (Val::Num(_), Val::Bool(_)) | (Val::Bool(_), Val::Num(_)) => {
+            return Err("cannot compare a number with a bool.".to_owned());
+        }
+    })
+}
+
+/// Evaluates a postfix condition with one value stack: no recursion, one step per item.
+fn evaluate(items: &[CondItem]) -> Result<bool, String> {
+    let mut stack: Vec<Val> = Vec::new();
+    let broken = || "the condition is not well formed.".to_owned();
+    for item in items {
+        match item {
+            CondItem::Operand(expr) => stack.push(operand(expr)?),
+            CondItem::Op(CondOp::Not) => {
+                let a = truth(stack.pop().ok_or_else(broken)?)?;
+                stack.push(Val::Bool(!a));
+            }
+            CondItem::Op(op) => {
+                let b = stack.pop().ok_or_else(broken)?;
+                let a = stack.pop().ok_or_else(broken)?;
+                let result = match op {
+                    CondOp::Eq => equal(a, b)?,
+                    CondOp::Ne => !equal(a, b)?,
+                    CondOp::Lt => number(a)? < number(b)?,
+                    CondOp::Le => number(a)? <= number(b)?,
+                    CondOp::Gt => number(a)? > number(b)?,
+                    CondOp::Ge => number(a)? >= number(b)?,
+                    CondOp::And => truth(a)? & truth(b)?,
+                    CondOp::Or => truth(a)? | truth(b)?,
+                    CondOp::Not => unreachable!("handled above"),
+                };
+                stack.push(Val::Bool(result));
+            }
+        }
+    }
+    match (stack.pop(), stack.is_empty()) {
+        (Some(last), true) => truth(last),
+        _ => Err(broken()),
+    }
+}
+
+/// `${index}` and `${count}` mean something only in a block that stamps.
+struct Leftovers(Option<(String, Span)>);
+
+impl Visitor for Leftovers {
+    fn visit_expr(&mut self, expr: &mut Expr) {
+        if let ExprKind::Str(parts) = &expr.kind {
+            for part in parts {
+                if let StrPart::Interp(path, span) = part
+                    && matches!(Reference::parse(path), Ok(Reference::Index | Reference::Count))
+                    && self.0.is_none()
+                {
+                    self.0 = Some((path.join("."), *span));
+                }
+            }
+        }
+        visit::walk_expr(self, expr);
+    }
+}
+
+fn reject_leftovers(file: &str, block: &Block, label: &str, diags: &mut Diagnostics) {
+    let mut probe = Leftovers(None);
+    let mut copy = block.clone();
+    visit::walk_block(&mut probe, &mut copy);
+    if let Some((word, span)) = probe.0 {
+        diags.push(
+            error(
+                file,
+                span,
+                "Reference outside a replicated harness",
+                format!("\"${{{word}}}\" is only available in a harness with \"count\"."),
+                label,
+            )
+            .with_hint("Add count = N to this harness, or remove the reference."),
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::load::load_str;
+
+    /// A lead, a replicated worker block and a team that owns its whole tree. `worker` goes inside
+    /// the worker block, `lead` inside the lead block, `open_extra` inside the lead's `open`.
+    fn plan(worker: &str, lead: &str, open_extra: &str) -> String {
+        // `${index}` is only legal in a block that stamps.
+        let title = if worker.contains("count") { r#"title = "w ${index}/${count}""# } else { "" };
+        format!(
+            r#"battleplan 1
+variable "n" {{ type = "number" default = 3 }}
+variable "tier" {{ type = "string" default = "light" }}
+variable "review" {{ type = "bool" default = false }}
+provider "p" {{ type = "anthropic" }}
+model "m" {{ provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }}
+system_one {{ fallback = "m" }}
+harness "lead" {{ kind = "h1" role = "commander" model = "system-one" {lead} open {{ command = ["cat"] {open_extra} }} }}
+harness "worker" {{ kind = "h1" role = "worker" parent = "lead" model = "system-one" {worker} open {{ command = ["cat"] {title} }} }}
+team "default" {{ root = "lead" }}
+"#
+        )
+    }
+
+    fn load(src: &str, vars: &[(&str, &str)]) -> Result<crate::spec::Spec, String> {
+        let vars: BTreeMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        load_str("x.bp", src, &vars).map_err(|d| d.0.iter().map(|x| format!("{}: {}", x.summary, x.detail)).collect::<Vec<_>>().join("; "))
+    }
+
+    fn workers(spec: &crate::spec::Spec) -> Vec<String> {
+        spec.harnesses.iter().map(|h| h.name.clone()).filter(|n| n.starts_with("worker")).collect()
+    }
+
+    #[test]
+    fn count_stamps_numbered_harnesses_with_index_and_count() {
+        // (worker body, --var, expected worker labels)
+        let rows: [(&str, &[(&str, &str)], &[&str]); 4] = [
+            ("count = 3", &[], &["worker-1", "worker-2", "worker-3"]),
+            ("count = var.n", &[("n", "2")], &["worker-1", "worker-2"]),
+            ("count = 0", &[], &[]),
+            ("count = 2 count_max = 2", &[], &["worker-1", "worker-2"]),
+        ];
+        for (body, vars, want) in rows {
+            let spec = load(&plan(body, "", ""), vars).unwrap_or_else(|e| panic!("{body}: {e}"));
+            assert_eq!(workers(&spec), want, "{body}");
+            let team = &spec.teams[0].members;
+            assert!(want.iter().all(|w| team.iter().any(|m| m == w)), "the team owns the stamped tree: {team:?}");
+            for (i, name) in want.iter().enumerate() {
+                let title = spec.harness(name).unwrap().open.title.as_ref().unwrap().display();
+                assert_eq!(title, format!("w {}/{}", i + 1, want.len()), "{name}");
+            }
+            assert!(spec.harness("worker").is_none(), "the unstamped label does not exist");
+        }
+    }
+
+    #[test]
+    fn when_keeps_or_removes_a_harness_and_a_replicated_one_goes_whole() {
+        let none: &[(&str, &str)] = &[];
+        // (condition, --var, worker stays?)  defaults: n = 3, tier = "light", review = false
+        let rows: [(&str, &[(&str, &str)], bool); 20] = [
+            ("true", none, true),
+            ("false", none, false),
+            ("var.review", none, false),
+            ("var.review", &[("review", "true")], true),
+            ("!var.review", none, true),
+            ("var.tier == \"full\"", none, false),
+            ("var.tier == \"full\"", &[("tier", "full")], true),
+            ("var.tier != \"full\"", none, true),
+            ("var.n > 2", none, true),
+            ("var.n >= 4", none, false),
+            ("var.n < 3", none, false),
+            ("var.n <= 3", none, true),
+            ("var.n == 3", none, true),
+            ("!(var.n == 3)", none, false),
+            ("var.n > 2 && !var.review", none, true),
+            ("var.review || var.n == 3", none, true),
+            // && binds tighter than ||, and parentheses override it
+            ("true || false && false", none, true),
+            ("(true || false) && false", none, false),
+            ("((var.n > 1) && (var.tier == \"light\")) || var.review", none, true),
+            ("var.review == false", none, true),
+        ];
+        for (cond, vars, stays) in rows {
+            for body in [format!("when = {cond}"), format!("when = {cond} count = 2")] {
+                let spec = load(&plan(&body, "", ""), vars).unwrap_or_else(|e| panic!("{body}: {e}"));
+                let want = if !stays { 0 } else if body.contains("count") { 2 } else { 1 };
+                assert_eq!(workers(&spec).len(), want, "{body} {vars:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bad_counts_bad_conditions_and_stray_references_are_refused_with_a_reason() {
+        // (worker body, lead body, expected words in the error)
+        let rows: [(&str, &str, &str); 19] = [
+            ("count = 1.5", "", "Invalid value"),
+            ("count = \"3\"", "", "Invalid value"),
+            ("count = 9 count_max = 5", "", "Count above its limit"),
+            ("count = 1001", "", "Count too large"),
+            ("count = 2 count_max = \"x\"", "", "Invalid value"),
+            ("when = var.tier", "", "is not true or false"),
+            ("when = var.n == \"x\"", "", "is not a number"),
+            ("when = var.tier < 2", "", "is not a number"),
+            ("when = true == 1", "", "cannot compare a number with a bool"),
+            ("when = true &&", "", "Expected a value"),
+            ("when =", "", "Expected a value"),
+            ("when = (true", "", "Unclosed parenthesis"),
+            ("when = true )", "", "Expected"),
+            ("when = [true]", "", "Expected a value"),
+            ("when = var.n ==== 3", "", "Expected a value"),
+            ("when = harnesses.lead.model == \"x\"", "", "cannot be used in a condition"),
+            ("", "when = var.review", "Parent removed by a condition"),
+            ("when = var.review", "", ""),
+            ("", "when = var.review", "Team names a harness removed"),
+        ];
+        for (worker, lead, summary) in rows {
+            let result = load(&plan(worker, lead, ""), &[]);
+            if summary.is_empty() {
+                // a removed leaf harness leaves nothing dangling.
+                assert!(result.is_ok(), "{worker} / {lead}: {result:?}");
+            } else {
+                let err = result.expect_err(worker);
+                assert!(err.contains(summary), "{worker} / {lead}: {err}");
+            }
+        }
+        // `${index}` and `${count}` outside a block that stamps are refused, wherever they are.
+        let stray = plan("", "", r#"title = "${index}""#);
+        assert!(load(&stray, &[]).expect_err("stray").contains("Reference outside a replicated harness"));
+        // the paren cap: 32 levels parse, 33 do not.
+        let nested = |depth: usize| format!("when = {}true{}", "(".repeat(depth), ")".repeat(depth));
+        assert!(load(&plan(&nested(32), "", ""), &[]).is_ok());
+        assert!(load(&plan(&nested(33), "", ""), &[]).expect_err("33").contains("Nesting too deep"));
+        // a reference to a stamped label is accepted when it exists, and refused when it does not.
+        let env = |label: &str| plan("count = 2", "", &format!("env = {{ M = \"${{harnesses.{label}.model}}\" }}"));
+        assert!(load(&env("worker-2"), &[]).is_ok());
+        assert!(load(&env("worker-3"), &[]).is_err());
+    }
+
+    #[test]
+    fn conditions_format_canonically_and_idempotently() {
+        let rows = [
+            ("var.n>2&&!var.review", "var.n > 2 && !var.review"),
+            ("( var.n > 2 )", "var.n > 2"),
+            ("!(var.review||var.tier==\"x\")", "!(var.review || var.tier == \"x\")"),
+            ("(true||false)&&false", "(true || false) && false"),
+            ("true||(false&&false)", "true || false && false"),
+            ("((true))", "true"),
+        ];
+        for (written, canonical) in rows {
+            let src = format!("battleplan 1\nharness \"h\" {{\n  when = {written}\n}}\n");
+            let once = crate::cli::format_source("x.bp", &src).unwrap_or_else(|e| panic!("{written}: {e}"));
+            assert!(once.contains(&format!("when = {canonical}\n")), "{written} -> {once}");
+            assert_eq!(crate::cli::format_source("x.bp", &once).unwrap(), once, "{written} is not stable");
+        }
+    }
+}

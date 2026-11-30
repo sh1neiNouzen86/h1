@@ -103,6 +103,7 @@ fn expr_text(expr: &Expr, level: usize) -> String {
         ExprKind::Bool(b) => b.to_string(),
         ExprKind::Null => "null".to_string(),
         ExprKind::Ref(path) => path.join("."),
+        ExprKind::Cond(items) => cond_text(items, level),
         ExprKind::List(items) => {
             if items.is_empty() {
                 return "[]".to_string();
@@ -138,6 +139,32 @@ fn expr_text(expr: &Expr, level: usize) -> String {
     }
 }
 
+/// A postfix condition back to infix text, with the fewest parentheses that keep its meaning.
+/// One explicit stack of (text, how tightly the text binds); no recursion.
+fn cond_text(items: &[crate::ast::CondItem], level: usize) -> String {
+    use crate::ast::CondItem;
+    const ATOM: u8 = 9;
+    let mut stack: Vec<(String, u8)> = Vec::new();
+    for item in items {
+        match item {
+            CondItem::Operand(expr) => stack.push((expr_text(expr, level), ATOM)),
+            CondItem::Op(op) if op.precedence() == crate::ast::CondOp::Not.precedence() => {
+                let (text, strength) = stack.pop().unwrap_or_default();
+                let text = if strength < ATOM { format!("({text})") } else { text };
+                stack.push((format!("!{text}"), op.precedence()));
+            }
+            CondItem::Op(op) => {
+                let (right, right_strength) = stack.pop().unwrap_or_default();
+                let (left, left_strength) = stack.pop().unwrap_or_default();
+                let left = if left_strength < op.precedence() { format!("({left})") } else { left };
+                let right = if right_strength <= op.precedence() { format!("({right})") } else { right };
+                stack.push((format!("{left} {} {right}", op.text()), op.precedence()));
+            }
+        }
+    }
+    stack.pop().map(|(text, _)| text).unwrap_or_default()
+}
+
 /// Can this value be rendered on one line? Strings with newlines and
 /// non-empty maps cannot.
 fn inlineable(expr: &Expr) -> bool {
@@ -145,7 +172,7 @@ fn inlineable(expr: &Expr) -> bool {
         ExprKind::Str(parts) => parts
             .iter()
             .all(|part| !matches!(part, StrPart::Lit(text) if text.contains('\n'))),
-        ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Null | ExprKind::Ref(_) => true,
+        ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Null | ExprKind::Ref(_) | ExprKind::Cond(_) => true,
         ExprKind::List(items) => items.iter().all(inlineable),
         ExprKind::Map(entries) => entries.is_empty(),
     }

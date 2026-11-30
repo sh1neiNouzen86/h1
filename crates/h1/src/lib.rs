@@ -791,6 +791,16 @@ fn alloc_resource(args: AllocArgs) -> Result<i32> {
             return Ok(2);
         }
     };
+    if kind == resources::Kind::Port
+        && let Ok(port) = args.value.trim().parse::<u16>()
+        && let Some(owner) = portcmd::claimed_by_other(port, &args.run)
+    {
+        eprintln!(
+            "alloc: port {port} is already claimed by run {owner}; use `h1 ports alloc --run {}` to get a free one",
+            args.run
+        );
+        return Ok(1);
+    }
     let value = resources::absolute_value(kind, &args.value, &env::current_dir()?);
     let record = resources::alloc(&session::session_dir(), kind, &value, &args.run)?;
     println!(

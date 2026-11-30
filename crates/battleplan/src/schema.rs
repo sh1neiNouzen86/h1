@@ -260,7 +260,8 @@ fn interp_part(
             Some(Part::Vault(vault, secret))
         }
         // `var.*` is gone after resolve; anything else is not a reference form this position accepts.
-        Ok(Reference::Var(_) | Reference::Defaults(_)) | Err(_) => {
+        Ok(Reference::Var(_) | Reference::Defaults(_) | Reference::Index | Reference::Count)
+        | Err(_) => {
             cx.err(
                 span,
                 "Unsupported reference",
@@ -469,6 +470,16 @@ fn json_value(cx: &mut Cx, e: &Expr, key: &str, ctx: &str) -> Option<serde_json:
                 map.insert(en.key.clone(), v);
             }
             Some(serde_json::Value::Object(map))
+        }
+        ExprKind::Cond(_) => {
+            cx.err(
+                e.span,
+                "Unexpected condition",
+                format!("The argument \"{key}\" takes a value, not a condition; conditions are only valid as \"when\"."),
+                Some(ctx),
+                None,
+            );
+            None
         }
         ExprKind::Ref(_) => {
             cx.late_bound(e.span, key, ctx);

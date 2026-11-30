@@ -122,9 +122,13 @@ pub fn log_says_done(log_tail: &str) -> bool {
 /// `api` or `proxy` (any case). Whole words only, so "capital" or "rapid" never count, and both
 /// on one line, so an unrelated error elsewhere on screen cannot trigger a renewal.
 fn is_api_error_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    // A proxy that reports its own failure without an `Error:` prefix (seen: "Muse communication failed").
+    if lower.contains("communication failed") {
+        return true;
+    }
     line.contains("Error:")
-        && line
-            .to_lowercase()
+        && lower
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| word == "api" || word == "proxy")
 }
@@ -529,11 +533,15 @@ mod tests {
         assert_eq!(classify(&obs, &Policy::default()), Verdict::Active);
         obs.screen = "rapid progress, Error: none";
         assert_eq!(classify(&obs, &Policy::default()), Verdict::Active);
-        obs.screen = "API Error: 529 overloaded";
-        assert_eq!(
-            classify(&obs, &Policy::default()),
-            Verdict::Failed(FailReason::ApiError)
-        );
+        // the proxy's own wording counts too, without the `Error:` prefix.
+        for text in ["API Error: 529 overloaded", "Muse communication failed", "  muse Communication Failed (retrying)"] {
+            obs.screen = text;
+            assert_eq!(
+                classify(&obs, &Policy::default()),
+                Verdict::Failed(FailReason::ApiError),
+                "{text}"
+            );
+        }
     }
 
     #[test]

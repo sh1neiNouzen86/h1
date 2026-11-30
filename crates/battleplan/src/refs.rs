@@ -30,6 +30,10 @@ pub enum Reference {
     HarnessModel(String),
     /// `harnesses.<label>.model_id`: the bare model id
     HarnessModelId(String),
+    /// `index`: the 1-based position of a stamped harness (only inside a harness with `count`)
+    Index,
+    /// `count`: how many harnesses the block stamped (only inside a harness with `count`)
+    Count,
 }
 
 /// When a reference gets its value.
@@ -75,6 +79,8 @@ impl Reference {
                 vault: word(1),
                 key: word(2),
             }),
+            (Some("index"), 1) => Ok(Reference::Index),
+            (Some("count"), 1) => Ok(Reference::Count),
             (Some("harnesses"), 3) if path[2] == "model" => Ok(Reference::HarnessModel(word(1))),
             (Some("harnesses"), 3) if path[2] == "model_id" => {
                 Ok(Reference::HarnessModelId(word(1)))
@@ -87,7 +93,9 @@ impl Reference {
 
     pub fn stage(&self) -> Stage {
         match self {
-            Reference::Var(_) | Reference::Defaults(_) => Stage::Compile,
+            Reference::Var(_) | Reference::Defaults(_) | Reference::Index | Reference::Count => {
+                Stage::Compile
+            }
             Reference::HarnessModel(_) | Reference::HarnessModelId(_) => Stage::Plan,
             Reference::Env(_) | Reference::Vault { .. } => Stage::Apply,
         }
@@ -102,6 +110,8 @@ impl Reference {
             Reference::Vault { vault, key } => vec!["vault".into(), vault.clone(), key.clone()],
             Reference::HarnessModel(h) => vec!["harnesses".into(), h.clone(), "model".into()],
             Reference::HarnessModelId(h) => vec!["harnesses".into(), h.clone(), "model_id".into()],
+            Reference::Index => vec!["index".into()],
+            Reference::Count => vec!["count".into()],
         }
     }
 }

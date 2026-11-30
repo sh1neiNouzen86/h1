@@ -1,6 +1,15 @@
 # Battleplan: replicas, conditions and lifecycle hooks (P1)
 
-State: **Proposed.** Nothing here is implemented. This spec fixes the design so the work can be split and tested.
+State: **Phase 1 implemented** (`count`, `${index}`/`${count}`, static `when` on harnesses; acceptance A and B pass in `crates/h1/tests/replicas_cli.rs`). Phases 2 and 3 (lifecycle hooks, runtime conditions) are proposed only. Reference: `crates/h1/docs/battleplan.md`, "Replicas and conditions".
+
+Decisions made while building phase 1, where the text below was open or wrong:
+
+- Stamped labels are always `<name>-<i>`, also for `count = 1`; naming the unstamped block is an error (the generic unknown-harness error), not a special case.
+- `${name}`, `${role}` and `${parent}` are **not** existing features, despite what section 1 says; phase 1 does not add them.
+- `env.NAME` in a `when` is read at load time, as a string (empty when unset).
+- A cap of 1000 harnesses per block, a nesting cap of 64 for blocks and values, and 32 for parentheses, all enforced at parse or load time.
+- Team globs are the existing `include`/`exclude`; a team without `members` owns its whole tree, which is how a stamped fleet joins it.
+- Not done in phase 1: `group`, `when` on hook steps, the budget counting of expanded sessions beyond `max_sessions`, and the 1000-link `extends`/`parent` chain test (acceptance H).
 
 ## Problem
 

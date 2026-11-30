@@ -44,6 +44,13 @@ pub fn walk_expr<V: Visitor + ?Sized>(v: &mut V, e: &mut Expr) {
                 v.visit_assign(a);
             }
         }
+        ExprKind::Cond(items) => {
+            for item in items {
+                if let crate::ast::CondItem::Operand(operand) = item {
+                    v.visit_expr(operand);
+                }
+            }
+        }
         _ => {}
     }
 }

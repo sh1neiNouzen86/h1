@@ -15,7 +15,11 @@ pub fn load_str(
     let file = crate::parser::parse(name, src)?;
     let scope = crate::scope::Scope::build(&file);
     let resolved = crate::resolve::resolve(file, overrides, &scope)?;
-    crate::schema::build(&resolved, &scope)
+    // `count` is a plain number once `var.*` is folded in: stamp the replicas, then take the scope
+    // of what was actually stamped.
+    let expanded = crate::expand::expand(resolved)?;
+    let scope = crate::scope::Scope::build(&expanded);
+    crate::schema::build(&expanded, &scope)
 }
 
 /// Reads `path` and runs [`load_str`]. The error message is the rendered, Terraform-style text.

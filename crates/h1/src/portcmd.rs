@@ -67,6 +67,15 @@ fn claims() -> BTreeMap<u16, Vec<String>> {
     map
 }
 
+/// The run that already claimed `port`, if it is a different run than `run`. A run claiming its own
+/// port again is fine; two runs claiming one port is the collision `h1 alloc port` must refuse.
+pub(crate) fn claimed_by_other(port: u16, run: &str) -> Option<String> {
+    claims()
+        .remove(&port)?
+        .into_iter()
+        .find(|owner| owner != run)
+}
+
 fn parse_range(text: &str) -> Result<RangeInclusive<u16>> {
     let Some((low, high)) = text.split_once('-') else {
         bail!("range {text:?} must look like LOW-HIGH, for example 3000-3999");
