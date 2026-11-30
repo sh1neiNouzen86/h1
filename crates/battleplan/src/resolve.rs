@@ -634,7 +634,9 @@ mod tests {
     }
 
     #[test]
-    fn default_used_and_bare_ref_replaced() {
+    fn variables_defaults_and_overrides() {
+        // was: default_used_and_bare_ref_replaced
+        {
         let f = file(vec![
             var_block("work_dir", Some("string"), Some(s("./work")), 2),
             assign("cwd", reff(&["var", "work_dir"], 6, 9), 6),
@@ -645,9 +647,8 @@ mod tests {
             ExprKind::Str(vec![StrPart::Lit("./work".into())])
         );
     }
-
-    #[test]
-    fn override_replaces_default_in_block_and_at_use_sites() {
+        // was: override_replaces_default_in_block_and_at_use_sites
+        {
         let f = file(vec![
             var_block("work_dir", Some("string"), Some(s("./work")), 2),
             assign("cwd", reff(&["var", "work_dir"], 6, 9), 6),
@@ -662,10 +663,13 @@ mod tests {
             var.assign("default").unwrap().value.kind,
             ExprKind::Str(vec![StrPart::Lit("/tmp/wd".into())])
         );
+        }
     }
 
     #[test]
-    fn missing_variable_value_names_var_flag() {
+    fn variable_value_errors() {
+        // was: missing_variable_value_names_var_flag
+        {
         let f = file(vec![var_block("work_dir", Some("string"), None, 3)]);
         let d = err_diags(resolve(f, &BTreeMap::new()));
         assert_eq!(d.0.len(), 1);
@@ -679,9 +683,8 @@ mod tests {
         assert_eq!(d.0[0].context.as_deref(), Some("variable \"work_dir\""));
         assert_eq!(d.0[0].file, "team.bp");
     }
-
-    #[test]
-    fn unknown_override_is_an_error_with_hint() {
+        // was: unknown_override_is_an_error_with_hint
+        {
         let f = file(vec![var_block(
             "work_dir",
             Some("string"),
@@ -692,10 +695,13 @@ mod tests {
         assert_eq!(d.0.len(), 1);
         assert_eq!(d.0[0].summary, "Unknown variable");
         assert_eq!(d.0[0].hint.as_deref(), Some("Did you mean \"work_dir\"?"));
+        }
     }
 
     #[test]
-    fn override_parsed_as_number() {
+    fn value_substitution_number_and_string() {
+        // was: override_parsed_as_number
+        {
         let f = file(vec![
             var_block("count", Some("number"), Some(num(1.0)), 2),
             assign("n", reff(&["var", "count"], 6, 5), 6),
@@ -703,9 +709,8 @@ mod tests {
         let out = resolve(f, &overrides(&[("count", "42")])).expect("resolves");
         assert_eq!(top_assign(&out, "n").value.kind, ExprKind::Num(42.0));
     }
-
-    #[test]
-    fn string_splice_merges_literal_parts() {
+        // was: string_splice_merges_literal_parts
+        {
         let f = file(vec![
             var_block("root", Some("string"), Some(s("/srv")), 2),
             assign("cwd", interp_str("", &["var", "root"], "/app", 6), 6),
@@ -715,10 +720,13 @@ mod tests {
             top_assign(&out, "cwd").value.kind,
             ExprKind::Str(vec![StrPart::Lit("/srv/app".into())])
         );
+        }
     }
 
     #[test]
-    fn list_variable_in_string_is_invalid_interpolation() {
+    fn list_variable_interpolation_and_bare_ref() {
+        // was: list_variable_in_string_is_invalid_interpolation
+        {
         let f = file(vec![
             var_block(
                 "items",
@@ -736,9 +744,8 @@ mod tests {
         assert_eq!(d.0[0].summary, "Invalid interpolation");
         assert_eq!(d.0[0].line, 7);
     }
-
-    #[test]
-    fn bare_ref_to_list_variable_replaces_with_list() {
+        // was: bare_ref_to_list_variable_replaces_with_list
+        {
         let list = Expr {
             kind: ExprKind::List(vec![s("a"), s("b")]),
             span: sp(4, 1),
@@ -752,6 +759,7 @@ mod tests {
             top_assign(&out, "x").value.kind,
             ExprKind::List(vec![s("a"), s("b")])
         );
+        }
     }
 
     #[test]
@@ -774,7 +782,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_variable_reference_errors_with_hint_and_valid_forms() {
+    fn unknown_reference_errors() {
+        // was: unknown_variable_reference_errors_with_hint_and_valid_forms
+        {
         let f = file(vec![
             var_block("work_dir", Some("string"), Some(s("./w")), 2),
             assign("cwd", reff(&["var", "workdir"], 6, 9), 6),
@@ -786,9 +796,8 @@ mod tests {
         assert!(d.0[0].detail.contains("var.<name>") && d.0[0].detail.contains("env.<NAME>"));
         assert_eq!((d.0[0].line, d.0[0].col), (6, 9));
     }
-
-    #[test]
-    fn all_errors_are_collected() {
+        // was: all_errors_are_collected
+        {
         let f = file(vec![
             assign("a", reff(&["var", "nope1"], 3, 5), 3),
             assign("b", reff(&["foo", "bar"], 4, 5), 4),
@@ -797,6 +806,7 @@ mod tests {
         let d = err_diags(resolve(f, &BTreeMap::new()));
         assert_eq!(d.0.len(), 3);
         assert!(d.0.iter().all(|x| x.summary == "Unknown reference"));
+        }
     }
 
     #[test]

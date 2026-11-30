@@ -40,14 +40,15 @@ mod tests {
     }
 
     #[test]
-    fn load_str_returns_parse_diagnostics_first() {
+    fn load_str_diagnostics_and_canonical() {
+        // was: load_str_returns_parse_diagnostics_first
+        {
         let d = load_str("x.bp", "battleplan 2\n", &no_overrides()).unwrap_err();
         assert!(!d.0.is_empty());
         assert_eq!(d.0[0].file, "x.bp");
-    }
-
-    #[test]
-    fn load_str_canonical_succeeds_once_schema_lands() {
+        }
+        // was: load_str_canonical_succeeds_once_schema_lands
+        {
         let src = include_str!("../tests/fixtures/canonical.bp");
         let spec = load_str("canonical.bp", src, &no_overrides()).expect("canonical must load");
         assert_eq!(spec.version, 1);
@@ -125,6 +126,7 @@ mod tests {
         assert!(spec.teams[0].graph);
         assert!(spec.workflows.is_empty());
         assert!(spec.outputs.is_empty());
+        }
     }
 
     fn err_diags(src: &str) -> crate::diag::Diagnostics {
@@ -132,20 +134,22 @@ mod tests {
     }
 
     #[test]
-    fn negative_unknown_block_kind() {
+    fn negative_and_missing_file_errors() {
+        // was: negative_unknown_block_kind
+        {
         let d = err_diags("battleplan 1\nbogus \"x\" {\n}\n");
         assert!(
             d.0.iter().any(|x| x.summary == "Unknown block kind"),
             "{d:?}"
         );
-    }
-
-    #[test]
-    fn load_file_missing_file_names_the_path() {
+        }
+        // was: load_file_missing_file_names_the_path
+        {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("nope.bp");
         let err = load_file(&path, &no_overrides()).unwrap_err();
         assert!(err.to_string().contains("nope.bp"), "error: {err}");
+        }
     }
 
     const POOLED: &str = r#"battleplan 1
@@ -165,7 +169,9 @@ team "t" { root = "boss" }
 "#;
 
     #[test]
-    fn pool_expands_into_team_members_from_the_prototype() {
+    fn prototype_expansion_and_merging() {
+        // was: pool_expands_into_team_members_from_the_prototype
+        {
         let spec = load_str("p.bp", POOLED, &no_overrides()).expect("loads");
         let w2 = spec.harness("workers-2").expect("member 2");
         assert_eq!(w2.parent.as_deref(), Some("boss"));
@@ -175,16 +181,16 @@ team "t" { root = "boss" }
             vec!["workers-1", "workers-2"]
         );
         assert_eq!(spec.pools[0].max, Some(4));
-    }
-
-    #[test]
-    fn harness_open_merges_with_prototype_open() {
+        }
+        // was: harness_open_merges_with_prototype_open
+        {
         let spec = load_str("p.bp", POOLED, &no_overrides()).expect("loads");
         let open = &spec.harness("scout").unwrap().open;
         assert_eq!(open.command.len(), 1);
         assert!(open.detached);
         assert!(open.title.is_some());
         assert_eq!(spec.asks, vec![("scout".to_string(), "ask".to_string())]);
+        }
     }
 
     #[test]

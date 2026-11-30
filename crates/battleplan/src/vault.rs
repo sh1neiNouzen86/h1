@@ -768,6 +768,8 @@ mod tests {
 
     #[test]
     fn dotenv_parsing_handles_quotes_comments_and_export() {
+        // was: dotenv_parsing_handles_quotes_comments_and_export
+        {
         let m = parse_dotenv(
             "# c\nA=1\nexport B = two words # note\nC=\"x\\ny\\\"z\"\nD='raw $HOME #not'\nbad line\n=nokey\nE=\n",
         );
@@ -777,6 +779,7 @@ mod tests {
         assert_eq!(m["D"], "raw $HOME #not");
         assert_eq!(m["E"], "");
         assert!(!m.contains_key("bad line"));
+        }
     }
 
     #[test]
@@ -789,7 +792,9 @@ mod tests {
     }
 
     #[test]
-    fn dotenv_vault_reads_relative_to_the_battleplan_directory() {
+    fn dotenv_and_env_vault_reads() {
+        // was: dotenv_vault_reads_relative_to_the_battleplan_directory
+        {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("fleet.env"), "TOKEN=s3cret-token\n").unwrap();
         let mut v = vault("dotenv");
@@ -799,10 +804,9 @@ mod tests {
         let vaults = Vaults::new(&vs, dir.path().to_path_buf(), &env);
         assert_eq!(vaults.get("v", "TOKEN").unwrap(), "s3cret-token");
         assert_eq!(vaults.values(), vec!["s3cret-token".to_owned()]);
-    }
-
-    #[test]
-    fn env_vault_reads_the_environment_and_secrets_map_renames_keys() {
+        }
+        // was: env_vault_reads_the_environment_and_secrets_map_renames_keys
+        {
         let mut v = vault("env");
         v.secrets = vec![("API".into(), "REAL_NAME".into())];
         let vs = [v];
@@ -815,10 +819,13 @@ mod tests {
                 .unwrap_err()
                 .contains("OTHER is not set")
         );
+        }
     }
 
     #[test]
-    fn command_vault_substitutes_ref_and_key_and_trims_the_newline() {
+    fn command_vault_substitution_and_timeout() {
+        // was: command_vault_substitutes_ref_and_key_and_trims_the_newline
+        {
         let mut v = vault("command");
         v.command = vec![
             "sh".into(),
@@ -832,10 +839,9 @@ mod tests {
         let env = |_: &str| None;
         let vaults = Vaults::new(&vs, PathBuf::from("."), &env);
         assert_eq!(vaults.get("v", "K").unwrap(), "the-ref:K");
-    }
-
-    #[test]
-    fn command_vault_times_out() {
+        }
+        // was: command_vault_times_out
+        {
         let mut v = vault("command");
         v.command = vec!["sleep".into(), "5".into()];
         let vs = [v];
@@ -845,6 +851,7 @@ mod tests {
             .get("v", "K")
             .unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
+        }
     }
 
     #[test]

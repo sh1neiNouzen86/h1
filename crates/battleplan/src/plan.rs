@@ -731,67 +731,119 @@ mod tests {
     }
 
     #[test]
-    fn prefix_applies_to_names_parent_and_root() {
-        let (s, r) = basic();
-        let o = PlanOpts {
-            prefix: Some("gl".to_owned()),
-            ..opts()
-        };
-        let plan = build(&s, "default", &r, &o).unwrap();
-        assert_eq!(plan.root, "gl-commander");
-        assert_eq!(plan.steps[1].name, "gl-builder");
-        assert_eq!(plan.steps[1].parent.as_deref(), Some("gl-commander"));
-        assert!(displays(&plan.steps[1]).contains(&"gl-builder".to_owned()));
+    fn prefix_and_detached_opts() {
+        // was: prefix_applies_to_names_parent_and_root
+        {
+            let (s, r) = basic();
+            let o = PlanOpts {
+                prefix: Some("gl".to_owned()),
+                ..opts()
+            };
+            let plan = build(&s, "default", &r, &o).unwrap();
+            assert_eq!(plan.root, "gl-commander");
+            assert_eq!(plan.steps[1].name, "gl-builder");
+            assert_eq!(plan.steps[1].parent.as_deref(), Some("gl-commander"));
+            assert!(displays(&plan.steps[1]).contains(&"gl-builder".to_owned()));
+        }
+        // was: detached_from_opts
+        {
+            let (s, r) = basic();
+            let o = PlanOpts {
+                detached: true,
+                ..opts()
+            };
+            let plan = build(&s, "default", &r, &o).unwrap();
+            assert!(
+                plan.steps
+                    .iter()
+                    .all(|step| displays(step).contains(&"--detached".to_owned()))
+            );
+        }
     }
 
     #[test]
-    fn edges_parent_first_then_member() {
-        let s = spec(
-            vec![
-                harness("commander", "commander", None, 10),
-                harness("builder", "worker", Some("commander"), 20),
-                harness("scout", "worker", None, 30),
-            ],
-            team("commander", &["builder", "scout"]),
-        );
-        let plan = build(
-            &s,
-            "default",
-            &resolved(&["commander", "builder", "scout"]),
-            &opts(),
-        )
-        .unwrap();
-        assert_eq!(
-            plan.edges,
-            vec![
-                Edge {
-                    from: "commander".to_owned(),
-                    to: "builder".to_owned(),
-                    kind: EdgeKind::Parent
-                },
-                Edge {
-                    from: "commander".to_owned(),
-                    to: "scout".to_owned(),
-                    kind: EdgeKind::Member
-                },
-            ]
-        );
+    fn edges_and_ordering() {
+        // was: edges_parent_first_then_member
+        {
+            let s = spec(
+                vec![
+                    harness("commander", "commander", None, 10),
+                    harness("builder", "worker", Some("commander"), 20),
+                    harness("scout", "worker", None, 30),
+                ],
+                team("commander", &["builder", "scout"]),
+            );
+            let plan = build(
+                &s,
+                "default",
+                &resolved(&["commander", "builder", "scout"]),
+                &opts(),
+            )
+            .unwrap();
+            assert_eq!(
+                plan.edges,
+                vec![
+                    Edge {
+                        from: "commander".to_owned(),
+                        to: "builder".to_owned(),
+                        kind: EdgeKind::Parent
+                    },
+                    Edge {
+                        from: "commander".to_owned(),
+                        to: "scout".to_owned(),
+                        kind: EdgeKind::Member
+                    },
+                ]
+            );
+        }
+        // was: topo_children_declared_before_parents
+        {
+            let s = spec(
+                vec![
+                    harness("builder", "worker", Some("commander"), 20),
+                    harness("commander", "commander", None, 10),
+                ],
+                team("commander", &["builder"]),
+            );
+            let plan = build(&s, "default", &resolved(&["commander", "builder"]), &opts()).unwrap();
+            assert_eq!(
+                plan.steps
+                    .iter()
+                    .map(|s| s.harness.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["commander", "builder"]
+            );
+        }
+        // was: three_level_chain_orders_and_edges
+        {
+            let s = spec(
+                vec![
+                    harness("worker", "worker", Some("mgr"), 30),
+                    harness("mgr", "manager", Some("commander"), 20),
+                    harness("commander", "commander", None, 10),
+                ],
+                team("commander", &["mgr", "worker"]),
+            );
+            let plan = build(
+                &s,
+                "default",
+                &resolved(&["commander", "mgr", "worker"]),
+                &opts(),
+            )
+            .unwrap();
+            assert_eq!(
+                plan.steps
+                    .iter()
+                    .map(|s| s.harness.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["commander", "mgr", "worker"]
+            );
+            assert_eq!(plan.steps[2].parent.as_deref(), Some("mgr"));
+            assert_eq!(plan.edges.len(), 2);
+            assert!(plan.edges.iter().all(|e| e.kind == EdgeKind::Parent));
+        }
     }
 
-    #[test]
-    fn detached_from_opts() {
-        let (s, r) = basic();
-        let o = PlanOpts {
-            detached: true,
-            ..opts()
-        };
-        let plan = build(&s, "default", &r, &o).unwrap();
-        assert!(
-            plan.steps
-                .iter()
-                .all(|step| displays(step).contains(&"--detached".to_owned()))
-        );
-    }
 
     fn manual_step(argv: Vec<Templ>) -> OpenStep {
         OpenStep {
@@ -805,146 +857,106 @@ mod tests {
     }
 
     #[test]
-    fn render_expands_env() {
-        let step = manual_step(vec![Templ(vec![
-            Part::Lit("KEY=".to_owned()),
-            Part::Env("SECRET".to_owned()),
-        ])]);
-        let ctx = RenderCtx {
-            env: &|name| (name == "SECRET").then(|| "s3cr3t".to_owned()),
-            model: &|_| None,
-            vault: &|_, _| Err("no vault".to_owned()),
-        };
-        assert_eq!(step.render(&ctx).unwrap(), strings(&["KEY=s3cr3t"]));
+    fn render_env() {
+        // was: render_expands_env
+        {
+            let step = manual_step(vec![Templ(vec![
+                Part::Lit("KEY=".to_owned()),
+                Part::Env("SECRET".to_owned()),
+            ])]);
+            let ctx = RenderCtx {
+                env: &|name| (name == "SECRET").then(|| "s3cr3t".to_owned()),
+                model: &|_| None,
+                vault: &|_, _| Err("no vault".to_owned()),
+            };
+            assert_eq!(step.render(&ctx).unwrap(), strings(&["KEY=s3cr3t"]));
+        }
+        // was: render_missing_env_errors_and_names_it
+        {
+            let step = manual_step(vec![Templ(vec![Part::Env("SECRET".to_owned())])]);
+            let ctx = RenderCtx {
+                env: &|_| None,
+                model: &|_| None,
+                vault: &|_, _| Err("no vault".to_owned()),
+            };
+            let err = step.render(&ctx).unwrap_err();
+            assert!(err.contains("SECRET"), "{err}");
+        }
     }
 
-    #[test]
-    fn render_missing_env_errors_and_names_it() {
-        let step = manual_step(vec![Templ(vec![Part::Env("SECRET".to_owned())])]);
-        let ctx = RenderCtx {
-            env: &|_| None,
-            model: &|_| None,
-            vault: &|_, _| Err("no vault".to_owned()),
-        };
-        let err = step.render(&ctx).unwrap_err();
-        assert!(err.contains("SECRET"), "{err}");
-    }
+
+
 
     #[test]
-    fn topo_children_declared_before_parents() {
-        let s = spec(
-            vec![
-                harness("builder", "worker", Some("commander"), 20),
-                harness("commander", "commander", None, 10),
-            ],
-            team("commander", &["builder"]),
-        );
-        let plan = build(&s, "default", &resolved(&["commander", "builder"]), &opts()).unwrap();
-        assert_eq!(
-            plan.steps
-                .iter()
-                .map(|s| s.harness.as_str())
-                .collect::<Vec<_>>(),
-            vec!["commander", "builder"]
-        );
+    fn build_errors() {
+        // was: parent_outside_team_is_an_error
+        {
+            let s = spec(
+                vec![
+                    harness("commander", "commander", None, 10),
+                    harness("builder", "worker", Some("outsider"), 20),
+                    harness("outsider", "worker", None, 30),
+                ],
+                team("commander", &["builder"]),
+            );
+            let text = err_text(build(
+                &s,
+                "default",
+                &resolved(&["commander", "builder", "outsider"]),
+                &opts(),
+            ));
+            assert!(
+                text.contains("builder") && text.contains("outsider"),
+                "{text}"
+            );
+        }
+        // was: parent_cycle_is_an_error
+        {
+            let s = spec(
+                vec![
+                    harness("a", "commander", Some("b"), 10),
+                    harness("b", "worker", Some("a"), 20),
+                ],
+                team("a", &["b"]),
+            );
+            let text = err_text(build(&s, "default", &resolved(&["a", "b"]), &opts()));
+            assert!(text.contains("cycle"), "{text}");
+        }
+        // was: wrong_kind_is_an_error
+        {
+            let (mut s, r) = basic();
+            s.harnesses[1].kind = "shell".to_owned();
+            let text = err_text(build(&s, "default", &r, &opts()));
+            assert!(text.contains("shell") && text.contains("builder"), "{text}");
+        }
+        // was: name_too_long_is_an_error
+        {
+            let long = "a".repeat(41);
+            let s = spec(
+                vec![harness(&long, "commander", None, 10)],
+                team(&long, &[]),
+            );
+            let text = err_text(build(&s, "default", &resolved(&[&long]), &opts()));
+            assert!(text.contains("40"), "{text}");
+        }
+        // was: unknown_team_lists_defined_teams
+        {
+            let (s, r) = basic();
+            let text = err_text(build(&s, "nope", &r, &opts()));
+            assert!(text.contains("nope") && text.contains("default"), "{text}");
+        }
+        // was: missing_resolved_model_is_an_error
+        {
+            let (s, _) = basic();
+            let text = err_text(build(&s, "default", &resolved(&["commander"]), &opts()));
+            assert!(text.contains("builder"), "{text}");
+        }
     }
 
-    #[test]
-    fn three_level_chain_orders_and_edges() {
-        let s = spec(
-            vec![
-                harness("worker", "worker", Some("mgr"), 30),
-                harness("mgr", "manager", Some("commander"), 20),
-                harness("commander", "commander", None, 10),
-            ],
-            team("commander", &["mgr", "worker"]),
-        );
-        let plan = build(
-            &s,
-            "default",
-            &resolved(&["commander", "mgr", "worker"]),
-            &opts(),
-        )
-        .unwrap();
-        assert_eq!(
-            plan.steps
-                .iter()
-                .map(|s| s.harness.as_str())
-                .collect::<Vec<_>>(),
-            vec!["commander", "mgr", "worker"]
-        );
-        assert_eq!(plan.steps[2].parent.as_deref(), Some("mgr"));
-        assert_eq!(plan.edges.len(), 2);
-        assert!(plan.edges.iter().all(|e| e.kind == EdgeKind::Parent));
-    }
 
-    #[test]
-    fn parent_outside_team_is_an_error() {
-        let s = spec(
-            vec![
-                harness("commander", "commander", None, 10),
-                harness("builder", "worker", Some("outsider"), 20),
-                harness("outsider", "worker", None, 30),
-            ],
-            team("commander", &["builder"]),
-        );
-        let text = err_text(build(
-            &s,
-            "default",
-            &resolved(&["commander", "builder", "outsider"]),
-            &opts(),
-        ));
-        assert!(
-            text.contains("builder") && text.contains("outsider"),
-            "{text}"
-        );
-    }
 
-    #[test]
-    fn parent_cycle_is_an_error() {
-        let s = spec(
-            vec![
-                harness("a", "commander", Some("b"), 10),
-                harness("b", "worker", Some("a"), 20),
-            ],
-            team("a", &["b"]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&["a", "b"]), &opts()));
-        assert!(text.contains("cycle"), "{text}");
-    }
 
-    #[test]
-    fn wrong_kind_is_an_error() {
-        let (mut s, r) = basic();
-        s.harnesses[1].kind = "shell".to_owned();
-        let text = err_text(build(&s, "default", &r, &opts()));
-        assert!(text.contains("shell") && text.contains("builder"), "{text}");
-    }
 
-    #[test]
-    fn name_too_long_is_an_error() {
-        let long = "a".repeat(41);
-        let s = spec(
-            vec![harness(&long, "commander", None, 10)],
-            team(&long, &[]),
-        );
-        let text = err_text(build(&s, "default", &resolved(&[&long]), &opts()));
-        assert!(text.contains("40"), "{text}");
-    }
-
-    #[test]
-    fn unknown_team_lists_defined_teams() {
-        let (s, r) = basic();
-        let text = err_text(build(&s, "nope", &r, &opts()));
-        assert!(text.contains("nope") && text.contains("default"), "{text}");
-    }
-
-    #[test]
-    fn missing_resolved_model_is_an_error() {
-        let (s, _) = basic();
-        let text = err_text(build(&s, "default", &resolved(&["commander"]), &opts()));
-        assert!(text.contains("builder"), "{text}");
-    }
 
     #[test]
     fn harness_model_reference_is_substituted_now() {

@@ -484,7 +484,9 @@ mod tests {
     }
 
     #[test]
-    fn token_spans_carry_byte_offset_and_len() {
+    fn token_spans_and_header() {
+        // was: token_spans_carry_byte_offset_and_len
+        {
         let t = toks("battleplan 1\nx = \"ab\"");
         assert_eq!((t[0].span.offset, t[0].span.len), (0, 10));
         assert_eq!((t[1].span.offset, t[1].span.len), (11, 1));
@@ -493,10 +495,9 @@ mod tests {
         // Byte offsets, not char counts: the two-byte 'é' makes the token 4 bytes.
         let t2 = toks("\"é\"");
         assert_eq!((t2[0].span.offset, t2[0].span.len), (0, 4));
-    }
-
-    #[test]
-    fn header_tokens_and_spans() {
+        }
+        // was: header_tokens_and_spans
+        {
         let t = toks("battleplan 1");
         assert_eq!(t[0].tok, Tok::Ident("battleplan".into()));
         assert_eq!((t[0].span.line, t[0].span.col), (1, 1));
@@ -504,30 +505,32 @@ mod tests {
         assert_eq!((t[1].span.line, t[1].span.col), (1, 12));
         assert_eq!(t[2].tok, Tok::Eof);
         assert_eq!((t[2].span.line, t[2].span.col), (1, 13));
+        }
     }
 
     #[test]
-    fn strings_verbatim_and_multiline() {
+    fn strings_and_lexer_errors() {
+        // was: strings_verbatim_and_multiline
+        {
         let t = toks("\"a\n b $x \" `raw ${var.x}`");
         assert_eq!(t[0].tok, Tok::Str("a\n b $x ".into()));
         assert_eq!(t[1].tok, Tok::Raw("raw ${var.x}".into()));
         // Raw token starts on line 2: ' b $x ' is 6 chars after the opening quote line.
         assert_eq!(t[1].span.line, 2);
-    }
-
-    #[test]
-    fn unterminated_string_points_at_opening_quote() {
+        }
+        // was: unterminated_string_points_at_opening_quote
+        {
         let d = err("battleplan 1\nx = \"abc");
         assert_eq!(d.summary, "Unterminated string");
         assert_eq!((d.line, d.col), (2, 5));
-    }
-
-    #[test]
-    fn unexpected_character_names_it() {
+        }
+        // was: unexpected_character_names_it
+        {
         let d = err("battleplan 1\n@");
         assert_eq!(d.summary, "Unexpected character");
         assert_eq!((d.line, d.col), (2, 1));
         assert!(d.detail.contains('@'));
+        }
     }
 
     #[test]

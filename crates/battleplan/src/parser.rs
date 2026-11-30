@@ -964,7 +964,9 @@ mod tests {
     }
 
     #[test]
-    fn canonical_fixture_structure() {
+    fn canonical_fixture() {
+        // was: canonical_fixture_structure
+        {
         let src = include_str!("../tests/fixtures/canonical.bp");
         let f = ok(src);
         assert_eq!(f.version, 1);
@@ -1003,10 +1005,9 @@ mod tests {
         assert_eq!(labels[1], None);
         assert_eq!(labels[2], Some("anthropic"));
         assert_eq!(labels[7], Some("builder"));
-    }
-
-    #[test]
-    fn canonical_refs_lists_and_nested_open() {
+        }
+        // was: canonical_refs_lists_and_nested_open
+        {
         let src = include_str!("../tests/fixtures/canonical.bp");
         let f = ok(src);
         // provider api_key = env.ANTHROPIC_API_KEY
@@ -1067,17 +1068,19 @@ mod tests {
             team.assign("graph").unwrap().value.kind,
             ExprKind::Bool(true)
         );
+        }
     }
 
     #[test]
-    fn unsupported_version_battleplan_2() {
+    fn header_errors() {
+        // was: unsupported_version_battleplan_2
+        {
         let d = err1("battleplan 2");
         assert_eq!(d.summary, "Unsupported version");
         assert_eq!((d.line, d.col), (1, 12));
-    }
-
-    #[test]
-    fn missing_header() {
+        }
+        // was: missing_header
+        {
         let d = err1("x = 1");
         assert_eq!(d.summary, "Missing or unsupported header");
         assert_eq!(
@@ -1085,10 +1088,13 @@ mod tests {
             "The first non-comment line of a .bp file must be \"battleplan 1\"."
         );
         assert_eq!((d.line, d.col), (1, 1));
+        }
     }
 
     #[test]
-    fn scalar_values() {
+    fn value_forms() {
+        // was: scalar_values
+        {
         let f = ok("battleplan 1\na = true\nb = false\nc = null\nd = -2.5\ne = \"hi\"");
         let kinds: Vec<ExprKind> = f
             .stmts
@@ -1108,10 +1114,9 @@ mod tests {
                 ExprKind::Str(vec![StrPart::Lit("hi".into())])
             ]
         );
-    }
-
-    #[test]
-    fn interpolation_parts_and_span() {
+        }
+        // was: interpolation_parts_and_span
+        {
         let f = ok("battleplan 1\nx = \"${env.A}-${var.b}\"");
         let ExprKind::Str(parts) = &first_assign(&f).value.kind else {
             panic!()
@@ -1142,10 +1147,9 @@ mod tests {
                 }
             )
         );
-    }
-
-    #[test]
-    fn lists_trailing_comma_and_ref_inside() {
+        }
+        // was: lists_trailing_comma_and_ref_inside
+        {
         let f = ok("battleplan 1\nx = [1, \"a\", var.work_dir,]");
         let ExprKind::List(items) = &first_assign(&f).value.kind else {
             panic!()
@@ -1155,10 +1159,9 @@ mod tests {
             items[2].kind,
             ExprKind::Ref(vec!["var".into(), "work_dir".into()])
         );
-    }
-
-    #[test]
-    fn map_commas_optional_and_nested_map() {
+        }
+        // was: map_commas_optional_and_nested_map
+        {
         let f = ok("battleplan 1\nx = { a = 1 b = { c = 2, d = 3 } e = 4 }");
         let ExprKind::Map(entries) = &first_assign(&f).value.kind else {
             panic!()
@@ -1170,6 +1173,7 @@ mod tests {
         };
         assert_eq!(inner.len(), 2);
         assert_eq!(inner[1].key, "d");
+        }
     }
 
     #[test]
@@ -1190,22 +1194,24 @@ mod tests {
     }
 
     #[test]
-    fn labeled_and_unlabeled_blocks() {
+    fn blocks_and_nesting() {
+        // was: labeled_and_unlabeled_blocks
+        {
         let f = ok("battleplan 1\nopen { x = 1 }");
         assert_eq!(first_block(&f).label, None);
         assert_eq!(first_block(&f).kind, "open");
         let f2 = ok("battleplan 1\nharness \"b\" { x = 1 }");
         assert_eq!(first_block(&f2).label, Some("b".into()));
-    }
-
-    #[test]
-    fn deep_nesting() {
+        }
+        // was: deep_nesting
+        {
         let f = ok("battleplan 1\na { b { c { d { x = 1 } } } }");
         let a = first_block(&f);
         let b = a.block("b").unwrap();
         let c = b.block("c").unwrap();
         let d = c.block("d").unwrap();
         assert_eq!(d.assign("x").unwrap().value.kind, ExprKind::Num(1.0));
+        }
     }
 
     #[test]
@@ -1234,21 +1240,21 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_block_points_at_opener() {
+    fn error_reporting() {
+        // was: unclosed_block_points_at_opener
+        {
         let d = err1("battleplan 1\nopen {\n x = 1\n");
         assert_eq!(d.summary, "Unclosed block");
         assert_eq!((d.line, d.col), (2, 6));
-    }
-
-    #[test]
-    fn lexer_error_propagates_through_parse() {
+        }
+        // was: lexer_error_propagates_through_parse
+        {
         let d = err1("battleplan 1\nx = \"unterminated");
         assert_eq!(d.summary, "Unterminated string");
         assert_eq!((d.line, d.col), (2, 5));
-    }
-
-    #[test]
-    fn three_syntax_errors_all_reported() {
+        }
+        // was: three_syntax_errors_all_reported
+        {
         // One bad value at top level, one inside a block, one after the block:
         // recovery must report all three, not stop at the first.
         let src = "battleplan 1\na = = 1\nblk {\n  b = = 2\n  ok = 3\n}\nc = = 4\n";
@@ -1259,6 +1265,7 @@ mod tests {
             d.0.iter().map(|x| x.line).collect::<Vec<_>>(),
             vec![2, 4, 7]
         );
+        }
     }
 
     #[test]

@@ -898,73 +898,93 @@ mod tests {
     }
 
     #[test]
-    fn pinned_resolves_without_calling_picker() {
-        let picker = CountingPicker {
-            calls: Cell::new(0),
-            decision: decision("claude-sonnet-5-5"),
-        };
-        let spec = spec_with(
-            vec![harness(
-                "h1",
-                "coder",
-                ModelRef::Catalog("sonnet".to_string()),
-                None,
-                12,
-            )],
-            true,
-        );
-        let resolved = resolve_all(&spec, &picker).expect("pinned resolves");
-        assert_eq!(picker.calls.get(), 0);
-        assert_eq!(resolved.len(), 1);
-        let r = &resolved[0];
-        assert_eq!(r.via, Via::Pinned);
-        assert_eq!(r.requested, "sonnet");
-        assert_eq!(r.label, "sonnet");
-        assert_eq!(r.id, "claude-sonnet-5-5");
-        assert_eq!(r.provider_type, "anthropic");
-        assert_eq!(r.reason, "pinned in team.bp:12");
-        assert_eq!(r.rule, None);
-        assert_eq!(r.degraded_level, 0);
-        assert_eq!(r.display_model(), "anthropic/claude-sonnet-5-5");
+    fn resolve_pinned_system_one_and_fallback() {
+        // was: pinned_resolves_without_calling_picker
+        {
+            let picker = CountingPicker {
+                calls: Cell::new(0),
+                decision: decision("claude-sonnet-5-5"),
+            };
+            let spec = spec_with(
+                vec![harness(
+                    "h1",
+                    "coder",
+                    ModelRef::Catalog("sonnet".to_string()),
+                    None,
+                    12,
+                )],
+                true,
+            );
+            let resolved = resolve_all(&spec, &picker).expect("pinned resolves");
+            assert_eq!(picker.calls.get(), 0);
+            assert_eq!(resolved.len(), 1);
+            let r = &resolved[0];
+            assert_eq!(r.via, Via::Pinned);
+            assert_eq!(r.requested, "sonnet");
+            assert_eq!(r.label, "sonnet");
+            assert_eq!(r.id, "claude-sonnet-5-5");
+            assert_eq!(r.provider_type, "anthropic");
+            assert_eq!(r.reason, "pinned in team.bp:12");
+            assert_eq!(r.rule, None);
+            assert_eq!(r.degraded_level, 0);
+            assert_eq!(r.display_model(), "anthropic/claude-sonnet-5-5");
+        }
+        // was: system_one_success_carries_rule_reason_and_degraded
+        {
+            let spec = one_harness_spec("coder", None);
+            let resolved =
+                resolve_all(&spec, &FixedPicker(decision("claude-sonnet-5-5"))).expect("pick resolves");
+            let r = &resolved[0];
+            assert_eq!(r.via, Via::SystemOne);
+            assert_eq!(r.requested, "system-one");
+            assert_eq!(r.label, "sonnet");
+            assert_eq!(r.rule.as_deref(), Some("test-rule"));
+            assert_eq!(r.reason, "test reason");
+            assert_eq!(r.degraded_level, 2);
+        }
+        // was: picker_error_falls_back_with_unavailable_reason
+        {
+            let spec = one_harness_spec("coder", None);
+            let resolved = resolve_all(&spec, &ErrPicker).expect("fallback resolves");
+            let r = &resolved[0];
+            assert_eq!(r.via, Via::Fallback);
+            assert_eq!(r.label, "haiku");
+            assert_eq!(r.id, "claude-haiku-5-5");
+            assert_eq!(r.reason, "system-one unavailable: boom");
+            assert_eq!(r.rule, None);
+        }
     }
 
-    #[test]
-    fn system_one_success_carries_rule_reason_and_degraded() {
-        let spec = one_harness_spec("coder", None);
-        let resolved =
-            resolve_all(&spec, &FixedPicker(decision("claude-sonnet-5-5"))).expect("pick resolves");
-        let r = &resolved[0];
-        assert_eq!(r.via, Via::SystemOne);
-        assert_eq!(r.requested, "system-one");
-        assert_eq!(r.label, "sonnet");
-        assert_eq!(r.rule.as_deref(), Some("test-rule"));
-        assert_eq!(r.reason, "test reason");
-        assert_eq!(r.degraded_level, 2);
-    }
+
 
     #[test]
-    fn picker_error_falls_back_with_unavailable_reason() {
-        let spec = one_harness_spec("coder", None);
-        let resolved = resolve_all(&spec, &ErrPicker).expect("fallback resolves");
-        let r = &resolved[0];
-        assert_eq!(r.via, Via::Fallback);
-        assert_eq!(r.label, "haiku");
-        assert_eq!(r.id, "claude-haiku-5-5");
-        assert_eq!(r.reason, "system-one unavailable: boom");
-        assert_eq!(r.rule, None);
-    }
-
-    #[test]
-    fn missing_system_one_block_is_error_with_harness_line() {
-        let spec = spec_with(
-            vec![harness("solo", "coder", ModelRef::SystemOne, None, 33)],
-            false,
-        );
-        let err = resolve_all(&spec, &ErrPicker).expect_err("no fallback configured");
-        assert_eq!(err.0.len(), 1);
-        assert_eq!(err.0[0].line, 33);
-        assert!(err.0[0].detail.contains("solo"));
-        assert!(err.0[0].detail.contains("fallback"));
+    fn missing_and_multiple_unresolvable() {
+        // was: missing_system_one_block_is_error_with_harness_line
+        {
+            let spec = spec_with(
+                vec![harness("solo", "coder", ModelRef::SystemOne, None, 33)],
+                false,
+            );
+            let err = resolve_all(&spec, &ErrPicker).expect_err("no fallback configured");
+            assert_eq!(err.0.len(), 1);
+            assert_eq!(err.0[0].line, 33);
+            assert!(err.0[0].detail.contains("solo"));
+            assert!(err.0[0].detail.contains("fallback"));
+        }
+        // was: multiple_unresolvable_harnesses_collect_all_diagnostics
+        {
+            let spec = spec_with(
+                vec![
+                    harness("a", "coder", ModelRef::SystemOne, None, 10),
+                    harness("b", "planner", ModelRef::SystemOne, None, 20),
+                ],
+                false,
+            );
+            let err = resolve_all(&spec, &ErrPicker).expect_err("both fail");
+            assert_eq!(err.0.len(), 2);
+            assert_eq!(err.0[0].line, 10);
+            assert_eq!(err.0[1].line, 20);
+        }
     }
 
     #[test]
@@ -1001,17 +1021,20 @@ mod tests {
     }
 
     #[test]
-    fn role_planner_maps_to_high() {
-        assert_eq!(recorded_complexity("planner", None), Complexity::High);
+    fn complexity_mapping() {
+        // was: role_planner_maps_to_high
+        {
+            assert_eq!(recorded_complexity("planner", None), Complexity::High);
+        }
+        // was: explicit_complexity_overrides_role_mapping
+        {
+            assert_eq!(
+                recorded_complexity("planner", Some(Complexity::Low)),
+                Complexity::Low
+            );
+        }
     }
 
-    #[test]
-    fn explicit_complexity_overrides_role_mapping() {
-        assert_eq!(
-            recorded_complexity("planner", Some(Complexity::Low)),
-            Complexity::Low
-        );
-    }
 
     #[test]
     fn request_carries_full_catalog_and_no_images() {
@@ -1041,20 +1064,6 @@ mod tests {
         assert_eq!(types, vec!["anthropic", "anthropic", "openai"]);
     }
 
-    #[test]
-    fn multiple_unresolvable_harnesses_collect_all_diagnostics() {
-        let spec = spec_with(
-            vec![
-                harness("a", "coder", ModelRef::SystemOne, None, 10),
-                harness("b", "planner", ModelRef::SystemOne, None, 20),
-            ],
-            false,
-        );
-        let err = resolve_all(&spec, &ErrPicker).expect_err("both fail");
-        assert_eq!(err.0.len(), 2);
-        assert_eq!(err.0[0].line, 10);
-        assert_eq!(err.0[1].line, 20);
-    }
 
     fn make_system_one_tree(root: &Path) -> PathBuf {
         let dir = root.join("packages").join("system-one");
@@ -1064,36 +1073,39 @@ mod tests {
     }
 
     #[test]
-    fn locate_upward_from_battleplan_finds_packages_system_one() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let want = make_system_one_tree(&tmp.path().join("proj"));
-        let battleplan = tmp.path().join("proj").join("a").join("b").join("team.bp");
-        std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
-        std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
-        let loc = locate_system_one_from(None, None, Some(&battleplan), None, None, &[]);
-        assert_eq!(loc.dir, Some(want));
-        assert_eq!(loc.env_invalid, None);
+    fn locate_system_one() {
+        // was: locate_upward_from_battleplan_finds_packages_system_one
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let want = make_system_one_tree(&tmp.path().join("proj"));
+            let battleplan = tmp.path().join("proj").join("a").join("b").join("team.bp");
+            std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
+            std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
+            let loc = locate_system_one_from(None, None, Some(&battleplan), None, None, &[]);
+            assert_eq!(loc.dir, Some(want));
+            assert_eq!(loc.env_invalid, None);
+        }
+        // was: locate_env_override_wins_over_upward_from_battleplan
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let env_dir = make_system_one_tree(&tmp.path().join("envtree"));
+            let _battleplan_dir = make_system_one_tree(&tmp.path().join("proj"));
+            let battleplan = tmp.path().join("proj").join("nested").join("team.bp");
+            std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
+            std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
+            let loc = locate_system_one_from(
+                None,
+                Some(&env_dir.to_string_lossy()),
+                Some(&battleplan),
+                None,
+                None,
+                &[],
+            );
+            assert_eq!(loc.dir, Some(env_dir));
+            assert_eq!(loc.env_invalid, None);
+        }
     }
 
-    #[test]
-    fn locate_env_override_wins_over_upward_from_battleplan() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let env_dir = make_system_one_tree(&tmp.path().join("envtree"));
-        let _battleplan_dir = make_system_one_tree(&tmp.path().join("proj"));
-        let battleplan = tmp.path().join("proj").join("nested").join("team.bp");
-        std::fs::create_dir_all(battleplan.parent().unwrap()).expect("battleplan dir");
-        std::fs::write(&battleplan, "battleplan 1\n").expect("battleplan file");
-        let loc = locate_system_one_from(
-            None,
-            Some(&env_dir.to_string_lossy()),
-            Some(&battleplan),
-            None,
-            None,
-            &[],
-        );
-        assert_eq!(loc.dir, Some(env_dir));
-        assert_eq!(loc.env_invalid, None);
-    }
 
     #[test]
     fn config_dir_priority_is_h1_then_appdata_then_xdg_then_home() {
