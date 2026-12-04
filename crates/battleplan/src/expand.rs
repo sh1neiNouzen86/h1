@@ -20,6 +20,16 @@ pub const MAX_COUNT: u32 = 1000;
 /// Applies `when`, then stamps every `harness` block that has `count`; all other statements pass
 /// through unchanged.
 pub fn expand(mut file: File) -> Result<File, Diagnostics> {
+    let prototypes: std::collections::HashMap<String, Block> = file
+        .stmts
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Block(block) if block.kind == "prototype" => {
+                block.label.clone().map(|label| (label, block.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     let mut diags = Diagnostics::default();
     let mut out = Vec::with_capacity(file.stmts.len());
     let mut dropped: Vec<String> = Vec::new();
@@ -29,8 +39,23 @@ pub fn expand(mut file: File) -> Result<File, Diagnostics> {
                 let label = block.label.clone().unwrap_or_default();
                 match keep(&file.name, &block, &label) {
                     Ok(true) => {
+                        let prototype =
+                            block.assign("prototype").and_then(|a| match &a.value.kind {
+                                ExprKind::Str(parts) => {
+                                    let mut name = String::new();
+                                    for part in parts {
+                                        if let StrPart::Lit(text) = part {
+                                            name.push_str(text);
+                                        } else {
+                                            return None;
+                                        }
+                                    }
+                                    prototypes.get(&name)
+                                }
+                                _ => None,
+                            });
                         out.extend(
-                            stamp(&file.name, block, &mut diags)
+                            stamp(&file.name, block, prototype, &mut diags)
                                 .into_iter()
                                 .map(Stmt::Block),
                         );
@@ -146,7 +171,12 @@ fn whole(expr: &Expr) -> Option<u32> {
     }
 }
 
-fn stamp(file: &str, block: Block, diags: &mut Diagnostics) -> Vec<Block> {
+fn stamp(
+    file: &str,
+    block: Block,
+    prototype: Option<&Block>,
+    diags: &mut Diagnostics,
+) -> Vec<Block> {
     let label = block.label.clone().unwrap_or_default();
     let Some(count_assign) = block.assign("count") else {
         reject_leftovers(file, &block, &label, diags);
@@ -210,10 +240,29 @@ fn stamp(file: &str, block: Block, diags: &mut Diagnostics) -> Vec<Block> {
         let mut copy = block.clone();
         copy.label = Some(format!("{label}-{index}"));
         copy.body.retain(|st| !matches!(st, Stmt::Assign(a) if matches!(a.key.as_str(), "count" | "count_max" | "when")));
-        visit::walk_block(&mut Stamp { index, count }, &mut copy);
+        // Prototype hooks must be copied before stamping so their references use this replica's identity.
+        if let Some(prototype) = prototype {
+            for hook in &prototype.body {
+                let Stmt::Block(hook) = hook else { continue };
+                if ["setup", "mount", "unmount"].contains(&hook.kind.as_str())
+                    && !copy
+                        .body
+                        .iter()
+                        .any(|stmt| matches!(stmt, Stmt::Block(own) if own.kind == hook.kind))
+                {
+                    copy.body.push(Stmt::Block(hook.clone()));
+                }
+            }
+        }
+        stamp_templates(&mut copy, index, count);
         stamped.push(copy);
     }
     stamped
+}
+
+/// Stamp references inside a block before schema validation.
+pub(crate) fn stamp_templates(block: &mut Block, index: u32, count: u32) {
+    visit::walk_block(&mut Stamp { index, count }, block);
 }
 
 /// Puts `${index}` and `${count}` in as text.

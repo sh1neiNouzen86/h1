@@ -594,6 +594,7 @@ mod tests {
                 resume_log: None,
                 auto_rearm: false,
             },
+            hooks: Vec::new(),
             owns: Vec::new(),
             done_when: None,
             line,

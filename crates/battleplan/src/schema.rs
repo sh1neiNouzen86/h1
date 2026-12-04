@@ -668,13 +668,22 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                     }
                     "prototype" => {
                         let n = spec.harnesses.len();
-                        let plain = effective_harness(
+                        let mut plain = effective_harness(
                             &mut cx,
                             block,
                             &HashMap::new(),
                             &mut Vec::new(),
                             &mut Vec::new(),
                         );
+                        // Validate only lifecycle templates with representative replica values. The
+                        // original remains intact for stamping into each consumer.
+                        for stmt in &mut plain.body {
+                            if let Stmt::Block(hook) = stmt
+                                && ["setup", "mount", "unmount"].contains(&hook.kind.as_str())
+                            {
+                                crate::expand::stamp_templates(hook, 1, 1);
+                            }
+                        }
                         if let Some(mut r) =
                             parse_harness(&mut cx, &plain, &mut spec, &scope.harnesses)
                         {
@@ -1664,6 +1673,180 @@ fn parse_open(cx: &mut Cx, block: &crate::ast::Block, harnesses: &[String], hctx
         auto_rearm,
     }
 }
+fn hook_value(
+    cx: &mut Cx,
+    expr: &Expr,
+    key: &str,
+    harnesses: &[String],
+    ctx: &str,
+    env_map: bool,
+) -> Option<HookValue> {
+    match &expr.kind {
+        ExprKind::Str(_) | ExprKind::Ref(_) => {
+            expr_as_templ(cx, expr, key, harnesses, ctx).map(HookValue::Text)
+        }
+        ExprKind::Num(n) if !env_map => Some(HookValue::Number(n.to_string())),
+        ExprKind::Bool(b) if !env_map => Some(HookValue::Bool(*b)),
+        ExprKind::Null if !env_map => Some(HookValue::Null),
+        ExprKind::List(items) if !env_map => items
+            .iter()
+            .map(|item| hook_value(cx, item, key, harnesses, ctx, false))
+            .collect::<Option<Vec<_>>>()
+            .map(HookValue::List),
+        ExprKind::Map(items) if !env_map => {
+            let mut seen = HashSet::new();
+            let mut result = Vec::new();
+            for item in items {
+                if !seen.insert(&item.key) {
+                    cx.err(
+                        item.span,
+                        "Duplicate argument",
+                        format!("The argument {:?} was already defined.", item.key),
+                        Some(ctx),
+                        None,
+                    );
+                    continue;
+                }
+                if let Some(value) = hook_value(cx, &item.value, &item.key, harnesses, ctx, false) {
+                    result.push((item.key.clone(), value));
+                }
+            }
+            Some(HookValue::Map(result))
+        }
+        _ => {
+            cx.type_err(
+                expr.span,
+                key,
+                if env_map { "a string" } else { "a value" },
+                ctx,
+            );
+            None
+        }
+    }
+}
+
+fn parse_hook(
+    cx: &mut Cx,
+    block: &crate::ast::Block,
+    harnesses: &[String],
+    hctx: &str,
+) -> LifecycleHook {
+    let ctx = format!("{hctx} > {}", block.kind);
+    let mut steps = Vec::new();
+    if block.label.is_some() {
+        cx.err(
+            block.span,
+            "Unexpected label",
+            format!("The {} hook does not take a label.", block.kind),
+            Some(&ctx),
+            None,
+        );
+    }
+    for item in &block.body {
+        let Stmt::Block(step) = item else {
+            let Stmt::Assign(a) = item else {
+                unreachable!()
+            };
+            cx.unsupported(a.span, &a.key, &[], &ctx);
+            continue;
+        };
+        if !["alloc", "run", "send", "signal", "relation", "release"].contains(&step.kind.as_str())
+        {
+            cx.err(
+                step.span,
+                "Unknown hook step",
+                format!("A hook step named {:?} is not supported.", step.kind),
+                Some(&ctx),
+                None,
+            );
+            continue;
+        }
+        let mut attributes = Vec::new();
+        let mut seen = HashSet::new();
+        for item in &step.body {
+            let Stmt::Assign(a) = item else {
+                let Stmt::Block(b) = item else { unreachable!() };
+                cx.err(
+                    b.span,
+                    "Unsupported block",
+                    format!(
+                        "A nested block named {:?} is not supported in a hook step.",
+                        b.kind
+                    ),
+                    Some(&ctx),
+                    None,
+                );
+                continue;
+            };
+            if a.key == "when" {
+                cx.err(
+                    a.span,
+                    "Unsupported argument",
+                    "Conditions on hook steps are not implemented.".to_string(),
+                    Some(&ctx),
+                    None,
+                );
+                continue;
+            }
+            if !seen.insert(&a.key) {
+                cx.err(
+                    a.span,
+                    "Duplicate argument",
+                    format!("The argument {:?} was already defined.", a.key),
+                    Some(&ctx),
+                    None,
+                );
+                continue;
+            }
+            // Vault values are only permitted in an environment map, never in an argv-like attribute.
+            let value = if a.key == "env" {
+                if let ExprKind::Map(items) = &a.value.kind {
+                    let mut env = Vec::new();
+                    let mut env_keys = HashSet::new();
+                    for item in items {
+                        if !env_keys.insert(&item.key) {
+                            cx.err(
+                                item.span,
+                                "Duplicate argument",
+                                format!("The argument {:?} was already defined.", item.key),
+                                Some(&ctx),
+                                None,
+                            );
+                            continue;
+                        }
+                        cx.allow_vault = true;
+                        let value = hook_value(cx, &item.value, &item.key, harnesses, &ctx, true);
+                        cx.allow_vault = false;
+                        if let Some(value) = value {
+                            env.push((item.key.clone(), value));
+                        }
+                    }
+                    Some(HookValue::Map(env))
+                } else {
+                    // alloc's env attribute names the port variable, rather than providing a map.
+                    hook_value(cx, &a.value, &a.key, harnesses, &ctx, false)
+                }
+            } else {
+                hook_value(cx, &a.value, &a.key, harnesses, &ctx, false)
+            };
+            if let Some(value) = value {
+                attributes.push((a.key.clone(), value));
+            }
+        }
+        steps.push(LifecycleStep {
+            kind: step.kind.clone(),
+            label: step.label.clone(),
+            attributes,
+            line: step.span.line,
+        });
+    }
+    LifecycleHook {
+        name: block.kind.clone(),
+        steps,
+        line: block.span.line,
+    }
+}
+
 fn parse_harness(
     cx: &mut Cx,
     block: &crate::ast::Block,
@@ -1685,7 +1868,7 @@ fn parse_harness(
             "owns",
             "done_when",
         ],
-        &["open"],
+        &["open", "setup", "mount", "unmount"],
         &ctx,
     );
     let kind = match assigns.get("kind") {
@@ -1767,24 +1950,28 @@ fn parse_harness(
             "medium" => Complexity::Medium,
             _ => Complexity::High,
         });
-    let open = match nested.len() {
-        0 => {
-            cx.missing(block.span, "open", &ctx);
-            Open::default()
+    let mut open = None;
+    let mut hooks = Vec::new();
+    let mut seen = HashSet::new();
+    for part in nested {
+        if !seen.insert(part.kind.as_str()) {
+            cx.err(
+                part.span,
+                "Duplicate block",
+                format!("Only one {:?} block is allowed.", part.kind),
+                Some(&ctx),
+                None,
+            );
+        } else if part.kind == "open" {
+            open = Some(parse_open(cx, part, harnesses, &ctx));
+        } else {
+            hooks.push(parse_hook(cx, part, harnesses, &ctx));
         }
-        _ => {
-            for extra in &nested[1..] {
-                cx.err(
-                    extra.span,
-                    "Duplicate block",
-                    "Only one \"open\" block is allowed.".to_string(),
-                    Some(&ctx),
-                    None,
-                );
-            }
-            parse_open(cx, nested[0], harnesses, &ctx)
-        }
-    };
+    }
+    let open = open.unwrap_or_else(|| {
+        cx.missing(block.span, "open", &ctx);
+        Open::default()
+    });
     spec.harnesses.push(Harness {
         name: label.clone(),
         kind: kind.unwrap_or_default(),
@@ -1794,6 +1981,7 @@ fn parse_harness(
         tools,
         complexity,
         open,
+        hooks,
         owns,
         done_when,
         line: block.span.line,
@@ -2044,6 +2232,14 @@ fn effective_harness(
                 }
             }
             Stmt::Assign(a) if !own_keys.contains(&a.key) => body.push(st.clone()),
+            Stmt::Block(b) if ["setup", "mount", "unmount"].contains(&b.kind.as_str()) => {
+                if !own
+                    .iter()
+                    .any(|s| matches!(s, Stmt::Block(o) if o.kind == b.kind))
+                {
+                    body.push(st.clone());
+                }
+            }
             Stmt::Block(b) if b.kind == "open" => {
                 let mut merged = b.clone();
                 if let Some(o) = own_open {

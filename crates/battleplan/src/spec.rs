@@ -322,11 +322,41 @@ pub struct Harness {
     /// Hint for system-one; `None` means pick decides from the role.
     pub complexity: Option<Complexity>,
     pub open: Open,
+    /// Lifecycle hooks, with steps retained in declaration order.
+    pub hooks: Vec<LifecycleHook>,
     /// Paths (globs, relative to the repository root) this harness may edit; empty means no claim.
     pub owns: Vec<String>,
     /// A shell command that exits 0 when the harness's work is accepted (`h1 audit --accept`).
     pub done_when: Option<String>,
     pub line: u32,
+}
+
+/// A parsed lifecycle hook. Hooks are recorded here but are not executed by the parser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LifecycleHook {
+    pub name: String,
+    pub steps: Vec<LifecycleStep>,
+    pub line: u32,
+}
+
+/// A step keeps its kind, optional label and ordered attributes for the lifecycle runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LifecycleStep {
+    pub kind: String,
+    pub label: Option<String>,
+    pub attributes: Vec<(String, HookValue)>,
+    pub line: u32,
+}
+
+/// Values remain late-bound: environment and vault contents are not resolved by the loader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum HookValue {
+    Text(Templ),
+    Number(String),
+    Bool(bool),
+    Null,
+    List(Vec<HookValue>),
+    Map(Vec<(String, HookValue)>),
 }
 
 /// `open { command, cols, rows, cwd, env, title, detached, brief, resume_log, auto_rearm }`: the `h1 open` options.

@@ -817,6 +817,7 @@ mod tests {
             tools: Vec::new(),
             complexity,
             open: Open::default(),
+            hooks: Vec::new(),
             owns: Vec::new(),
             done_when: None,
             line,

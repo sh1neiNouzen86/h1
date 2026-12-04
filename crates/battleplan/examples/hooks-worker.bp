@@ -1,0 +1,58 @@
+battleplan 1
+
+// hooks-worker.bp - one worker harness showing lifecycle hooks (spec 008, phase 2):
+// setup allocates a port before the session exists, mount sends the
+// first brief line once it is up, unmount sends the handoff line on
+// shutdown. Hooks are the only new syntax here; the rest is ordinary
+// battleplan 1.
+
+variable "lab" {
+  type = "string"
+  default = "."
+}
+
+defaults {
+  model_policy = "system-one"
+  sandbox = "local"
+  worktree_root = "${var.lab}/wt"
+}
+
+provider "anthropic" {
+  type = "anthropic"
+  api_key = env.ANTHROPIC_API_KEY
+}
+
+model "sonnet" {
+  provider = "anthropic"
+  id = "claude-sonnet-5-5"
+  capabilities = ["chat", "tools", "vision"]
+}
+
+system_one {
+  fallback = "sonnet"
+  student = "data/student_model.json"
+}
+
+harness "worker" {
+  kind = "h1"
+  role = "worker"
+  model = "system-one"
+  setup {
+    alloc "port" { range = "46000-46999" env = "HTTP_PORT" }
+  }
+  open {
+    command = ["pi", "--provider", "claude-cli", "--model", "${harnesses.worker.model_id}", "--no-session"]
+    cwd = "${defaults.worktree_root}/worker"
+  }
+  mount {
+    send { text = "You are worker. Start from BRIEF.md." }
+  }
+  unmount {
+    send { text = "Write HANDOFF.md with what is done and what is not, then stop." wait = "quiet" timeout = "60s" }
+  }
+}
+
+team "hooks" {
+  root = "worker"
+  graph = true
+}
