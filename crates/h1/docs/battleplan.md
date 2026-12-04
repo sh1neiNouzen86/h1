@@ -543,7 +543,7 @@ team "default" { root = "lead" }
 
 **mount** runs once the session's host answers: `send { text = "..." wait = "quiet" timeout = "60s" }`, `signal { emit = "NAME" to = "HARNESS" text = "..." }`, `relation { target = "HARNESS" kind = "depends_on" }`.
 
-An `up` that is killed part-way is rolled back the same way by the next `h1 up` or `h1 down` (it prints `recovered interrupted run RUN`): `up` holds an OS lock on `runs/RUN/lease` while it works, so a run whose `up` never finished and whose lease is free is known to be abandoned. A `run` step's command or an `alloc "proc"` that was running when `up` was killed is stopped by that recovery: each is journalled before it starts and its process id right after.
+An `up` that is killed part-way is rolled back the same way by the next `h1 up`, `h1 down`, `h1 reap` or `h1 doctor` (it prints `recovered interrupted run RUN`): `up` holds an OS lock on `runs/RUN/lease` while it works, so a run whose `up` never finished and whose lease is free is known to be abandoned. A `run` step's command or an `alloc "proc"` that was running when `up` was killed is stopped by that recovery: each is journalled before it starts and its process id right after.
 
 A failure in `setup`, `open` or `mount` rolls the whole run back: the sessions it opened stop in reverse order and everything the run claimed is released, so a failed replica leaves nothing behind.
 

@@ -976,6 +976,17 @@ pub fn heal_interrupted(
     lines
 }
 
+/// `heal_interrupted` over every run h1 knows, with h1's own manifest and home directories: what
+/// `reap` and `doctor` call so any of up, down, reap or doctor recovers a killed `up`.
+pub fn heal_known_runs(runner: &dyn LabRunner) -> Vec<String> {
+    heal_interrupted(
+        runner,
+        &Manifest::list(),
+        &crate::manifest::dir(),
+        &h1_home(),
+    )
+}
+
 pub fn down_core(
     manifest: &Manifest,
     runner: &dyn LabRunner,

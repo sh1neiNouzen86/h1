@@ -110,6 +110,16 @@ pub(crate) fn parse_duration(text: &str) -> Result<Duration, String> {
 }
 
 pub(crate) fn reap(args: ReapArgs) -> Result<i32> {
+    // Recover a killed `up` first, as `up`, `down` and `doctor` do: its sessions and claims go.
+    check_scope(&args.scope)?;
+    if !args.scope.dry_run
+        && let Ok(bin) = env::current_exe()
+    {
+        let runner = crate::battleplan::cli::ProcessRunner { bin };
+        for line in crate::battleplan::cli::heal_known_runs(&runner) {
+            println!("{line}");
+        }
+    }
     let policy = Policy {
         ttl: args.ttl,
         ..Policy::default()

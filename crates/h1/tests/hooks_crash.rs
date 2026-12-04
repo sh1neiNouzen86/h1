@@ -205,12 +205,11 @@ fn down_releases_what_the_run_claimed() {
     );
 }
 
-#[test]
-fn killed_up_is_rolled_back_by_the_next_up() {
-    let sb = Sandbox::new();
-    let work = tempfile::tempdir().unwrap();
-    let slow = work.path().join("slow.bp");
-    let pidfile = work.path().join("run-step.pid");
+/// Start `up` on a team whose setup claims a port and then runs a slow host command, and kill
+/// it while that command runs. Returns the file the command wrote its pid to.
+fn kill_up_mid_setup(sb: &Sandbox, work: &std::path::Path) -> std::path::PathBuf {
+    let slow = work.join("slow.bp");
+    let pidfile = work.join("run-step.pid");
     fs::write(
         &slow,
         r#"battleplan 1
@@ -257,6 +256,14 @@ team "default" { root = "slowpoke" }
         sb.h1(&["resources"]).1.contains("port 467"),
         "claim should outlive the kill"
     );
+    pidfile
+}
+
+#[test]
+fn killed_up_is_rolled_back_by_the_next_up() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let pidfile = kill_up_mid_setup(&sb, work.path());
     // As if the kill landed after a tmp directory was created but before h1 recorded it.
     let (_, runs, _) = sb.h1(&["runs"]);
     let killed_run = runs
@@ -365,5 +372,43 @@ team "default" { root = "boss" }
     assert!(ok, "down b: {out} {err}");
     for name in ["b-boss", "b-hand"] {
         let _ = sb.h1(&["stop", "-n", name]);
+    }
+}
+
+fn process_gone_within(pid: &str, secs: u64) -> bool {
+    let start = std::time::Instant::now();
+    while Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        if start.elapsed().as_secs() >= secs {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+#[test]
+fn doctor_and_reap_also_recover_a_killed_up() {
+    for command in [&["doctor"][..], &["reap", "--all"][..]] {
+        let sb = Sandbox::new();
+        let work = tempfile::tempdir().unwrap();
+        let pidfile = kill_up_mid_setup(&sb, work.path());
+        let (_, out, err) = sb.h1(command);
+        assert!(
+            out.contains("recovered interrupted run"),
+            "{command:?} did not recover: {out} {err}"
+        );
+        let pid = fs::read_to_string(&pidfile).unwrap();
+        assert!(
+            process_gone_within(pid.trim(), 5),
+            "{command:?} left the run step running"
+        );
+        let (_, claims, _) = sb.h1(&["resources"]);
+        assert!(!claims.contains("port 467"), "{command:?}: {claims}");
     }
 }

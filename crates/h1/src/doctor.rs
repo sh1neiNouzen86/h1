@@ -770,6 +770,14 @@ pub fn run(fix_hints: bool, set_system_one: Option<&Path>) -> Result<i32> {
         crate::battleplan::pick::store_system_one_dir(dir)?;
         println!("system-one: stored {}", dir.display());
     }
+    // An `up` that was killed part-way is rolled back here as on the next up, down or reap, so
+    // the leak report below sees what is left after recovery.
+    if let Ok(bin) = env::current_exe() {
+        let runner = crate::battleplan::cli::ProcessRunner { bin };
+        for line in crate::battleplan::cli::heal_known_runs(&runner) {
+            println!("{line}");
+        }
+    }
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let path_dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())
