@@ -848,19 +848,27 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
             .filter_map(|h| h.parent.clone().map(|p| (h.name.clone(), p)))
             .collect();
         let mut visited: HashSet<String> = HashSet::new();
+        let mut path: Vec<&str> = vec![label.as_str()];
         let mut cur = label.clone();
         visited.insert(cur.clone());
         while let Some(p) = parent_map.get(&cur) {
             if !visited.insert(p.clone()) {
+                let start = path.iter().position(|n| *n == p).unwrap_or(0);
+                let mut cycle = path[start..].to_vec();
+                cycle.push(p.as_str());
                 cx.err(
                     *span,
                     "Cycle detected",
-                    format!("The parent chain of harness \"{label}\" contains a cycle."),
+                    format!(
+                        "The parent chain of harness \"{label}\" contains a cycle: {}.",
+                        cycle.join(" -> ")
+                    ),
                     Some(&ctx),
                     None,
                 );
                 break;
             }
+            path.push(p.as_str());
             cur = p.clone();
         }
     }
