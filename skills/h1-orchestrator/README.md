@@ -10,5 +10,4 @@ how to supervise, how to verify, and what to clean up. It ships no scripts.
     python3 ../install.py h1-orchestrator --agent pi   # link only, for one agent
 
 `SKILL.md` is the whole skill, under 60 lines; command details stay in `h1 --help` and
-the h1 README. It replaces `lab-commander`; see
-[`docs/architecture/h1-skill-migration.md`](../../docs/architecture/h1-skill-migration.md).
+the h1 README. It replaces `lab-commander`.

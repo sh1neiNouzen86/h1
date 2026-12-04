@@ -111,7 +111,7 @@ def retire(agent, home):
             else:
                 path.unlink()
             removed.append(path)
-            print(f"removed retired link {path} (see docs/architecture/h1-skill-migration.md)")
+            print(f"removed retired link {path}")
         else:
             print(f"note: retired link {path} -> {target} left in place; remove it if unused")
     return removed

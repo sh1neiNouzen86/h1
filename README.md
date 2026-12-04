@@ -12,7 +12,6 @@ crates/h1-store          the passphrase-encrypted credential file
 crates/h1-reap           session verdicts, retry backoff, attempt caps and session budgets (h1 reap, h1 guard)
 crates/h1-tokens         token usage read from harness transcripts (h1 tokens, h1 guard --max-tokens)
 skills/h1-orchestrator   optional agent skill that teaches the judgment around h1
-docs/architecture    design notes for the skill
 ```
 
     cargo build --workspace
@@ -24,9 +23,13 @@ docs/architecture    design notes for the skill
 
     bp check crates/battleplan/examples/team.bp
     bp plan  crates/battleplan/examples/team.bp
+    h1 ports
+    h1 secret init
 
 Start with [`crates/h1/README.md`](crates/h1/README.md) and the format reference in
-[`crates/h1/docs/battleplan.md`](crates/h1/docs/battleplan.md).
+[`crates/h1/docs/battleplan.md`](crates/h1/docs/battleplan.md). For how that format maps to
+code — lexer, parser, scope, resolve, schema, pick, plan — see
+[`crates/h1/docs/architecture.md`](crates/h1/docs/architecture.md).
 
 ## Renamed from yah
 
