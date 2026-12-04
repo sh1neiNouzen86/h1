@@ -202,9 +202,9 @@ pub fn free_one(r: &Resource) -> Result<(), String> {
     }
 }
 
-/// What a release did: `freed` are gone from disk and from the registry; `kept` were
-/// refused by `free_one` (with its reason) and stay recorded, so `resources` and doctor
-/// still show them.
+/// What a release did: `freed` are removed from the registry and, unless another run
+/// still owns the same value, gone from disk too; `kept` were refused by `free_one`
+/// (with its reason) and stay recorded, so `resources` and doctor still show them.
 #[derive(Debug, Default)]
 pub struct Released {
     pub freed: Vec<Resource>,
@@ -215,13 +215,31 @@ pub fn release(dir: &Path, run: Option<&str>) -> Released {
     let items = load(dir);
     let mut released = Released::default();
     let mut remainder = Vec::new();
+    // Keys still owned by a run this release does not target: freeing one
+    // would free the other run's resource too. Keys freed earlier in this
+    // call: a second entry for the same value frees nothing more.
+    let survivors: Vec<(Kind, String)> = items
+        .iter()
+        .filter(|r| run.is_some_and(|run| run != r.run))
+        .map(|r| (r.kind, r.value.clone()))
+        .collect();
+    let mut freed_keys: Vec<(Kind, String)> = Vec::new();
     for item in items {
         if run.is_some_and(|run| run != item.run) {
             remainder.push(item);
             continue;
         }
+        let key = (item.kind, item.value.clone());
+        if survivors.contains(&key) || freed_keys.contains(&key) {
+            released.freed.push(item);
+            freed_keys.push(key);
+            continue;
+        }
         match free_one(&item) {
-            Ok(()) => released.freed.push(item),
+            Ok(()) => {
+                freed_keys.push(key);
+                released.freed.push(item);
+            }
             Err(reason) => {
                 remainder.push(item.clone());
                 released.kept.push((item, reason));
@@ -304,6 +322,73 @@ mod tests {
         let released = release(dir.path(), None);
         assert_eq!(released.freed.len(), 2);
         assert!(load(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn release_second_time_frees_nothing_more() {
+        let store = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let a_dir = data.path().join("a_dir");
+        let b_dir = data.path().join("b_dir");
+        fs::create_dir(&a_dir).unwrap();
+        fs::create_dir(&b_dir).unwrap();
+        alloc(store.path(), Kind::Tmp, a_dir.to_str().unwrap(), "A").unwrap();
+        alloc(store.path(), Kind::Tmp, b_dir.to_str().unwrap(), "B").unwrap();
+        let first = release(store.path(), Some("A"));
+        assert_eq!(first.freed.len(), 1);
+        assert!(first.kept.is_empty());
+        assert!(!a_dir.exists());
+        assert!(b_dir.exists());
+        let before = fs::read_to_string(store_path(store.path())).unwrap();
+        let second = release(store.path(), Some("A"));
+        assert!(second.freed.is_empty());
+        assert!(second.kept.is_empty());
+        assert!(b_dir.exists());
+        assert_eq!(load(store.path()).len(), 1);
+        assert_eq!(load(store.path())[0].run, "B");
+        let after = fs::read_to_string(store_path(store.path())).unwrap();
+        assert_eq!(before, after);
+        fs::create_dir(&a_dir).unwrap();
+        alloc(store.path(), Kind::Tmp, a_dir.to_str().unwrap(), "B").unwrap();
+        let third = release(store.path(), Some("A"));
+        assert!(third.freed.is_empty());
+        assert!(a_dir.exists());
+        assert_eq!(load(store.path()).len(), 2);
+    }
+
+    #[test]
+    fn release_run_a_leaves_run_b_in_file() {
+        let store = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let shared = data.path().join("shared");
+        let b_only = data.path().join("b_only");
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir(&b_only).unwrap();
+        alloc(store.path(), Kind::Tmp, shared.to_str().unwrap(), "A").unwrap();
+        alloc(store.path(), Kind::Tmp, shared.to_str().unwrap(), "B").unwrap();
+        alloc(store.path(), Kind::Tmp, b_only.to_str().unwrap(), "B").unwrap();
+        alloc(store.path(), Kind::Port, "3000", "A").unwrap();
+        alloc(store.path(), Kind::Port, "3000", "B").unwrap();
+        let released = release(store.path(), Some("A"));
+        assert_eq!(released.freed.len(), 2);
+        assert!(released.kept.is_empty());
+        assert!(shared.exists());
+        assert!(b_only.exists());
+        let left = load(store.path());
+        assert_eq!(left.len(), 3);
+        assert!(left.iter().all(|r| r.run == "B"));
+        assert!(
+            left.iter()
+                .any(|r| r.kind == Kind::Tmp && r.value == shared.to_str().unwrap())
+        );
+        assert!(
+            left.iter()
+                .any(|r| r.kind == Kind::Tmp && r.value == b_only.to_str().unwrap())
+        );
+        assert!(
+            left.iter()
+                .any(|r| r.kind == Kind::Port && r.value == "3000")
+        );
     }
 
     fn git_ok(dir: &Path, args: &[&str]) {
