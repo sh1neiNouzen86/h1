@@ -201,6 +201,14 @@ pub fn reconcile(dir: &Path) -> Vec<Record> {
         .collect()
 }
 
+/// Unreleased records for one run only, reusing `reconcile`.
+pub fn reconcile_run(dir: &Path, run: &str) -> Vec<Record> {
+    reconcile(dir)
+        .into_iter()
+        .filter(|r| r.run.as_str() == run)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,5 +336,17 @@ mod tests {
         assert!(release(dir.path(), &rec.id).unwrap());
         assert!(reconcile(dir.path()).is_empty());
         assert_eq!(load(dir.path())[0].state, State::Released);
+    }
+
+    #[test]
+    fn reconcile_run_excludes_other_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = begin(dir.path(), "run-a", "port", "3000").unwrap();
+        let b = begin(dir.path(), "run-b", "port", "3001").unwrap();
+        let found = reconcile_run(dir.path(), "run-a");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, a.id);
+        assert_eq!(found[0].run, "run-a");
+        assert!(!found.iter().any(|r| r.id == b.id));
     }
 }
