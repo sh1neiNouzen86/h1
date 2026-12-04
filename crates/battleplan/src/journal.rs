@@ -1,12 +1,15 @@
 //! Durable resource-lifecycle journal: every allocation is recorded in the run
 //! directory (`journal.jsonl`) before its side effect happens, and marked after
-//! it, so a crash or kill leaves an unfinished record that `reconcile` can find.
+//! it, so a crash or kill leaves an unfinished record that `reconcile_run` can find.
 //!
 //! Append-only JSONL, one full record snapshot per line. `load` folds the lines
 //! in order, keeping the latest snapshot per id and skipping corrupt lines, so
-//! the file stays readable even if a write was torn mid-line. Not wired into any
-//! command yet; callers are expected to `begin` before a side effect, `mark`
-//! after it, and `reconcile` on startup or before `release`/`gc`.
+//! the file stays readable even if a write was torn mid-line.
+//!
+//! Wired into the lifecycle hooks: `hooks::setup` journals each `alloc` claim
+//! before its side effect (`begin`, then `mark` to `allocating`/`prepared`),
+//! and `up`/`down` drive it through `mark_all`, `sweep_unrecorded` and
+//! `close_journal`; `reconcile_run` finds unfinished records after a crash.
 //!
 //! States, in lifecycle order: pending, allocating, prepared, starting, running,
 //! stopping, released. `rolling_back` is the failure path out of any

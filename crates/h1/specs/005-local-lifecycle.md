@@ -5,7 +5,7 @@ Linux was verified by hand on 2026-10-10 from a Windows host with Docker (Ranche
 ## Platform
 
 - Linux, macOS and native Windows (spec 006). The Windows build uses ConPTY and needs Windows 10 version 1809 or newer.
-- Needs Rust with edition 2024 support (1.85 or newer) and a linker: `gcc` or `cc` on Linux and macOS (Xcode command line tools); on Windows either the MSVC toolchain with Visual Studio Build Tools, or the GNU toolchain with a `gcc` from MinGW-w64 on `PATH`.
+- Needs Rust 1.89 or newer (edition 2024, and `std::fs::File::lock` for the resource registry and run lease) and a linker: `gcc` or `cc` on Linux and macOS (Xcode command line tools); on Windows either the MSVC toolchain with Visual Studio Build Tools, or the GNU toolchain with a `gcc` from MinGW-w64 on `PATH`.
 
 ## Setup
 

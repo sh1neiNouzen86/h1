@@ -2,6 +2,7 @@
 name = "h1"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 description = "Run and test interactive CLI programs through a PTY-friendly proxy"
 license = "MIT"
 
