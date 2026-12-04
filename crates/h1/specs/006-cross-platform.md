@@ -65,7 +65,7 @@ Each item says how it was established.
 
 ## Verification status
 
-Results of 2026-10-11. Nothing below is assumed: "unverified" means it has not been run. Linux was run in Docker at commit `ab2cf4a`; Windows (GNU) was run on the same tree before the commit messages were rewritten, which did not change it. The CI results are for the pushed commit `979a72b`, which also contains the test-only fix `06ab3bb` and later spec text.
+Results of 2026-10-11. Nothing below is assumed: "unverified" means it has not been run. Linux was run in Docker at commit `ab2cf4a`; Windows (GNU) was run on the same tree before the commit messages were rewritten, which did not change it. The CI results are for the pushed commit `979a72b`, which also contains the test-only fix `06ab3bb` and later spec text. Note: the macOS CI job for commit `578dc28` was cancelled with no steps, so that commit is not macOS-verified.
 
 | Platform | Result |
 |---|---|

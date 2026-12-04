@@ -1,6 +1,10 @@
 # Battleplan: replicas, conditions and lifecycle hooks (P1)
 
-State: **Phase 1 implemented** (`count`, `${index}`/`${count}`, static `when` on harnesses; acceptance A and B pass in `crates/h1/tests/replicas_cli.rs`). Phases 2 and 3 (lifecycle hooks, runtime conditions) are proposed only. Reference: `crates/h1/docs/battleplan.md`, "Replicas and conditions".
+State: **Phase 1 complete** (`count`, `${index}`/`${count}`, static `when` on harnesses; acceptance A and B pass in `crates/h1/tests/replicas_cli.rs`, acceptance G — expanded-session budgeting against `max_sessions` — passes in `crates/h1/tests/budget_cli.rs`; C, D, E, F, H open). Phases 2 and 3 (lifecycle hooks, runtime conditions) are proposed only.
+
+- [x] Phase 1 done; [ ] phase 2 not started; [ ] phase 3 not started.
+
+Reference: `crates/h1/docs/battleplan.md`, "Replicas and conditions".
 
 Decisions made while building phase 1, where the text below was open or wrong:
 
@@ -9,7 +13,7 @@ Decisions made while building phase 1, where the text below was open or wrong:
 - `env.NAME` in a `when` is read at load time, as a string (empty when unset).
 - A cap of 1000 harnesses per block, a nesting cap of 64 for blocks and values, and 32 for parentheses, all enforced at parse or load time.
 - Team globs are the existing `include`/`exclude`; a team without `members` owns its whole tree, which is how a stamped fleet joins it.
-- Not done in phase 1: `group`, `when` on hook steps, the budget counting of expanded sessions beyond `max_sessions`, and the 1000-link `extends`/`parent` chain test (acceptance H).
+- Expanded-session budgeting is done in phase 1 (acceptance G). Not done in phase 1: `count` on `group`, `when` on hook steps, and the 1000-link `extends`/`parent` chain test (acceptance H).
 
 ## Problem
 

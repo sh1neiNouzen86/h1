@@ -12,6 +12,6 @@ Specs are ordered by filename. Work on the lowest-numbered unfinished spec first
 | Ops | [005-local-lifecycle.md](005-local-lifecycle.md) | Verified (Linux in Docker, Windows native) |
 | P0 | [006-cross-platform.md](006-cross-platform.md) | Verified on Windows (GNU locally, MSVC in CI), Linux (Docker and CI) and macOS (CI) |
 | P0 | [007-session-commands.md](007-session-commands.md) | Implemented; verified on Windows (native tests), type-checked and linted for Linux and macOS (CI to run them) |
-| P1 | [008-battleplan-replication-conditions-lifecycle.md](008-battleplan-replication-conditions-lifecycle.md) | Proposed |
+| P1 | [008-battleplan-replication-conditions-lifecycle.md](008-battleplan-replication-conditions-lifecycle.md) | Phase 1 complete — A and B in `replicas_cli.rs`, G in `budget_cli.rs`; C, D, E, F, H open |
 
 A spec is complete only when all acceptance criteria are covered by automated tests or explicitly marked as manual checks.
