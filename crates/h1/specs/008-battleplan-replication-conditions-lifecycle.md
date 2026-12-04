@@ -13,7 +13,7 @@ Decisions made while building phase 1, where the text below was open or wrong:
 - `env.NAME` in a `when` is read at load time, as a string (empty when unset).
 - A cap of 1000 harnesses per block, a nesting cap of 64 for blocks and values, and 32 for parentheses, all enforced at parse or load time.
 - Team globs are the existing `include`/`exclude`; a team without `members` owns its whole tree, which is how a stamped fleet joins it.
-- Expanded-session budgeting is done in phase 1 (acceptance G). Not done in phase 1: `count` on `group`, `when` on hook steps, and the 1000-link `extends`/`parent` chain test (acceptance H).
+- Expanded-session budgeting is done in phase 1 (acceptance G). The 1000-link `extends`/`parent` chains load and cycles print the path (af54c30, 1c2388d); acceptance H chain part is done, feedback-ends part is phase 3 and open. Not done in phase 1: `count` on `group`, `when` on hook steps.
 
 ## Problem
 

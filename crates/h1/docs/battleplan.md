@@ -409,6 +409,9 @@ Merge rule (prototype, then the consuming block on top; the consumer always wins
 
 Required keys are checked after the merge, so a prototype may leave `role` unset for the consumer to supply. A prototype that no harness or group uses is valid and ignored. `h1 check` reports an unknown prototype label with a `Did you mean ...?` hint.
 
+Prototype `extends` is implemented: child keys win, `open` merges per key, and a child hook replaces the parent hook of the same name.
+A cycle is an error that prints the full cycle path.
+
 ## Name interpolation
 
 Inside `harness`, `group` and `prototype` blocks (including their `open` block), these resolve at expansion time:
