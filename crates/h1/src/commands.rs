@@ -1140,6 +1140,10 @@ pub(crate) fn open(args: OpenArgs) -> Result<i32> {
         title.into(),
     ];
     if let Some(cwd) = &args.cwd {
+        // The PTY layer quietly starts in the home directory when the cwd is missing; refuse instead.
+        if !cwd.is_dir() {
+            anyhow::bail!("working directory {} does not exist", cwd.display());
+        }
         host.extend(["--cwd".into(), cwd.clone().into_os_string()]);
     }
     for (variable, value) in &args.env {

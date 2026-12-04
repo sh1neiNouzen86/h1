@@ -253,6 +253,14 @@ harness "worker" {
 team "default" { root = "worker-1" }
 "#;
 
+/// `TEAM_WT` with the session's cwd made absolute: a relative `open.cwd` is relative to the caller.
+fn team_wt(work: &Path) -> String {
+    TEAM_WT.replace(
+        r#"cwd = "wt/worker-${index}""#,
+        &format!(r#"cwd = "{}/wt/worker-${{index}}""#, work.display()),
+    )
+}
+
 fn git_repo(dir: &Path) {
     for args in [
         &["init", "-q"][..],
@@ -284,7 +292,7 @@ fn worktree_exists_before_the_session_and_down_removes_it() {
     let sb = Sandbox::new();
     let work = tempfile::tempdir().unwrap();
     git_repo(work.path());
-    let file = write_team(work.path(), TEAM_WT);
+    let file = write_team(work.path(), &team_wt(work.path()));
     let wt = work.path().join("wt/worker-1");
     let (ok, out, err) = sb.h1(&["up", &file]);
     assert!(ok, "up: {out} {err}");
@@ -317,7 +325,7 @@ fn worktree_path_that_already_exists_is_refused_and_untouched() {
     let sb = Sandbox::new();
     let work = tempfile::tempdir().unwrap();
     git_repo(work.path());
-    let file = write_team(work.path(), TEAM_WT);
+    let file = write_team(work.path(), &team_wt(work.path()));
     let wt = work.path().join("wt/worker-1");
     fs::create_dir_all(&wt).unwrap();
     fs::write(wt.join("mine.txt"), "not h1's").unwrap();

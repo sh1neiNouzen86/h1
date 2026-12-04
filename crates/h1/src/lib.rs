@@ -1014,6 +1014,10 @@ fn open_pty(args: &TerminalArgs, child_command: &[OsString]) -> Result<(Pty, Sha
         }
     }
     command.cwd(match &args.cwd {
+        // portable-pty falls back to the home directory for a missing cwd; never run somewhere else.
+        Some(directory) if !directory.is_dir() => {
+            anyhow::bail!("working directory {} does not exist", directory.display())
+        }
         Some(directory) => directory.clone(),
         None => std::env::current_dir().context("failed to resolve current directory")?,
     });
