@@ -504,3 +504,59 @@ fn failed_setup_after_proc_and_clone_rolls_both_back() {
         "{claims}"
     );
 }
+
+const TEAM_REAP: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "lead" {
+  kind = "h1" role = "commander" model = "system-one"
+  open { command = ["cat"] detached = true }
+  unmount { send { text = "lead-bye" } }
+}
+harness "worker" {
+  kind = "h1" role = "worker" parent = "lead" model = "system-one" count = 1
+  open { command = ["sh", "-c", "echo LAB-DONE; exec cat"] detached = true }
+  unmount { send { text = "worker-bye" } }
+}
+team "default" { root = "lead" }
+"#;
+
+#[test]
+fn reap_unmounts_the_finished_session_once_and_down_does_the_rest() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(work.path(), TEAM_REAP);
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(ok, "up: {out} {err}");
+    let run = out.split_whitespace().nth(1).unwrap().to_string();
+    let start = std::time::Instant::now();
+    let reaped = loop {
+        let (ok, out, err) = sb.h1(&["reap", "--run", &run, "--ttl", "1s"]);
+        assert!(ok, "reap: {out} {err}");
+        if out.contains("worker-1") {
+            break out;
+        }
+        assert!(
+            !out.contains("unmount"),
+            "nothing finished, nothing unmounted: {out}"
+        );
+        assert!(start.elapsed().as_secs() < 15, "worker never reaped: {out}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    assert!(
+        reaped.contains("unmount: send to worker-1"),
+        "reap must unmount the finished worker: {reaped}"
+    );
+    assert!(
+        !reaped.contains("send to lead"),
+        "reap unmounted a running session: {reaped}"
+    );
+    let (ok, out, err) = sb.h1(&["down", &file]);
+    assert!(ok, "down: {out} {err}");
+    assert!(out.contains("unmount: send to lead"), "{out}");
+    assert!(
+        !out.contains("send to worker-1"),
+        "down ran the reaped worker's unmount again: {out}"
+    );
+}

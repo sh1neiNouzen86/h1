@@ -11,8 +11,9 @@
 //! - `mount` runs right after the node's host answers.
 //! - A failing `setup`, `open` or `mount` step rolls the whole run back: opened sessions stop in
 //!   reverse order and everything the run claimed is released.
-//! - `unmount` runs on `down`, before the sessions stop. A step that fails or times out is reported
-//!   and skipped; it never blocks the stop and the release that follow.
+//! - `unmount` runs on `down`, before the sessions stop, and for one session when `reap` stops it
+//!   as finished or `guard` gives up on it; each call runs at most once. A step that fails or times
+//!   out is reported and skipped; it never blocks the stop and the release that follow.
 //!
 //! Every hook is checked before anything happens, so an unsupported step fails the run with
 //! nothing opened or claimed. Secrets (`${vault.*}`) reach only a `run` step's environment. The
@@ -673,30 +674,112 @@ pub fn unmount_path(run_dir: &Path) -> std::path::PathBuf {
     run_dir.join("unmount.json")
 }
 
-/// Run the kept unmount calls, never failing: each problem becomes one report line.
+/// The session an unmount call is for: every call names it with `-n`.
+fn call_session(call: &UnmountCall) -> Option<&str> {
+    let at = call.args.iter().position(|a| a == "-n")?;
+    call.args.get(at + 1).map(String::as_str)
+}
+
+/// Run the kept unmount calls of every session of a run (`down`). Never fails: each problem
+/// becomes one report line.
 pub fn run_unmount(runner: &dyn crate::cli::LabRunner, run_dir: &Path) -> Vec<String> {
+    take_and_run(runner, run_dir, &|_| true)
+}
+
+/// Run the kept unmount calls of one session: `reap` stopping a finished session, or `guard`
+/// giving up on one. Those calls are taken out of the snapshot first, so `down` does not run
+/// them a second time.
+pub fn run_unmount_for(
+    runner: &dyn crate::cli::LabRunner,
+    run_dir: &Path,
+    session: &str,
+) -> Vec<String> {
+    take_and_run(runner, run_dir, &|call| call_session(call) == Some(session))
+}
+
+/// Take the calls `pick` selects out of the snapshot, then run them, under a lock beside it so a
+/// `reap` and a `down` of the same run never both run a call. Each call runs at most once: the
+/// snapshot is rewritten before they run. Unmount never blocks cleanup, so a lock or a rewrite
+/// that fails is reported and the calls still run.
+fn take_and_run(
+    runner: &dyn crate::cli::LabRunner,
+    run_dir: &Path,
+    pick: &dyn Fn(&UnmountCall) -> bool,
+) -> Vec<String> {
     let path = unmount_path(run_dir);
+    if !path.exists() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    // Never removed, like the registry lock: removing it would let two holders lock two files.
+    let lock_path = run_dir.join("unmount.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .and_then(|f| f.lock().map(|()| f));
+    if let Err(e) = &lock {
+        lines.push(format!(
+            "unmount: running without the lock {} ({e})",
+            lock_path.display()
+        ));
+    }
     let calls: Vec<UnmountCall> = match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(calls) => calls,
             Err(e) => {
-                return vec![format!(
+                lines.push(format!(
                     "unmount skipped: {} is malformed ({e})",
                     path.display()
-                )];
+                ));
+                return lines;
             }
         },
-        Err(_) => return Vec::new(),
+        Err(_) => return lines, // taken by whoever held the lock before us
     };
-    let mut lines = Vec::new();
-    for call in calls {
+    let (mine, rest): (Vec<UnmountCall>, Vec<UnmountCall>) =
+        calls.into_iter().partition(|c| pick(c));
+    if mine.is_empty() {
+        return lines;
+    }
+    let kept = if rest.is_empty() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())
+    } else {
+        write_atomic(&path, &rest)
+    };
+    if let Err(e) = kept {
+        lines.push(format!(
+            "unmount: could not update {} ({e}); its calls may run again on down",
+            path.display()
+        ));
+    }
+    for call in mine {
         let refs: Vec<&str> = call.args.iter().map(String::as_str).collect();
         match runner.h1(&refs) {
             Ok(_) => lines.push(format!("unmount: {}", summary(&call.args))),
             Err(e) => lines.push(format!("unmount abandoned: {} ({e})", summary(&call.args))),
         }
     }
+    drop(lock);
     lines
+}
+
+/// Write the whole snapshot to a side file and rename it over, so a reader never sees half.
+pub fn write_atomic(path: &Path, calls: &[UnmountCall]) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(calls).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()
+    });
+    match written.and_then(|()| std::fs::rename(&tmp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("write {}: {e}", path.display()))
+        }
+    }
 }
 
 fn summary(args: &[String]) -> String {

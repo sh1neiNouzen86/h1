@@ -199,6 +199,11 @@ fn run_loop(
             println!("no sessions in scope");
         }
         for effect in supervisor.tick(begun.elapsed(), mode, &seen) {
+            if !dry_run && matches!(effect, Effect::Stop { .. } | Effect::GiveUp { .. }) {
+                for line in unmount_session(effect.name(), scope.run.as_deref()) {
+                    note(&line, &log_path);
+                }
+            }
             let outcome = if dry_run { Ok(()) } else { execute(&effect) };
             if outcome.is_err() {
                 failures += 1;
@@ -399,6 +404,36 @@ pub(crate) fn newest_edit(root: &Path, cap: usize) -> Option<SystemTime> {
         }
     }
     newest
+}
+
+/// A session `reap` stops as finished, or that `guard` gives up on, gets its run's `unmount`
+/// calls first (spec 008). They are taken out of the run's snapshot, so `down` does not repeat
+/// them; a failing call is reported and never holds up the stop. Nothing is released here: the
+/// run's claims stay for `down`.
+fn unmount_session(name: &str, run: Option<&str>) -> Vec<String> {
+    let Some(run) = run
+        .map(str::to_owned)
+        .or_else(|| manifest::run_of_node(name))
+    else {
+        return Vec::new();
+    };
+    let Ok(bin) = env::current_exe() else {
+        return Vec::new();
+    };
+    let runner = crate::battleplan::cli::ProcessRunner { bin };
+    let run_dir = crate::battleplan::cli::h1_home().join("runs").join(run);
+    crate::battleplan::hooks::run_unmount_for(&runner, &run_dir, name)
+}
+
+/// One line on stdout and in the log.
+fn note(line: &str, log: &Path) {
+    println!("{line}");
+    if let Some(parent) = log.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(file, "{} {line}", hub::now_ms());
+    }
 }
 
 /// Runs one effect by running h1 itself, so a failure carries the command's own reason.

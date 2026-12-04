@@ -733,9 +733,7 @@ pub fn up_core_with_hooks(
         }
     }
     if !unmount.is_empty() {
-        let path = crate::hooks::unmount_path(&run_dir);
-        let text = serde_json::to_string_pretty(&unmount).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+        crate::hooks::write_atomic(&crate::hooks::unmount_path(&run_dir), &unmount)?;
     }
     let manifest_path = write_manifest_to(&manifest, &req.manifest_dir)?;
     let mut opened: Vec<String> = Vec::new();
@@ -1411,7 +1409,8 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn h1_home() -> PathBuf {
+/// h1's home for run directories: `H1_HOME`, else `~/.h1`.
+pub fn h1_home() -> PathBuf {
     if let Some(home) = std::env::var_os("H1_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(home);
     }

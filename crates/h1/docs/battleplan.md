@@ -547,13 +547,13 @@ An `up` that is killed part-way is rolled back the same way by the next `h1 up` 
 
 A failure in `setup`, `open` or `mount` rolls the whole run back: the sessions it opened stop in reverse order and everything the run claimed is released, so a failed replica leaves nothing behind.
 
-**unmount** runs on `h1 down`, before the sessions stop: `send` and `signal` with literal text only (it is kept until `down` in the run directory, where no environment or vault is read). A step that fails or times out is reported as `unmount abandoned` and never blocks the stop and the release that follow.
+**unmount** runs on `h1 down`, before the sessions stop: `send` and `signal` with literal text only (it is kept until `down` in the run directory, where no environment or vault is read). A step that fails or times out is reported as `unmount abandoned` and never blocks the stop and the release that follow. When `h1 reap` stops a session as finished, or `h1 guard` gives up on one, that session's unmount calls run first and are taken out of the snapshot, so `down` runs each call at most once; neither releases anything, the run's claims stay for `down`.
 
 Any step may carry `when = <condition>`: a static condition like a harness `when` (`var.*`, `defaults.*`, `env.*`, literals), evaluated at load time per stamped replica, so `when = "${index}" == "1"` keeps a step on the first replica only. A false step is dropped before `check`, `plan`, `preview` and `up` see it.
 
 `h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values.
 
-Not executed yet (rejected before anything starts): `release` steps (a run's claims are always released on `down` anyway), and unmount on `reap` or when `guard` gives up.
+Not executed yet (rejected before anything starts): `release` steps (a run's claims are always released on `down` anyway).
 
 Phase 3 update hooks and runtime `when` are not implemented.
 
