@@ -4,8 +4,10 @@
 //! host command for `run`. The order and the failure rules are fixed:
 //!
 //! - `setup` runs before a node is opened, in plan order (parents first). `alloc "port"` claims a
-//!   port for the run and `alloc "worktree"` / `alloc "tmp"` create a directory that must not exist
-//!   yet; each exports its value to the session's environment under `env`.
+//!   port for the run; `alloc "worktree"`, `alloc "clone"` and `alloc "tmp"` create a directory that
+//!   must not exist yet; each exports its value to the session's environment under `env`.
+//!   `alloc "proc"` starts a host process that lives until the run is released; `run` runs a host
+//!   command to completion.
 //! - `mount` runs right after the node's host answers.
 //! - A failing `setup`, `open` or `mount` step rolls the whole run back: opened sessions stop in
 //!   reverse order and everything the run claimed is released.
@@ -103,9 +105,10 @@ pub fn validate(hooks: &HookMap) -> Result<(), String> {
         for hook in list {
             for step in &hook.steps {
                 let ok = match (hook.name.as_str(), step.kind.as_str()) {
-                    ("setup", "alloc") => {
-                        matches!(step.label.as_deref(), Some("port" | "worktree" | "tmp"))
-                    }
+                    ("setup", "alloc") => matches!(
+                        step.label.as_deref(),
+                        Some("port" | "worktree" | "tmp" | "clone" | "proc")
+                    ),
                     ("setup", "run") => true,
                     ("mount", "send" | "signal" | "relation") => true,
                     ("unmount", "send" | "signal") => true,
@@ -118,7 +121,7 @@ pub fn validate(hooks: &HookMap) -> Result<(), String> {
                     };
                     return Err(format!(
                         "harness {harness}: {} step {what} (line {}) is not executed by this h1; \
-                         supported: setup alloc \"port\"/\"worktree\"/\"tmp\" and run, mount send/signal/relation, \
+                         supported: setup alloc \"port\"/\"worktree\"/\"tmp\"/\"clone\"/\"proc\" and run, mount send/signal/relation, \
                          unmount send/signal",
                         hook.name, step.line
                     ));
@@ -126,6 +129,18 @@ pub fn validate(hooks: &HookMap) -> Result<(), String> {
                 if step.kind == "send" {
                     wait_quiet(step)?;
                     timeout_attr(step)?;
+                }
+                let needs: &[&str] = match (step.kind.as_str(), step.label.as_deref()) {
+                    ("alloc", Some("worktree" | "tmp")) => &["path"],
+                    ("alloc", Some("clone")) => &["source", "path"],
+                    ("alloc", Some("proc")) | ("run", _) => &["command"],
+                    _ => &[],
+                };
+                if let Some(missing) = needs.iter().find(|k| attr(step, k).is_none()) {
+                    return Err(format!(
+                        "harness {harness}: {} step (line {}) needs {missing}",
+                        hook.name, step.line
+                    ));
                 }
                 if hook.name == "unmount" {
                     for (key, value) in &step.attributes {
@@ -194,8 +209,12 @@ pub fn setup(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<Vec<(String, String)
     for step in &hook.steps {
         match step.kind.as_str() {
             "alloc" => {
+                if step.label.as_deref() == Some("proc") {
+                    alloc_proc(ctx, step)?;
+                    continue;
+                }
                 let value = match step.label.as_deref() {
-                    Some("worktree") | Some("tmp") => alloc_path(ctx, step)?,
+                    Some("worktree" | "tmp" | "clone") => alloc_path(ctx, step)?,
                     _ => alloc_port(ctx, step)?,
                 };
                 if let Some(name) = text_attr(step, "env")? {
@@ -230,7 +249,8 @@ fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
     Ok(out.trim().to_owned())
 }
 
-/// `alloc "worktree" { path ref }` or `alloc "tmp" { path }`. The path must not exist: h1 only
+/// `alloc "worktree" { path ref }`, `alloc "clone" { source path ref }` or `alloc "tmp" { path }`.
+/// The path must not exist: h1 only
 /// claims what it creates, so a release can never remove someone else's directory. The claim is
 /// recorded after the directory exists; a crash in between leaves an unrecorded directory behind,
 /// never a recorded one that is not h1's.
@@ -245,7 +265,30 @@ fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
         ));
     }
     let id = intend(ctx, kind, &path.display().to_string())?;
-    if kind == "worktree" {
+    if kind == "clone" {
+        let source = text_attr(step, "source")?.ok_or("alloc \"clone\" needs source")?;
+        let source = render(ctx, source)?;
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(ctx.cwd).args(["clone", "--quiet"]);
+        if let Some(r) = text_attr(step, "ref")? {
+            cmd.arg("--branch").arg(render(ctx, r)?);
+        }
+        let out = cmd
+            .arg("--")
+            .arg(&source)
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("git clone: {e}"))?;
+        if !out.status.success() {
+            // git removes what it made of the target when a clone fails.
+            return Err(format!(
+                "git clone {source} {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    } else if kind == "worktree" {
         let mut cmd = std::process::Command::new("git");
         // A named branch, not a detached HEAD: commits made in the worktree stay reachable after
         // `down` removes it.
@@ -289,6 +332,46 @@ fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
     )?;
     prepared(ctx, &id)?;
     Ok(value)
+}
+
+/// `alloc "proc" { command env }`: start a host process that lives as long as the run. It is
+/// journalled before it starts, its id is journalled right after, and then it is recorded for the
+/// run, so `down`, a failed `up` and the recovery of a killed `up` all stop it. It gets its own
+/// process group, so a Ctrl-C meant for `up` does not reach it; stdin, stdout and stderr are null.
+fn alloc_proc(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {
+    let (argv, env) = host_command(ctx, step)?;
+    let id = intend(ctx, "proc", "")?;
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .envs(env)
+        .current_dir(ctx.cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = crate::journal::release(ctx.journal, &id);
+            return Err(format!("alloc \"proc\" {}: {e}", argv[0]));
+        }
+    };
+    let token = proc_token(child.id());
+    // Not waited on: it outlives `up`, and `down` or a rollback stops it through the registry.
+    drop(child);
+    crate::journal::set_value(ctx.journal, &id, &token).map_err(|e| journal_err(ctx, e))?;
+    h1(
+        ctx,
+        &[
+            "alloc".into(),
+            "--run".into(),
+            ctx.run.to_owned(),
+            "proc".into(),
+            token,
+        ],
+    )?;
+    prepared(ctx, &id)
 }
 
 /// Close the journal of a run whose claims h1 has released: every open record ends `released`.
@@ -341,7 +424,8 @@ pub fn sweep_unrecorded(run_dir: &Path, run: &str) -> Vec<String> {
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false),
-            "tmp" => std::fs::remove_dir_all(path).is_ok(),
+            // Never recorded, so no session ever worked in it.
+            "tmp" | "clone" => std::fs::remove_dir_all(path).is_ok(),
             _ => false,
         };
         lines.push(if removed {
@@ -421,7 +505,7 @@ fn proc_start(_pid: u32) -> Option<u64> {
 
 /// Stop the process a token names, if it is still that process. Returns false when the token is
 /// empty or unreadable (the spawn never got recorded), true when it is gone afterwards.
-pub(crate) fn stop_proc(token: &str) -> bool {
+pub fn stop_proc(token: &str) -> bool {
     let (pid, start) = match token.split_once('@') {
         Some((pid, start)) => (pid, start.parse::<u64>().ok()),
         None => (token, None),

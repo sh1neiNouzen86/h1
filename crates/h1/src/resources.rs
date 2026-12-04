@@ -273,15 +273,9 @@ pub fn free_one(r: &Resource) -> Result<(), String> {
         }
         Kind::Port => Ok(()),
         Kind::Proc => {
-            if r.value.parse::<u32>().is_ok() {
-                #[cfg(unix)]
-                let _ = Command::new("kill").arg(&r.value).output();
-                // The process and the children it started, like `kill` on a Unix job.
-                #[cfg(windows)]
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &r.value, "/T", "/F"])
-                    .output();
-            }
+            // `PID`, or `PID@START` from a setup `alloc "proc"`: then a process that merely
+            // reuses the id is left alone.
+            ::battleplan::hooks::stop_proc(&r.value);
             Ok(())
         }
     }

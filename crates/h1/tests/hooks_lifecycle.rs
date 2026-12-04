@@ -389,3 +389,118 @@ fn failed_open_leaks_no_port_or_worktree() {
         "claims left: {claims}"
     );
 }
+
+const TEAM_CLONE_PROC: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "lead" {
+  kind = "h1" role = "commander" model = "system-one"
+  setup {
+    alloc "clone" { source = "origin-repo" path = "lead-clone" env = "CLONE" }
+    alloc "proc" { command = ["sh", "-c", "echo $$ > PIDFILE; exec sleep 60"] }
+    run { command = ["sh", "-c", "RUNCMD"] }
+  }
+  open { command = ["cat"] detached = true }
+}
+team "default" { root = "lead" }
+"#;
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn gone_within(pid: &str, secs: u64) -> bool {
+    let start = std::time::Instant::now();
+    while alive(pid) {
+        if start.elapsed().as_secs() >= secs {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+/// The proc writes its pid file as it starts; wait for it rather than race it.
+fn proc_pid(work: &Path) -> String {
+    let file = work.join("proc.pid");
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok(pid) = fs::read_to_string(&file)
+            && !pid.trim().is_empty()
+        {
+            return pid.trim().to_string();
+        }
+        assert!(start.elapsed().as_secs() < 5, "the proc never started");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// `run` is a shell line for the `run` step that follows the claims.
+fn team_clone_proc(work: &Path, run: &str) -> String {
+    let origin = work.join("origin-repo");
+    fs::create_dir(&origin).unwrap();
+    git_repo(&origin);
+    TEAM_CLONE_PROC
+        .replace("RUNCMD", run)
+        .replace("PIDFILE", work.join("proc.pid").to_str().unwrap())
+}
+
+#[test]
+fn clone_and_proc_are_claimed_by_setup_and_freed_by_down() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(work.path(), &team_clone_proc(work.path(), "true"));
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(ok, "up: {out} {err}");
+    let clone = work.path().join("lead-clone");
+    assert!(clone.join(".git").exists(), "clone not made");
+    let pid = proc_pid(work.path());
+    let pid = pid.as_str();
+    assert!(alive(pid), "proc not running after up");
+    let (_, claims, _) = sb.h1(&["resources"]);
+    assert!(
+        claims.contains("clone") && claims.contains("proc"),
+        "{claims}"
+    );
+    let (ok, out, err) = sb.h1(&["down", &file]);
+    assert!(ok, "down: {out} {err}");
+    assert!(gone_within(pid, 5), "down left the proc running");
+    assert!(!clone.exists(), "down left the clone");
+    let (_, claims, _) = sb.h1(&["resources"]);
+    assert!(
+        !claims.contains("clone") && !claims.contains("proc"),
+        "{claims}"
+    );
+}
+
+#[test]
+fn failed_setup_after_proc_and_clone_rolls_both_back() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(
+        work.path(),
+        &team_clone_proc(
+            work.path(),
+            "i=0; while [ ! -s PIDFILE ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; exit 3",
+        ),
+    );
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(!ok, "up must fail: {out} {err}");
+    let pid = proc_pid(work.path());
+    assert!(gone_within(&pid, 5), "rollback left the proc running");
+    assert!(
+        !work.path().join("lead-clone").exists(),
+        "rollback left the clone"
+    );
+    let (_, claims, _) = sb.h1(&["resources"]);
+    assert!(
+        !claims.contains("clone") && !claims.contains("proc"),
+        "{claims}"
+    );
+}

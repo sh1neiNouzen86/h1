@@ -539,11 +539,11 @@ team "default" { root = "lead" }
 
 `h1 up` runs hooks through h1 itself; `h1 down` runs `unmount`. Every hook is checked before anything happens, so a step this h1 cannot run fails the run with nothing opened or claimed.
 
-**setup** runs once per stamped harness, before `open`, parents first. `alloc "port" { range = "LOW-HIGH" env = "NAME" }` claims a port for the run (`h1 ports alloc`) and puts it in the session's environment as `NAME`. `alloc "worktree" { path = "wt/worker-${index}" ref = "main" env = "WORKTREE" }` creates a git worktree of the `.bp` file's repository on a new branch `h1/RUN/SESSION` (from `ref`, default `HEAD`), which outlives the worktree so its commits are never lost, and `alloc "tmp" { path = ... }` a directory; the path (relative to the `.bp` file) must not exist yet, so h1 only ever claims and later removes what it created, and a worktree with uncommitted changes is kept on `down`. `run { command = [...] env = { ... } }` runs a command on the host from the `.bp` file's directory; a `${vault.*}` value goes only into its environment.
+**setup** runs once per stamped harness, before `open`, parents first. `alloc "port" { range = "LOW-HIGH" env = "NAME" }` claims a port for the run (`h1 ports alloc`) and puts it in the session's environment as `NAME`. `alloc "worktree" { path = "wt/worker-${index}" ref = "main" env = "WORKTREE" }` creates a git worktree of the `.bp` file's repository on a new branch `h1/RUN/SESSION` (from `ref`, default `HEAD`), which outlives the worktree so its commits are never lost, and `alloc "tmp" { path = ... }` a directory; the path (relative to the `.bp` file) must not exist yet, so h1 only ever claims and later removes what it created, and a worktree with uncommitted changes is kept on `down`. `alloc "clone" { source = "URL-or-path" path = "..." ref = "BRANCH" env = "NAME" }` makes a `git clone` at a new path the same way; a clone with uncommitted changes is kept on `down`. `alloc "proc" { command = [...] env = { ... } }` starts a host process that lives as long as the run, in its own process group with null stdio; it is recorded as `PID@START`, so `down` stops it and never a later process that reuses its id. `run { command = [...] env = { ... } }` runs a command on the host from the `.bp` file's directory and waits for it; a `${vault.*}` value goes only into the environment of a `run` or `proc` step.
 
 **mount** runs once the session's host answers: `send { text = "..." wait = "quiet" timeout = "60s" }`, `signal { emit = "NAME" to = "HARNESS" text = "..." }`, `relation { target = "HARNESS" kind = "depends_on" }`.
 
-An `up` that is killed part-way is rolled back the same way by the next `h1 up` or `h1 down` (it prints `recovered interrupted run RUN`): `up` holds an OS lock on `runs/RUN/lease` while it works, so a run whose `up` never finished and whose lease is free is known to be abandoned. A host command started by a `run` step is not killed by that recovery.
+An `up` that is killed part-way is rolled back the same way by the next `h1 up` or `h1 down` (it prints `recovered interrupted run RUN`): `up` holds an OS lock on `runs/RUN/lease` while it works, so a run whose `up` never finished and whose lease is free is known to be abandoned. A `run` step's command or an `alloc "proc"` that was running when `up` was killed is stopped by that recovery: each is journalled before it starts and its process id right after.
 
 A failure in `setup`, `open` or `mount` rolls the whole run back: the sessions it opened stop in reverse order and everything the run claimed is released, so a failed replica leaves nothing behind.
 
@@ -553,7 +553,7 @@ Any step may carry `when = <condition>`: a static condition like a harness `when
 
 `h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values.
 
-Not executed yet (rejected before anything starts): `alloc` of a clone or proc, `release` steps (a run's claims are always released on `down` anyway), and unmount on `reap` or when `guard` gives up.
+Not executed yet (rejected before anything starts): `release` steps (a run's claims are always released on `down` anyway), and unmount on `reap` or when `guard` gives up.
 
 Phase 3 update hooks and runtime `when` are not implemented.
 
