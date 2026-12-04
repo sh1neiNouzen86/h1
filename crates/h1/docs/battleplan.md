@@ -543,6 +543,8 @@ team "default" { root = "lead" }
 
 **mount** runs once the session's host answers: `send { text = "..." wait = "quiet" timeout = "60s" }`, `signal { emit = "NAME" to = "HARNESS" text = "..." }`, `relation { target = "HARNESS" kind = "depends_on" }`.
 
+An `up` that is killed part-way is rolled back the same way by the next `h1 up` or `h1 down` (it prints `recovered interrupted run RUN`): `up` holds an OS lock on `runs/RUN/lease` while it works, so a run whose `up` never finished and whose lease is free is known to be abandoned. A host command started by a `run` step is not killed by that recovery.
+
 A failure in `setup`, `open` or `mount` rolls the whole run back: the sessions it opened stop in reverse order and everything the run claimed is released, so a failed replica leaves nothing behind.
 
 **unmount** runs on `h1 down`, before the sessions stop: `send` and `signal` with literal text only (it is kept until `down` in the run directory, where no environment or vault is read). A step that fails or times out is reported as `unmount abandoned` and never blocks the stop and the release that follow.

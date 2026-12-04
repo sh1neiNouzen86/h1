@@ -204,3 +204,73 @@ fn down_releases_what_the_run_claimed() {
         "down left the run's port claimed: {listed}"
     );
 }
+
+#[test]
+fn killed_up_is_rolled_back_by_the_next_up() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let slow = work.path().join("slow.bp");
+    fs::write(
+        &slow,
+        r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "slowpoke" {
+  kind = "h1" role = "worker" model = "system-one"
+  setup {
+    alloc "port" { range = "46700-46749" env = "HTTP_PORT" }
+    run { command = ["sleep", "15"] }
+  }
+  open { command = ["cat"] detached = true }
+}
+team "default" { root = "slowpoke" }
+"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_h1"))
+        .args(["up", slow.to_str().unwrap()])
+        .env("H1_DIR", sb.h1_dir.path())
+        .env("H1_CONFIG_DIR", sb.cfg.path())
+        .env("H1_HOME", sb.home.path())
+        .env("H1_BIN", env!("CARGO_BIN_EXE_h1"))
+        .env_remove("H1_STORE")
+        .env_remove("H1_SOCKET")
+        .env_remove("H1_NAME")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while !sb.h1(&["resources"]).1.contains("port 467") {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "setup never claimed its port"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        sb.h1(&["resources"]).1.contains("port 467"),
+        "claim should outlive the kill"
+    );
+    let file = work.path().join("team.bp");
+    fs::write(&file, TEAM).unwrap();
+    let (ok, out, err) = sb.h1(&["up", file.to_str().unwrap()]);
+    assert!(ok, "next up: {out} {err}");
+    assert!(out.contains("recovered interrupted run"), "{out}");
+    let (_, claims, _) = sb.h1(&["resources"]);
+    assert!(
+        !claims.contains("port 467"),
+        "stale port not released: {claims}"
+    );
+    let (_, runs, _) = sb.h1(&["runs"]);
+    assert_eq!(
+        runs.lines().filter(|l| l.starts_with("default-")).count(),
+        1,
+        "only the new run remains: {runs}"
+    );
+    let (ok, out, err) = sb.h1(&["down", file.to_str().unwrap()]);
+    assert!(ok, "down: {out} {err}");
+}

@@ -680,6 +680,9 @@ pub fn up_core_with_hooks(
     let trace_dir = run_dir.join("trace");
     std::fs::create_dir_all(&trace_dir)
         .map_err(|e| format!("create {}: {e}", trace_dir.display()))?;
+    // Held until this `up` returns (the OS drops it if the process dies): while it is held, no
+    // other invocation treats this run as interrupted.
+    let _lease = take_lease(&run_dir)?;
     let mut nodes = req.nodes.clone();
     for (node, (_, _, vault_env)) in nodes.iter_mut().zip(rendered.iter()) {
         node.vault_env = vault_env.clone();
@@ -884,6 +887,76 @@ fn last_released(
         }
     }
     Ok(latest)
+}
+
+fn lease_path(run_dir: &Path) -> PathBuf {
+    run_dir.join("lease")
+}
+
+fn open_lease(run_dir: &Path) -> Result<std::fs::File, String> {
+    let path = lease_path(run_dir);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("open {}: {e}", path.display()))
+}
+
+fn take_lease(run_dir: &Path) -> Result<std::fs::File, String> {
+    let file = open_lease(run_dir)?;
+    file.try_lock()
+        .map_err(|e| format!("run {} is busy: {e}", run_dir.display()))?;
+    Ok(file)
+}
+
+/// Roll back every `up` that was interrupted: its manifest exists, it never finished (no
+/// `run.json`), and no process holds its lease. Its sessions stop, what it claimed is released,
+/// and its manifest goes, exactly as a failed `up` would have done. Returns one line per run.
+pub fn heal_interrupted(
+    runner: &dyn LabRunner,
+    manifests: &[Manifest],
+    manifest_dir: &Path,
+    home: &Path,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for manifest in manifests {
+        let run_dir = home.join("runs").join(&manifest.run);
+        if run_dir.join("run.json").exists() || !run_dir.exists() {
+            continue;
+        }
+        let Ok(lease) = open_lease(&run_dir) else {
+            continue;
+        };
+        if lease.try_lock().is_err() {
+            continue; // an `up` is still working on it
+        }
+        for node in manifest.nodes.iter().rev() {
+            let _ = runner.stop(&node.name);
+        }
+        if let Err(e) = runner.release(&manifest.run) {
+            lines.push(format!(
+                "interrupted run {} not recovered: release failed ({e})",
+                manifest.run
+            ));
+            continue;
+        }
+        let _ = std::fs::remove_file(crate::hooks::unmount_path(&run_dir));
+        let _ = mark_released(home, manifest);
+        for file in [
+            format!("{}.json", manifest.run),
+            format!("{}.events.jsonl", manifest.run),
+        ] {
+            let _ = std::fs::remove_file(manifest_dir.join(file));
+        }
+        let _ = std::fs::write(
+            run_dir.join("error.log"),
+            "up was interrupted; the next invocation stopped its sessions and released its resources\n",
+        );
+        lines.push(format!("recovered interrupted run {}", manifest.run));
+    }
+    lines
 }
 
 pub fn down_core(
@@ -1653,6 +1726,16 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
         Cmd::Up { args, dry_run } => {
             let (spec, team, resolved) = load_and_resolve(&args)?;
             let home = h1_home();
+            let healed = if dry_run {
+                Vec::new()
+            } else {
+                heal_interrupted(
+                    &ProcessRunner::from_env(),
+                    &Manifest::list(),
+                    &crate::manifest::dir(),
+                    &home,
+                )
+            };
             let run = new_run_id(&team.name);
             let trace_dir = home.join("runs").join(&run).join("trace");
             let opts = PlanOpts {
@@ -1711,7 +1794,11 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                 up_dry_run_core(&req).map_err(|e| err(&crate::vault::scrub(&e, &vaults.values())))
             } else {
                 up_core_with_hooks(&req, &hooks, &hook_dir, &runner)
-                    .map(|o| o.output)
+                    .map(|o| {
+                        let mut out: String = healed.iter().map(|l| format!("{l}\n")).collect();
+                        out.push_str(&o.output);
+                        out
+                    })
                     .map_err(|e| err(&crate::vault::scrub(&e, &vaults.values())))
             }
         }
@@ -1767,8 +1854,17 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
             }
         },
         Cmd::Down { file, run, purge } => {
-            let manifests = Manifest::list();
             let home = h1_home();
+            let healed = heal_interrupted(
+                &ProcessRunner::from_env(),
+                &Manifest::list(),
+                &crate::manifest::dir(),
+                &home,
+            );
+            for line in &healed {
+                eprintln!("{line}");
+            }
+            let manifests = Manifest::list();
             let manifest = match (&run, &file) {
                 (Some(r), _) => match manifests.iter().find(|m| &m.run == r).cloned() {
                     Some(manifest) => manifest,
