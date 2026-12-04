@@ -8,9 +8,12 @@ description: >
 
 # h1 orchestrator
 
-h1 is the runtime: it hosts sessions and owns messaging, relations, events, waiting,
-recovery and resource cleanup. The harness inside each session does the work. This skill is
-only the judgment; never rebuild an h1 feature with a shell loop or a wrapper script.
+h1 is the runtime: it hosts sessions and owns provisioning, messaging, relations, events, waiting,
+recovery, resource ownership and cleanup. The harness inside each session does the work. This skill is
+only the judgment; never rebuild an h1 feature with a shell loop or a wrapper script, and never script
+setup, mount, unmount, or a git worktree — h1 provisions and cleans those up.
+
+- **h1 owns provisioning, ownership, and cleanup.** The skill does not script setup, mount, unmount, or a git worktree.
 
 1. **Discover.** Read `h1 --help` and `h1 <command> --help` (details: `crates/h1/README.md`)
    and use only what the installed binary lists; documented commands can be missing. Find
@@ -20,7 +23,7 @@ only the judgment; never rebuild an h1 feature with a shell loop or a wrapper sc
    Every session costs model calls and supervision.
 3. **Smallest topology.** Manager + workers for independent parts; one editor + read-only
    explorers for heavy reading; builder + separate reviewer for risky changes; parallel
-   attempts in separate worktrees when the approach is unclear. Pick each model from task
+   attempts in separate worktrees provisioned by h1 when the approach is unclear. Pick each model from task
    difficulty, cost, quota and user preference; never from habit. Write a team you will
    reopen as a `.bp` file (`h1 plan`, `h1 up`).
 4. **Ownership.** One editing session per worktree (absolute paths), or disjoint files
