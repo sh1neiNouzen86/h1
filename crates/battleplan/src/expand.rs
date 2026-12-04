@@ -78,7 +78,7 @@ pub fn expand(mut file: File) -> Result<File, Diagnostics> {
                                 _ => None,
                             });
                         out.extend(
-                            stamp(&file.name, block, prototype, &mut diags)
+                            stamp(&file.name, block, prototype, &prototypes, &mut diags)
                                 .into_iter()
                                 .map(Stmt::Block),
                         );
@@ -194,10 +194,40 @@ fn whole(expr: &Expr) -> Option<u32> {
     }
 }
 
+/// Lifecycle hooks of a prototype and of every prototype it `extends`, nearest first, one per
+/// kind. Walked in a loop; a cycle or an unknown target just ends the walk (the schema reports it).
+fn inherited_hooks(
+    start: Option<&Block>,
+    prototypes: &std::collections::HashMap<String, Block>,
+) -> Vec<Block> {
+    let mut hooks: Vec<Block> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut current = start;
+    while let Some(proto) = current {
+        if !seen.insert(proto.label.clone()) {
+            break;
+        }
+        for stmt in &proto.body {
+            if let Stmt::Block(hook) = stmt
+                && ["setup", "mount", "unmount"].contains(&hook.kind.as_str())
+                && !hooks.iter().any(|h| h.kind == hook.kind)
+            {
+                hooks.push(hook.clone());
+            }
+        }
+        current = proto
+            .assign("extends")
+            .and_then(|a| literal(&a.value))
+            .and_then(|name| prototypes.get(&name));
+    }
+    hooks
+}
+
 fn stamp(
     file: &str,
     block: Block,
     prototype: Option<&Block>,
+    prototypes: &std::collections::HashMap<String, Block>,
     diags: &mut Diagnostics,
 ) -> Vec<Block> {
     let label = block.label.clone().unwrap_or_default();
@@ -263,18 +293,15 @@ fn stamp(
         let mut copy = block.clone();
         copy.label = Some(format!("{label}-{index}"));
         copy.body.retain(|st| !matches!(st, Stmt::Assign(a) if matches!(a.key.as_str(), "count" | "count_max" | "when")));
-        // Prototype hooks must be copied before stamping so their references use this replica's identity.
-        if let Some(prototype) = prototype {
-            for hook in &prototype.body {
-                let Stmt::Block(hook) = hook else { continue };
-                if ["setup", "mount", "unmount"].contains(&hook.kind.as_str())
-                    && !copy
-                        .body
-                        .iter()
-                        .any(|stmt| matches!(stmt, Stmt::Block(own) if own.kind == hook.kind))
-                {
-                    copy.body.push(Stmt::Block(hook.clone()));
-                }
+        // Prototype hooks, including those inherited through `extends`, must be copied before
+        // stamping so their references use this replica's identity. The nearest one of a kind wins.
+        for hook in inherited_hooks(prototype, prototypes) {
+            if !copy
+                .body
+                .iter()
+                .any(|stmt| matches!(stmt, Stmt::Block(own) if own.kind == hook.kind))
+            {
+                copy.body.push(Stmt::Block(hook));
             }
         }
         stamp_templates(&mut copy, index, count);

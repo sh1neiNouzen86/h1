@@ -169,3 +169,26 @@ team "default" { root = "worker" }
         ["send"]
     );
 }
+
+#[test]
+fn hooks_inherited_through_extends_are_stamped_per_replica() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+prototype "base" { kind = "h1" role = "worker" open { command = ["cat"] } mount { send { text = "you are ${index}" } } }
+prototype "child" { extends = "base" }
+harness "worker" { prototype = "child" count = 2 }
+team "default" { root = "worker-1" members = ["worker-2"] }
+"#
+    );
+    let spec = load_str("inherit.bp", &source, &BTreeMap::new())
+        .unwrap_or_else(|errors| panic!("{}", errors.render(&source)));
+    for index in 1..=2 {
+        let mount = &spec.harness(&format!("worker-{index}")).unwrap().hooks[0];
+        assert_eq!(mount.name, "mount");
+        assert!(
+            matches!(&mount.steps[0].attributes[0].1, battleplan::spec::HookValue::Text(t) if t.display() == format!("you are {index}")),
+            "{mount:?}"
+        );
+    }
+}
