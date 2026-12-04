@@ -303,4 +303,30 @@ mod tests {
         }
         assert!(State::parse("nope").is_err());
     }
+
+    #[test]
+    fn reconcile_returns_record_left_in_allocating() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = begin(dir.path(), "run1", "port", "3000").unwrap();
+        mark(dir.path(), &rec.id, State::Allocating)
+            .unwrap()
+            .unwrap();
+        let found = reconcile(dir.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, rec.id);
+        assert_eq!(found[0].state, State::Allocating);
+    }
+
+    #[test]
+    fn reconcile_excludes_rolling_back_record_after_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = begin(dir.path(), "run1", "port", "3000").unwrap();
+        mark(dir.path(), &rec.id, State::RollingBack)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reconcile(dir.path()).len(), 1);
+        assert!(release(dir.path(), &rec.id).unwrap());
+        assert!(reconcile(dir.path()).is_empty());
+        assert_eq!(load(dir.path())[0].state, State::Released);
+    }
 }

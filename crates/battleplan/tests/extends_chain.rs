@@ -115,3 +115,57 @@ team "default" { root = "w" }
         "diagnostic must name the extends cycle: {text}"
     );
 }
+
+#[test]
+fn extends_unknown_prototype_names_the_target() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+prototype "child" { extends = "missing" kind = "h1" role = "worker" open { command = ["cat"] } }
+harness "w" { prototype = "child" }
+team "default" { root = "w" }
+"#
+    );
+    let text = load_str("unknown.bp", &source, &BTreeMap::new())
+        .unwrap_err()
+        .render(&source);
+    assert!(
+        text.contains("missing") && text.contains("unknown prototype"),
+        "diagnostic must name the unknown extends target: {text}"
+    );
+}
+
+#[test]
+fn extends_child_setup_hook_replaces_parent_setup() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+prototype "base" { kind = "h1" role = "worker" open { command = ["cat"] } setup { alloc "port" { range = "46000-46999" env = "HTTP_PORT" } } mount { send { text = "base-mount" } } }
+prototype "child" { extends = "base" setup { run { command = ["child-setup"] } } }
+harness "worker" { prototype = "child" }
+team "default" { root = "worker" }
+"#
+    );
+    let spec = load_str("hook-merge.bp", &source, &BTreeMap::new())
+        .unwrap_or_else(|errors| panic!("{}", errors.render(&source)));
+    let worker = spec.harness("worker").unwrap();
+    let setup = worker.hooks.iter().find(|h| h.name == "setup").unwrap();
+    assert_eq!(
+        setup
+            .steps
+            .iter()
+            .map(|s| s.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["run"],
+        "child setup must replace parent setup, not merge"
+    );
+    let mount = worker.hooks.iter().find(|h| h.name == "mount").unwrap();
+    assert_eq!(
+        mount
+            .steps
+            .iter()
+            .map(|s| s.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["send"]
+    );
+}
