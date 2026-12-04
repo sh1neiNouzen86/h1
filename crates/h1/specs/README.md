@@ -12,6 +12,6 @@ Specs are ordered by filename. Work on the lowest-numbered unfinished spec first
 | Ops | [005-local-lifecycle.md](005-local-lifecycle.md) | Verified (Linux in Docker, Windows native) |
 | P0 | [006-cross-platform.md](006-cross-platform.md) | Verified on Windows (GNU locally, MSVC in CI), Linux (Docker and CI) and macOS (CI) |
 | P0 | [007-session-commands.md](007-session-commands.md) | Implemented; verified on Windows (native tests), type-checked and linted for Linux and macOS (CI to run them) |
-| P1 | [008-battleplan-replication-conditions-lifecycle.md](008-battleplan-replication-conditions-lifecycle.md) | Phase 1 complete — A and B in `replicas_cli.rs`, G in `budget_cli.rs`, H chain part done (1000-link `extends`/`parent` chains load, cycles print the path; af54c30, 1c2388d); phase 2 hooks run in up/down (C, D, E pass in `hooks_lifecycle.rs`; worktree alloc, release steps and reap/guard unmount open); F, H feedback-ends (phase 3) open |
+| P1 | [008-battleplan-replication-conditions-lifecycle.md](008-battleplan-replication-conditions-lifecycle.md) | Phase 1 complete — A and B in `replicas_cli.rs`, G in `budget_cli.rs`, H chain part done (1000-link `extends`/`parent` chains load, cycles print the path; af54c30, 1c2388d); phase 2 hooks run in up/down (C, D, E pass in `hooks_lifecycle.rs`; clone/proc alloc, release steps and reap/guard unmount open); F, H feedback-ends (phase 3) open |
 
 A spec is complete only when all acceptance criteria are covered by automated tests or explicitly marked as manual checks.

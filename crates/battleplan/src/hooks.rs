@@ -4,7 +4,8 @@
 //! host command for `run`. The order and the failure rules are fixed:
 //!
 //! - `setup` runs before a node is opened, in plan order (parents first). `alloc "port"` claims a
-//!   port for the run and exports it to the session's environment under `env`.
+//!   port for the run and `alloc "worktree"` / `alloc "tmp"` create a directory that must not exist
+//!   yet; each exports its value to the session's environment under `env`.
 //! - `mount` runs right after the node's host answers.
 //! - A failing `setup`, `open` or `mount` step rolls the whole run back: opened sessions stop in
 //!   reverse order and everything the run claimed is released.
@@ -102,7 +103,9 @@ pub fn validate(hooks: &HookMap) -> Result<(), String> {
         for hook in list {
             for step in &hook.steps {
                 let ok = match (hook.name.as_str(), step.kind.as_str()) {
-                    ("setup", "alloc") => matches!(step.label.as_deref(), Some("port")),
+                    ("setup", "alloc") => {
+                        matches!(step.label.as_deref(), Some("port" | "worktree" | "tmp"))
+                    }
                     ("setup", "run") => true,
                     ("mount", "send" | "signal" | "relation") => true,
                     ("unmount", "send" | "signal") => true,
@@ -115,7 +118,7 @@ pub fn validate(hooks: &HookMap) -> Result<(), String> {
                     };
                     return Err(format!(
                         "harness {harness}: {} step {what} (line {}) is not executed by this h1; \
-                         supported: setup alloc \"port\" and run, mount send/signal/relation, \
+                         supported: setup alloc \"port\"/\"worktree\"/\"tmp\" and run, mount send/signal/relation, \
                          unmount send/signal",
                         hook.name, step.line
                     ));
@@ -173,24 +176,12 @@ pub fn setup(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<Vec<(String, String)
     for step in &hook.steps {
         match step.kind.as_str() {
             "alloc" => {
-                let range = text_attr(step, "range")?
-                    .map(|t| render(ctx, t))
-                    .transpose()?
-                    .unwrap_or_else(|| "40000-49999".to_owned());
-                let out = h1(
-                    ctx,
-                    &[
-                        "ports".into(),
-                        "alloc".into(),
-                        "--run".into(),
-                        ctx.run.to_owned(),
-                        "--range".into(),
-                        range,
-                    ],
-                )?;
-                let port = out.trim().to_owned();
+                let value = match step.label.as_deref() {
+                    Some("worktree") | Some("tmp") => alloc_path(ctx, step)?,
+                    _ => alloc_port(ctx, step)?,
+                };
                 if let Some(name) = text_attr(step, "env")? {
-                    env.push((render(ctx, name)?, port));
+                    env.push((render(ctx, name)?, value));
                 }
             }
             "run" => run_command(ctx, step)?,
@@ -198,6 +189,81 @@ pub fn setup(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<Vec<(String, String)
         }
     }
     Ok(env)
+}
+
+fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
+    let range = text_attr(step, "range")?
+        .map(|t| render(ctx, t))
+        .transpose()?
+        .unwrap_or_else(|| "40000-49999".to_owned());
+    let out = h1(
+        ctx,
+        &[
+            "ports".into(),
+            "alloc".into(),
+            "--run".into(),
+            ctx.run.to_owned(),
+            "--range".into(),
+            range,
+        ],
+    )?;
+    Ok(out.trim().to_owned())
+}
+
+/// `alloc "worktree" { path ref }` or `alloc "tmp" { path }`. The path must not exist: h1 only
+/// claims what it creates, so a release can never remove someone else's directory. The claim is
+/// recorded after the directory exists; a crash in between leaves an unrecorded directory behind,
+/// never a recorded one that is not h1's.
+fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
+    let kind = step.label.as_deref().unwrap_or("tmp");
+    let path = text_attr(step, "path")?.ok_or_else(|| format!("alloc \"{kind}\" needs path"))?;
+    let path = ctx.cwd.join(render(ctx, path)?);
+    if path.exists() {
+        return Err(format!(
+            "alloc \"{kind}\": {} already exists; h1 only claims a path it creates",
+            path.display()
+        ));
+    }
+    if kind == "worktree" {
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("-C")
+            .arg(ctx.cwd)
+            .args(["worktree", "add", "--detach"])
+            .arg(&path);
+        if let Some(r) = text_attr(step, "ref")? {
+            cmd.arg(render(ctx, r)?);
+        }
+        let out = cmd
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("git worktree add: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git worktree add {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        // create_dir, not create_dir_all: it fails if the path appeared meanwhile.
+        std::fs::create_dir(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+    }
+    let value = path.display().to_string();
+    h1(
+        ctx,
+        &[
+            "alloc".into(),
+            "--run".into(),
+            ctx.run.to_owned(),
+            kind.to_owned(),
+            value.clone(),
+        ],
+    )?;
+    Ok(value)
 }
 
 fn run_command(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {

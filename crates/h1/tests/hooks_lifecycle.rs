@@ -237,3 +237,90 @@ fn acceptance_d_setup_failure_on_second_replica_leaves_nothing() {
     let (_, runs, _) = sb.h1(&["runs"]);
     assert!(!runs.contains("default"), "manifest left: {runs}");
 }
+
+const TEAM_WT: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "worker" {
+  kind = "h1" role = "worker" model = "system-one" count = 1
+  setup {
+    alloc "port" { range = "46850-46899" env = "HTTP_PORT" }
+    alloc "worktree" { path = "wt/worker-${index}" env = "WORKTREE" }
+  }
+  open { command = ["sh", "-c", "echo WT=$WORKTREE; exec cat"] cwd = "wt/worker-${index}" detached = true }
+}
+team "default" { root = "worker-1" }
+"#;
+
+fn git_repo(dir: &Path) {
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+}
+
+#[test]
+fn worktree_exists_before_the_session_and_down_removes_it() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    git_repo(work.path());
+    let file = write_team(work.path(), TEAM_WT);
+    let wt = work.path().join("wt/worker-1");
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(ok, "up: {out} {err}");
+    assert!(
+        wt.join(".git").exists(),
+        "worktree not created at {}",
+        wt.display()
+    );
+    let (ok, screen, err) = sb.h1(&["wait", "-n", "worker-1", "--for", "WT=/", "--timeout", "20"]);
+    assert!(ok, "session did not see WORKTREE: {screen} {err}");
+    let (ok, out, err) = sb.h1(&["down", &file]);
+    assert!(ok, "down: {out} {err}");
+    assert!(!wt.exists(), "down left the worktree: {out}");
+    assert!(!sb.claimed_ports().contains("worktree"), "claim left");
+}
+
+#[test]
+fn worktree_path_that_already_exists_is_refused_and_untouched() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    git_repo(work.path());
+    let file = write_team(work.path(), TEAM_WT);
+    let wt = work.path().join("wt/worker-1");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(wt.join("mine.txt"), "not h1's").unwrap();
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(!ok, "up must refuse a pre-existing path: {out} {err}");
+    assert!(err.contains("already exists"), "{err}");
+    assert!(
+        wt.join("mine.txt").exists(),
+        "pre-existing directory was touched"
+    );
+    let claims = sb.claimed_ports();
+    assert!(
+        !claims.contains("port") && !claims.contains("worktree"),
+        "claims left: {claims}"
+    );
+    assert!(!sb.sessions().contains("worker-1"), "session left");
+}
