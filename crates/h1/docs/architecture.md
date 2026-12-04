@@ -134,3 +134,9 @@ expression form, resolved by the same `resolve` pass; references stay the leaves
 3. Only if the adapter needs a config key the `vault` block does not already carry
    (`path`, `account`, `command`, `secrets`): add the field to `spec::Vault` in `spec.rs`
    and read it in `schema::parse_vault`.
+
+## Resource journal
+
+pending, allocating, prepared, starting, running, stopping, rolling_back, released.
+
+down, reap, and guard do not share a cleanup path, and this file does not wire the commands.

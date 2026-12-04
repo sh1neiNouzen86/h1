@@ -142,7 +142,7 @@ team "default" {
 
 # Implementation notes
 
-The sections below are the implementation contract built on the vault above. Each section cites the vault rule it implements. The vault text above is the specification and does not change.
+The sections below are the implementation contract built on the vault above. Each section cites the vault rule it implements. The vault text above is the specification and does not change. For the code that implements each pass, see [`architecture.md`](architecture.md).
 
 ## Schema
 
@@ -531,6 +531,16 @@ team "default" { root = "lead" }
 ```
 
 `--var workers=1` opens `lead`, `worker-1` and `reviewer-1`; `--var workers=0` opens only `lead`; `--var tier=lite` opens no reviewer. A harness that names a removed harness as its `parent`, or a team that names one as `root` or in `members`, is an error that says which condition removed it; give the child the same `when`, or change the parent.
+
+## Lifecycle hooks
+
+**setup** runs once per stamped harness, before `open`, parents first; if a step fails the harness is not opened, its subtree is skipped, and resources already allocated are released.
+
+**mount** runs once when the session is up and its host answers; a failure is logged in the run manifest and the session keeps running.
+
+**unmount** runs on `h1 down`, on `reap` of a finished session, and when `guard` gives up; it never blocks cleanup, so after `timeout` the steps are abandoned and the release still runs.
+
+Phase 3 update hooks and runtime `when` are not implemented.
 
 ## `defaults` paths
 
