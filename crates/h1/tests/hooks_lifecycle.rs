@@ -324,3 +324,49 @@ fn worktree_path_that_already_exists_is_refused_and_untouched() {
     );
     assert!(!sb.sessions().contains("worker-1"), "session left");
 }
+
+#[test]
+fn failed_mount_rolls_the_session_back() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let team = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "worker" {
+  kind = "h1" role = "worker" model = "system-one" count = 1
+  setup { alloc "port" { range = "46800-46849" env = "HTTP_PORT" } }
+  open { command = ["cat"] detached = true }
+  mount { relation { target = "nobody" kind = "not-a-kind" } }
+}
+team "default" { root = "worker-1" }
+"#;
+    let file = write_team(work.path(), team);
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(!ok, "up must fail when mount fails: {out} {err}");
+    assert!(err.contains("mount failed for worker-1"), "{err}");
+    assert!(!sb.sessions().contains("worker-1"), "session left up");
+    assert!(!sb.claimed_ports().contains("port"), "port left claimed");
+}
+
+#[test]
+fn failed_open_leaks_no_port_or_worktree() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    git_repo(work.path());
+    let team = TEAM_WT.replace(
+        r#"open { command = ["sh", "-c", "echo WT=$WORKTREE; exec cat"] cwd = "wt/worker-${index}" detached = true }"#,
+        r#"open { command = ["/nonexistent/h1-test-program"] detached = true }"#,
+    );
+    assert_ne!(team, TEAM_WT, "fixture replacement did not apply");
+    let file = write_team(work.path(), &team);
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(!ok, "up must fail when open fails: {out} {err}");
+    assert!(err.contains("open failed for worker-1"), "{err}");
+    assert!(!work.path().join("wt/worker-1").exists(), "worktree leaked");
+    let claims = sb.claimed_ports();
+    assert!(
+        !claims.contains("port") && !claims.contains("worktree"),
+        "claims left: {claims}"
+    );
+}
