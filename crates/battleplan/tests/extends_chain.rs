@@ -1,0 +1,79 @@
+use battleplan::load::load_str;
+use std::collections::BTreeMap;
+
+const HEADER: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+"#;
+
+#[test]
+fn thousand_prototype_extends_links_load() {
+    let mut source = String::from(HEADER);
+    source.push_str(
+        "prototype \"p0\" { kind = \"h1\" role = \"worker\" open { command = [\"cat\"] } }\n",
+    );
+    for i in 1..=1000 {
+        source.push_str(&format!(
+            "prototype \"p{i}\" {{ extends = \"p{}\" }}\n",
+            i - 1
+        ));
+    }
+    source.push_str(
+        "harness \"worker\" { prototype = \"p1000\" }\nteam \"default\" { root = \"worker\" }\n",
+    );
+    let spec = load_str("extends.bp", &source, &BTreeMap::new()).unwrap_or_else(|errors| {
+        let first = errors
+            .0
+            .first()
+            .map(|d| d.detail.as_str())
+            .unwrap_or("no diagnostic");
+        panic!(
+            "extends chain did not load ({} diagnostics): {first}",
+            errors.0.len()
+        )
+    });
+    let worker = spec.harness("worker").expect("worker is present");
+    assert_eq!(worker.role, "worker");
+    assert_eq!(worker.open.command[0].display(), "cat");
+}
+
+#[test]
+fn thousand_parent_links_load() {
+    let mut source = String::from(HEADER);
+    source.push_str(
+        "harness \"n0\" { kind = \"h1\" role = \"worker\" open { command = [\"cat\"] } }\n",
+    );
+    for i in 1..=1000 {
+        source.push_str(&format!("harness \"n{i}\" {{ kind = \"h1\" role = \"worker\" parent = \"n{}\" open {{ command = [\"cat\"] }} }}\n", i - 1));
+    }
+    source.push_str("team \"default\" { root = \"n0\" }\n");
+    let spec = load_str("parent.bp", &source, &BTreeMap::new())
+        .unwrap_or_else(|errors| panic!("{}", errors.render(&source)));
+    assert_eq!(spec.harnesses.len(), 1001);
+    assert_eq!(
+        spec.harness("n1000").unwrap().parent.as_deref(),
+        Some("n999")
+    );
+}
+
+#[test]
+fn parent_cycle_diagnostic_names_the_path() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+harness "alpha" { kind = "h1" role = "worker" parent = "beta" open { command = ["cat"] } }
+harness "beta" { kind = "h1" role = "worker" parent = "gamma" open { command = ["cat"] } }
+harness "gamma" { kind = "h1" role = "worker" parent = "alpha" open { command = ["cat"] } }
+team "default" { root = "alpha" }
+"#
+    );
+    let errors = load_str("cycle.bp", &source, &BTreeMap::new()).unwrap_err();
+    let text = errors.render(&source);
+    assert!(
+        text.contains("alpha -> beta -> gamma -> alpha")
+            || text.contains("beta -> gamma -> alpha -> beta")
+            || text.contains("gamma -> alpha -> beta -> gamma"),
+        "diagnostic must name the cycle path: {text}"
+    );
+}
