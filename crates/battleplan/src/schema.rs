@@ -658,13 +658,17 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                     }
                     "api" => parse_api(&mut cx, block, &mut spec, &scope.harnesses),
                     "harness" => {
-                        let eff = effective_harness(
+                        let mut eff = effective_harness(
                             &mut cx,
                             block,
                             &protos,
                             &mut ask_refs,
                             &mut use_refs,
                         );
+                        let label = eff.label.clone().unwrap_or_default();
+                        for d in crate::expand::filter_hook_steps(&cx.file, &mut eff, &label) {
+                            cx.diags.push(d);
+                        }
                         if let Some(r) = parse_harness(&mut cx, &eff, &mut spec, &scope.harnesses) {
                             harness_refs.push(r);
                         }
@@ -691,6 +695,12 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                             {
                                 crate::expand::stamp_templates(hook, 1, 1);
                             }
+                        }
+                        // Step conditions are checked here with replica 1's values; each consumer
+                        // evaluates them again with its own.
+                        let label = plain.label.clone().unwrap_or_default();
+                        for d in crate::expand::filter_hook_steps(&cx.file, &mut plain, &label) {
+                            cx.diags.push(d);
                         }
                         if let Some(mut r) =
                             parse_harness(&mut cx, &plain, &mut spec, &scope.harnesses)
@@ -1794,16 +1804,6 @@ fn parse_hook(
                 );
                 continue;
             };
-            if a.key == "when" {
-                cx.err(
-                    a.span,
-                    "Unsupported argument",
-                    "Conditions on hook steps are not implemented.".to_string(),
-                    Some(&ctx),
-                    None,
-                );
-                continue;
-            }
             if !seen.insert(&a.key) {
                 cx.err(
                     a.span,

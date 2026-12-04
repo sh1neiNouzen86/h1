@@ -81,7 +81,7 @@ fn unknown_hooks_or_steps_and_vault_argv_are_rejected() {
         "unknown { send { text = \"x\" } }",
         "setup { unknown { text = \"x\" } }",
         "setup { run { command = [\"${vault.main.TOKEN}\"] } }",
-        "setup { send { text = \"x\" when = true } }",
+        "setup { send { text = \"x\" when = 3 } }",
     ] {
         let source = format!(
             "{BASE}\nharness \"h\" {{ kind = \"h1\" role = \"worker\" open {{ command = [\"cat\"] }} {hook} }}\nteam \"default\" {{ root = \"h\" }}\n"

@@ -14,7 +14,7 @@ Decisions made while building phase 1, where the text below was open or wrong:
 - A cap of 1000 harnesses per block, a nesting cap of 64 for blocks and values, and 32 for parentheses, all enforced at parse or load time.
 - Team globs are the existing `include`/`exclude`; a team without `members` owns its whole tree, which is how a stamped fleet joins it.
 - Phase 2 executes setup (`alloc "port"`, `alloc "worktree"`, `alloc "tmp"`, `run`), mount (`send`, `signal`, `relation`) and unmount (`send`, `signal`, literal text) in `up`/`down`; any failure in setup, open or mount rolls the run back; acceptance C, D, E pass in `crates/h1/tests/hooks_lifecycle.rs`. Not executed yet: clone/proc allocation, `release` steps, unmount on reap and guard.
-- Expanded-session budgeting is done in phase 1 (acceptance G). The 1000-link `extends`/`parent` chains load and cycles print the path (af54c30, 1c2388d); acceptance H chain part is done, feedback-ends part is phase 3 and open. Not done in phase 1: `count` on `group`, `when` on hook steps.
+- Expanded-session budgeting is done in phase 1 (acceptance G). The 1000-link `extends`/`parent` chains load and cycles print the path (af54c30, 1c2388d); acceptance H chain part is done, feedback-ends part is phase 3 and open. `when` on hook steps is done (static, per replica, `crates/battleplan/tests/hooks_when.rs`). Not done in phase 1: `count` on `group`.
 
 ## Problem
 

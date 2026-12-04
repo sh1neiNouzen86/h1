@@ -549,6 +549,8 @@ A failure in `setup`, `open` or `mount` rolls the whole run back: the sessions i
 
 **unmount** runs on `h1 down`, before the sessions stop: `send` and `signal` with literal text only (it is kept until `down` in the run directory, where no environment or vault is read). A step that fails or times out is reported as `unmount abandoned` and never blocks the stop and the release that follow.
 
+Any step may carry `when = <condition>`: a static condition like a harness `when` (`var.*`, `defaults.*`, `env.*`, literals), evaluated at load time per stamped replica, so `when = "${index}" == "1"` keeps a step on the first replica only. A false step is dropped before `check`, `plan`, `preview` and `up` see it.
+
 `h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values.
 
 Not executed yet (rejected before anything starts): `alloc` of a clone or proc, `release` steps (a run's claims are always released on `down` anyway), and unmount on `reap` or when `guard` gives up.

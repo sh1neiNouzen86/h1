@@ -299,6 +299,38 @@ impl Visitor for Stamp {
     }
 }
 
+/// Drop every hook step whose `when` is false and strip `when` from the steps that stay. Runs on a
+/// harness after stamping, so `${index}` in a step condition is this replica's number. Conditions
+/// are static, exactly as on a harness: `var.*`, `defaults.*`, `env.*` and literals.
+pub(crate) fn filter_hook_steps(file: &str, block: &mut Block, label: &str) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for stmt in &mut block.body {
+        let Stmt::Block(hook) = stmt else { continue };
+        if !["setup", "mount", "unmount"].contains(&hook.kind.as_str()) {
+            continue;
+        }
+        let context = format!("{label} > {}", hook.kind);
+        hook.body.retain_mut(|step| {
+            let Stmt::Block(step) = step else {
+                return true;
+            };
+            match keep(file, step, &context) {
+                Ok(true) => {
+                    step.body
+                        .retain(|st| !matches!(st, Stmt::Assign(a) if a.key == "when"));
+                    true
+                }
+                Ok(false) => false,
+                Err(d) => {
+                    diags.push(*d);
+                    false
+                }
+            }
+        });
+    }
+    diags
+}
+
 /// Whether a harness stays: true without a `when`, else what its condition says.
 fn keep(file: &str, block: &Block, label: &str) -> Result<bool, Box<Diagnostic>> {
     let Some(when) = block.assign("when") else {
