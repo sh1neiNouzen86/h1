@@ -242,3 +242,85 @@ fn release_run_a_concurrent_with_ports_alloc_run_b_keeps_b_port() {
         "resources not empty after release: {out}"
     );
 }
+
+/// A holder of the registry lock that dies (here `flock(1)`, killed) frees it: the OS drops a
+/// `flock` with its last descriptor, so the next claim waits while it is held and then succeeds.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_lock_holder_does_not_wedge_the_registry() {
+    let sb = Sandbox::new();
+    let lock = sb.h1_dir.path().join("resources.lock");
+    let has_flock = Command::new("flock")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_flock {
+        eprintln!("skipped: no flock(1)");
+        return;
+    }
+    // `-o`: the lock stays with flock itself, not the `sleep` it runs, so killing it frees it.
+    let mut holder = Command::new("flock")
+        .arg("-o")
+        .arg(&lock)
+        .args(["sleep", "30"])
+        .spawn()
+        .expect("start flock");
+    let start = std::time::Instant::now();
+    while Command::new("flock")
+        .args(["-n"])
+        .arg(&lock)
+        .arg("true")
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(start.elapsed().as_secs() < 5, "flock never took the lock");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut claim = Command::new(env!("CARGO_BIN_EXE_h1"))
+        .args(["alloc", "--run", "R", "port", "46990"])
+        .env("H1_DIR", sb.h1_dir.path())
+        .env("H1_CONFIG_DIR", sb.cfg.path())
+        .env("H1_HOME", sb.home.path())
+        .env_remove("H1_STORE")
+        .env_remove("H1_SOCKET")
+        .env_remove("H1_NAME")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start claim");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        claim.try_wait().unwrap().is_none(),
+        "the claim must wait while the lock is held"
+    );
+    // The `sleep` flock started would outlive it: stop it as well.
+    let sleeper = Command::new("pgrep")
+        .args(["-P", &holder.id().to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default();
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    for pid in sleeper.split_whitespace() {
+        let _ = Command::new("kill").arg(pid).status();
+    }
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = claim.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "the claim stayed blocked after the holder died"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success(), "the claim failed after the holder died");
+    assert!(
+        sb.resources_json().contains("46990"),
+        "{}",
+        sb.resources_json()
+    );
+    sb.release_all();
+}
