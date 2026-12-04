@@ -488,7 +488,10 @@ fn probe_port(port: u16) -> bool {
 /// the `.json` session entries in the dir (every `.json` file except the
 /// `resources.json` store itself); an unreadable dir means no live runs.
 fn leaked_line(registry_dir: &Path) -> Option<String> {
-    let items = crate::resources::load(registry_dir);
+    let items = match crate::resources::load(registry_dir) {
+        Ok(items) => items,
+        Err(e) => return Some(format!("resources: registry unreadable: {e}")),
+    };
     if items.is_empty() {
         return None;
     }

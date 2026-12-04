@@ -800,18 +800,30 @@ fn alloc_resource(args: AllocArgs) -> Result<i32> {
             return Ok(2);
         }
     };
-    if kind == resources::Kind::Port
-        && let Ok(port) = args.value.trim().parse::<u16>()
-        && let Some(owner) = portcmd::claimed_by_other(port, &args.run)
-    {
-        eprintln!(
-            "alloc: port {port} is already claimed by run {owner}; use `h1 ports alloc --run {}` to get a free one",
-            args.run
-        );
-        return Ok(1);
-    }
     let value = resources::absolute_value(kind, &args.value, &env::current_dir()?);
-    let record = resources::alloc(&session::session_dir(), kind, &value, &args.run)?;
+    // The check and the claim are one transaction: two runs asking for one port at once get one
+    // winner. Listeners are not consulted here; `h1 ports alloc` is the path that looks at them.
+    let port = (kind == resources::Kind::Port)
+        .then(|| args.value.trim().parse::<u16>().ok())
+        .flatten();
+    let outcome = resources::transact(&session::session_dir(), |items| {
+        if let Some(port) = port
+            && let Some(owner) = portcmd::claimed_by_other(items, port, &args.run)
+        {
+            return Ok(Err((port, owner)));
+        }
+        Ok(Ok(resources::claim(items, kind, &value, &args.run)))
+    })?;
+    let record = match outcome {
+        Ok(record) => record,
+        Err((port, owner)) => {
+            eprintln!(
+                "alloc: port {port} is already claimed by run {owner}; use `h1 ports alloc --run {}` to get a free one",
+                args.run
+            );
+            return Ok(1);
+        }
+    };
     println!(
         "alloc {} {} run={}",
         record.kind.as_str(),
@@ -822,7 +834,7 @@ fn alloc_resource(args: AllocArgs) -> Result<i32> {
 }
 
 fn release_resources(args: RunFilterArgs) -> Result<i32> {
-    let released = resources::release(&session::session_dir(), args.run.as_deref());
+    let released = resources::release(&session::session_dir(), args.run.as_deref())?;
     if released.freed.is_empty() && released.kept.is_empty() {
         println!("no resources released");
     }
@@ -846,7 +858,7 @@ fn release_resources(args: RunFilterArgs) -> Result<i32> {
 }
 
 fn list_resources(args: RunFilterArgs) -> Result<i32> {
-    let items = resources::load(&session::session_dir());
+    let items = resources::load(&session::session_dir())?;
     let now = resources::now_unix();
     let mut shown = 0;
     for record in &items {

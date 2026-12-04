@@ -926,7 +926,10 @@ pub(crate) fn stop(args: StopArgs) -> Result<i32> {
     );
     if let Some(name) = &args.connection.name {
         let released =
-            crate::resources::release(&crate::session::session_dir(), Some(name.as_str()));
+            crate::resources::release(&crate::session::session_dir(), Some(name.as_str()))
+                .map_err(|e| {
+                    anyhow::anyhow!("stopped {name}, but releasing its resources failed: {e}")
+                })?;
         for (record, reason) in &released.kept {
             eprintln!(
                 "kept {} {} run={} ({reason})",

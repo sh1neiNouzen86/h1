@@ -54,23 +54,33 @@ pub fn run(args: PortsArgs) -> Result<i32> {
     }
 }
 
-/// Port number to the runs that claimed it, from the resource registry.
-fn claims() -> BTreeMap<u16, Vec<String>> {
+/// Port number to the runs that claimed it, from registry records.
+fn claims_in(items: &[resources::Resource]) -> BTreeMap<u16, Vec<String>> {
     let mut map: BTreeMap<u16, Vec<String>> = BTreeMap::new();
-    for record in resources::load(&session::session_dir()) {
+    for record in items {
         if record.kind == resources::Kind::Port
             && let Ok(port) = record.value.parse::<u16>()
         {
-            map.entry(port).or_default().push(record.run);
+            map.entry(port).or_default().push(record.run.clone());
         }
     }
     map
 }
 
+/// Port claims from a consistent snapshot of the registry.
+fn claims() -> Result<BTreeMap<u16, Vec<String>>> {
+    Ok(claims_in(&resources::load(&session::session_dir())?))
+}
+
 /// The run that already claimed `port`, if it is a different run than `run`. A run claiming its own
 /// port again is fine; two runs claiming one port is the collision `h1 alloc port` must refuse.
-pub(crate) fn claimed_by_other(port: u16, run: &str) -> Option<String> {
-    claims()
+/// Call it inside the transaction that records the claim, so no other run can claim in between.
+pub(crate) fn claimed_by_other(
+    items: &[resources::Resource],
+    port: u16,
+    run: &str,
+) -> Option<String> {
+    claims_in(items)
         .remove(&port)?
         .into_iter()
         .find(|owner| owner != run)
@@ -91,7 +101,7 @@ fn parse_range(text: &str) -> Result<RangeInclusive<u16>> {
 
 fn list() -> Result<i32> {
     let listeners = h1_ports::listeners();
-    let claims = claims();
+    let claims = claims()?;
     let mut shown = 0;
     println!("{:<6} {:<8} {:<16} RUN", "PORT", "PID", "COMMAND");
     for listener in &listeners {
@@ -130,18 +140,26 @@ fn alloc(args: AllocPortArgs) -> Result<i32> {
     let range = parse_range(&args.range)?;
     // A port is taken when any run claimed it or anything listens on it. The listener list also
     // covers sockets that a plain bind test on 127.0.0.1 would miss (an IPv6-only service).
-    let mut reserved: Vec<u16> = claims().keys().copied().collect();
-    reserved.extend(h1_ports::listeners().iter().map(|listener| listener.port));
-    let Some(port) = h1_ports::find_free(range.clone(), &reserved) else {
+    // Listeners are read before the lock: they come from the OS, not the registry. The claims are
+    // read, the free port chosen and the claim recorded in one transaction, so two allocators can
+    // never pick the same port.
+    let listening: Vec<u16> = h1_ports::listeners()
+        .iter()
+        .map(|listener| listener.port)
+        .collect();
+    let picked = resources::transact(&session::session_dir(), |items| {
+        let mut reserved: Vec<u16> = claims_in(items).keys().copied().collect();
+        reserved.extend(listening.iter().copied());
+        let port = h1_ports::find_free(range.clone(), &reserved);
+        if let Some(port) = port {
+            resources::claim(items, resources::Kind::Port, &port.to_string(), &args.run);
+        }
+        Ok(port)
+    })?;
+    let Some(port) = picked else {
         eprintln!("ports: no free port in {}-{}", range.start(), range.end());
         return Ok(1);
     };
-    resources::alloc(
-        &session::session_dir(),
-        resources::Kind::Port,
-        &port.to_string(),
-        &args.run,
-    )?;
     // Only the number on stdout, so `PORT=$(h1 ports alloc --run r1)` works.
     println!("{port}");
     Ok(0)
@@ -149,7 +167,7 @@ fn alloc(args: AllocPortArgs) -> Result<i32> {
 
 fn check(port: u16) -> Result<i32> {
     let holder = h1_ports::holder(port);
-    let runs = claims().remove(&port).unwrap_or_default();
+    let runs = claims()?.remove(&port).unwrap_or_default();
     let mut free = true;
     if let Some(listener) = &holder {
         free = false;

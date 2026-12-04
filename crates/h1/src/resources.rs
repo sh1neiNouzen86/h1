@@ -5,6 +5,7 @@
 use std::{
     collections::HashSet,
     fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -55,18 +56,98 @@ pub fn store_path(dir: &Path) -> PathBuf {
     dir.join("resources.json")
 }
 
-pub fn load(dir: &Path) -> Vec<Resource> {
-    let Ok(text) = fs::read_to_string(store_path(dir)) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
+/// The lock file beside the registry. It is never removed: removing it would let a second
+/// process lock a fresh file while the first still holds the old one.
+fn lock_path(dir: &Path) -> PathBuf {
+    dir.join("resources.lock")
 }
 
-pub fn save(dir: &Path, items: &[Resource]) -> std::io::Result<()> {
+/// An OS lock on the registry, held until dropped. The OS frees it when the holder dies, so a
+/// killed `h1` never leaves the registry locked.
+fn lock(dir: &Path, exclusive: bool) -> io::Result<fs::File> {
     fs::create_dir_all(dir)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path(dir))?;
+    if exclusive {
+        file.lock()?;
+    } else {
+        file.lock_shared()?;
+    }
+    Ok(file)
+}
+
+/// Read the registry with the lock already held. A missing file is an empty registry; an
+/// unreadable or malformed one is an error, never silently empty, so no caller can claim a
+/// resource another run owns or write an empty file over everyone's records.
+fn read(dir: &Path) -> io::Result<Vec<Resource>> {
+    let path = store_path(dir);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("read {}: {e}", path.display()),
+            ));
+        }
+    };
+    serde_json::from_str(&text).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is malformed ({e}); fix or move it aside",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// Replace the registry whole, with the lock already held: write a side file, sync it, rename it
+/// over. A reader or a crash sees the old snapshot or the new one, never a partial file.
+fn write(dir: &Path, items: &[Resource]) -> io::Result<()> {
     let text = serde_json::to_string_pretty(items)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    fs::write(store_path(dir), text)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let path = store_path(dir);
+    let tmp = dir.join(format!("resources.json.{}.tmp", std::process::id()));
+    let result = fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, &path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(|e| io::Error::new(e.kind(), format!("write {}: {e}", path.display())))
+}
+
+/// A consistent snapshot of the registry, read under a shared lock.
+pub fn load(dir: &Path) -> io::Result<Vec<Resource>> {
+    if !store_path(dir).exists() && !lock_path(dir).exists() {
+        return Ok(Vec::new());
+    }
+    let _guard = lock(dir, false)?;
+    read(dir)
+}
+
+/// One read-check-change-write transaction under the exclusive lock. `change` sees every
+/// record and edits them in place; the registry is written back only when it changed.
+pub fn transact<T>(
+    dir: &Path,
+    change: impl FnOnce(&mut Vec<Resource>) -> io::Result<T>,
+) -> io::Result<T> {
+    let _guard = lock(dir, true)?;
+    let mut items = read(dir)?;
+    let before = items.clone();
+    let out = change(&mut items)?;
+    if items != before {
+        write(dir, &items)?;
+    }
+    Ok(out)
 }
 
 pub fn now_unix() -> u64 {
@@ -76,13 +157,18 @@ pub fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn alloc(dir: &Path, kind: Kind, value: &str, run: &str) -> std::io::Result<Resource> {
-    let mut items = load(dir);
+#[cfg(test)]
+pub fn alloc(dir: &Path, kind: Kind, value: &str, run: &str) -> io::Result<Resource> {
+    transact(dir, |items| Ok(claim(items, kind, value, run)))
+}
+
+/// Record `value` for `run` inside a transaction; claiming the same thing twice is one record.
+pub fn claim(items: &mut Vec<Resource>, kind: Kind, value: &str, run: &str) -> Resource {
     if let Some(existing) = items
         .iter()
         .find(|r| r.kind == kind && r.value == value && r.run == run)
     {
-        return Ok(existing.clone());
+        return existing.clone();
     }
     let resource = Resource {
         kind,
@@ -91,8 +177,7 @@ pub fn alloc(dir: &Path, kind: Kind, value: &str, run: &str) -> std::io::Result<
         created_unix: now_unix(),
     };
     items.push(resource.clone());
-    save(dir, &items)?;
-    Ok(resource)
+    resource
 }
 
 /// Whether a resource kind's value is a filesystem path.
@@ -211,45 +296,49 @@ pub struct Released {
     pub kept: Vec<(Resource, String)>,
 }
 
-pub fn release(dir: &Path, run: Option<&str>) -> Released {
-    let items = load(dir);
-    let mut released = Released::default();
-    let mut remainder = Vec::new();
-    // Keys still owned by a run this release does not target: freeing one
-    // would free the other run's resource too. Keys freed earlier in this
-    // call: a second entry for the same value frees nothing more.
-    let survivors: Vec<(Kind, String)> = items
-        .iter()
-        .filter(|r| run.is_some_and(|run| run != r.run))
-        .map(|r| (r.kind, r.value.clone()))
-        .collect();
-    let mut freed_keys: Vec<(Kind, String)> = Vec::new();
-    for item in items {
-        if run.is_some_and(|run| run != item.run) {
-            remainder.push(item);
-            continue;
-        }
-        let key = (item.kind, item.value.clone());
-        if survivors.contains(&key) || freed_keys.contains(&key) {
-            released.freed.push(item);
-            freed_keys.push(key);
-            continue;
-        }
-        match free_one(&item) {
-            Ok(()) => {
-                freed_keys.push(key);
+pub fn release(dir: &Path, run: Option<&str>) -> io::Result<Released> {
+    // Nothing was ever claimed here: leave the directory untouched (no lock file either).
+    if !store_path(dir).exists() {
+        return Ok(Released::default());
+    }
+    transact(dir, |records| {
+        let items = std::mem::take(records);
+        let mut released = Released::default();
+        let mut remainder = Vec::new();
+        // Keys still owned by a run this release does not target: freeing one
+        // would free the other run's resource too. Keys freed earlier in this
+        // call: a second entry for the same value frees nothing more.
+        let survivors: Vec<(Kind, String)> = items
+            .iter()
+            .filter(|r| run.is_some_and(|run| run != r.run))
+            .map(|r| (r.kind, r.value.clone()))
+            .collect();
+        let mut freed_keys: Vec<(Kind, String)> = Vec::new();
+        for item in items {
+            if run.is_some_and(|run| run != item.run) {
+                remainder.push(item);
+                continue;
+            }
+            let key = (item.kind, item.value.clone());
+            if survivors.contains(&key) || freed_keys.contains(&key) {
                 released.freed.push(item);
+                freed_keys.push(key);
+                continue;
             }
-            Err(reason) => {
-                remainder.push(item.clone());
-                released.kept.push((item, reason));
+            match free_one(&item) {
+                Ok(()) => {
+                    freed_keys.push(key);
+                    released.freed.push(item);
+                }
+                Err(reason) => {
+                    remainder.push(item.clone());
+                    released.kept.push((item, reason));
+                }
             }
         }
-    }
-    if !released.freed.is_empty() {
-        let _ = save(dir, &remainder);
-    }
-    released
+        *records = remainder;
+        Ok(released)
+    })
 }
 
 pub fn leaked<'a>(items: &'a [Resource], live: &HashSet<String>) -> Vec<&'a Resource> {
@@ -282,15 +371,15 @@ mod tests {
         assert_eq!(r.value, "/tmp/x");
         assert_eq!(r.run, "run1");
         assert!(r.created_unix > 0);
-        assert_eq!(load(&store), vec![r]);
+        assert_eq!(load(&store).unwrap(), vec![r]);
         assert_eq!(store_path(&store), store.join("resources.json"));
         // Same kind/value/run dedups; different run is not a duplicate.
         let a = alloc(dir.path(), Kind::Port, "3000", "run1").unwrap();
         let b = alloc(dir.path(), Kind::Port, "3000", "run1").unwrap();
         assert_eq!(a, b);
-        assert_eq!(load(dir.path()).len(), 1);
+        assert_eq!(load(dir.path()).unwrap().len(), 1);
         alloc(dir.path(), Kind::Port, "3000", "run2").unwrap();
-        assert_eq!(load(dir.path()).len(), 2);
+        assert_eq!(load(dir.path()).unwrap().len(), 2);
     }
 
     #[test]
@@ -306,22 +395,22 @@ mod tests {
         alloc(store.path(), Kind::Tmp, a_dir.to_str().unwrap(), "A").unwrap();
         alloc(store.path(), Kind::Tmp, a_file.to_str().unwrap(), "A").unwrap();
         alloc(store.path(), Kind::Tmp, b_dir.to_str().unwrap(), "B").unwrap();
-        let released = release(store.path(), Some("A"));
+        let released = release(store.path(), Some("A")).unwrap();
         assert_eq!(released.freed.len(), 2);
         assert!(released.kept.is_empty());
         assert!(!a_dir.exists());
         assert!(!a_file.exists());
         assert!(b_dir.exists());
-        let left = load(store.path());
+        let left = load(store.path()).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].run, "B");
         // release(None) frees all runs.
         let dir = tempfile::tempdir().unwrap();
         alloc(dir.path(), Kind::Port, "3000", "A").unwrap();
         alloc(dir.path(), Kind::Port, "3001", "B").unwrap();
-        let released = release(dir.path(), None);
+        let released = release(dir.path(), None).unwrap();
         assert_eq!(released.freed.len(), 2);
-        assert!(load(dir.path()).is_empty());
+        assert!(load(dir.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -334,26 +423,26 @@ mod tests {
         fs::create_dir(&b_dir).unwrap();
         alloc(store.path(), Kind::Tmp, a_dir.to_str().unwrap(), "A").unwrap();
         alloc(store.path(), Kind::Tmp, b_dir.to_str().unwrap(), "B").unwrap();
-        let first = release(store.path(), Some("A"));
+        let first = release(store.path(), Some("A")).unwrap();
         assert_eq!(first.freed.len(), 1);
         assert!(first.kept.is_empty());
         assert!(!a_dir.exists());
         assert!(b_dir.exists());
         let before = fs::read_to_string(store_path(store.path())).unwrap();
-        let second = release(store.path(), Some("A"));
+        let second = release(store.path(), Some("A")).unwrap();
         assert!(second.freed.is_empty());
         assert!(second.kept.is_empty());
         assert!(b_dir.exists());
-        assert_eq!(load(store.path()).len(), 1);
-        assert_eq!(load(store.path())[0].run, "B");
+        assert_eq!(load(store.path()).unwrap().len(), 1);
+        assert_eq!(load(store.path()).unwrap()[0].run, "B");
         let after = fs::read_to_string(store_path(store.path())).unwrap();
         assert_eq!(before, after);
         fs::create_dir(&a_dir).unwrap();
         alloc(store.path(), Kind::Tmp, a_dir.to_str().unwrap(), "B").unwrap();
-        let third = release(store.path(), Some("A"));
+        let third = release(store.path(), Some("A")).unwrap();
         assert!(third.freed.is_empty());
         assert!(a_dir.exists());
-        assert_eq!(load(store.path()).len(), 2);
+        assert_eq!(load(store.path()).unwrap().len(), 2);
     }
 
     #[test]
@@ -369,12 +458,12 @@ mod tests {
         alloc(store.path(), Kind::Tmp, b_only.to_str().unwrap(), "B").unwrap();
         alloc(store.path(), Kind::Port, "3000", "A").unwrap();
         alloc(store.path(), Kind::Port, "3000", "B").unwrap();
-        let released = release(store.path(), Some("A"));
+        let released = release(store.path(), Some("A")).unwrap();
         assert_eq!(released.freed.len(), 2);
         assert!(released.kept.is_empty());
         assert!(shared.exists());
         assert!(b_only.exists());
-        let left = load(store.path());
+        let left = load(store.path()).unwrap();
         assert_eq!(left.len(), 3);
         assert!(left.iter().all(|r| r.run == "B"));
         assert!(
@@ -427,24 +516,24 @@ mod tests {
         let (_repo, wt) = repo_with_worktree(base.path());
         fs::write(wt.join("uncommitted.txt"), "keep me").unwrap();
         alloc(store.path(), Kind::Worktree, wt.to_str().unwrap(), "R").unwrap();
-        let released = release(store.path(), Some("R"));
+        let released = release(store.path(), Some("R")).unwrap();
         assert!(released.freed.is_empty());
         assert_eq!(released.kept.len(), 1);
         assert!(wt.join("uncommitted.txt").exists());
-        assert_eq!(load(store.path()).len(), 1);
+        assert_eq!(load(store.path()).unwrap().len(), 1);
         // Clean worktree is removed through git and its branch kept.
         let base = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
         let (repo, wt) = repo_with_worktree(base.path());
         alloc(store.path(), Kind::Worktree, wt.to_str().unwrap(), "R").unwrap();
-        let released = release(store.path(), Some("R"));
+        let released = release(store.path(), Some("R")).unwrap();
         assert_eq!(released.freed.len(), 1, "kept: {:?}", released.kept);
         assert!(!wt.exists());
         // The branch, and so every commit made in the worktree, survives.
         git_ok(&repo, &["rev-parse", "--verify", "-q", "refs/heads/work"]);
         let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(list.matches("worktree ").count(), 1, "{list}");
-        assert!(load(store.path()).is_empty());
+        assert!(load(store.path()).unwrap().is_empty());
         // Dirty clone is kept.
         let base = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
@@ -453,7 +542,7 @@ mod tests {
         git_ok(&clone, &["init", "-q"]);
         fs::write(clone.join("new.txt"), "x").unwrap();
         alloc(store.path(), Kind::Clone, clone.to_str().unwrap(), "R").unwrap();
-        let released = release(store.path(), Some("R"));
+        let released = release(store.path(), Some("R")).unwrap();
         assert_eq!(released.kept.len(), 1);
         assert!(clone.join("new.txt").exists());
     }
@@ -481,12 +570,16 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].value, "/b");
         assert_eq!(out[1].value, "/c");
-        // Corrupt or missing store file loads as empty.
+        // A missing store is empty; a corrupt one is an error, never empty.
         let dir = tempfile::tempdir().unwrap();
         fs::write(store_path(dir.path()), "not json {{").unwrap();
-        assert!(load(dir.path()).is_empty());
+        assert!(
+            load(dir.path()).is_err(),
+            "a malformed registry must not read as empty"
+        );
+        assert!(alloc(dir.path(), Kind::Port, "1", "r").is_err());
         let empty = tempfile::tempdir().unwrap();
-        assert!(load(empty.path()).is_empty());
+        assert!(load(empty.path()).unwrap().is_empty());
         // Kind parsing and age.
         assert_eq!(Kind::parse("worktree").unwrap(), Kind::Worktree);
         assert_eq!(Kind::parse("proc").unwrap().as_str(), "proc");
