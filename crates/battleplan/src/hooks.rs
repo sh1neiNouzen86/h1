@@ -310,12 +310,22 @@ pub fn mark_all(run_dir: &Path, run: &str, state: crate::journal::State) {
 
 /// After a crash, a directory journalled `allocating` may exist without being in h1's registry
 /// (created, then killed before `h1 alloc`). h1 checked it did not exist before creating it, so it
-/// is h1's: remove it the safe way (a worktree only through git, never forced). Run it before
-/// `rolling_back`, which ends the `allocating` state. Returns one line per directory.
+/// is h1's: remove it the safe way (a worktree only through git, never forced). A `proc` still
+/// `allocating` is a host command `up` was waiting on when it died: stop it. Run this before
+/// `rolling_back`, which ends the `allocating` state. Returns one line per directory or process.
 pub fn sweep_unrecorded(run_dir: &Path, run: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for record in crate::journal::reconcile_run(run_dir, run) {
         if record.state != crate::journal::State::Allocating {
+            continue;
+        }
+        if record.kind == "proc" {
+            lines.push(if stop_proc(&record.value) {
+                format!("stopped unrecorded proc {}", record.value)
+            } else {
+                "kept unrecorded proc (it was started but its id never reached the journal)"
+                    .to_owned()
+            });
             continue;
         }
         let path = Path::new(&record.value);
@@ -347,39 +357,129 @@ pub fn sweep_unrecorded(run_dir: &Path, run: &str) -> Vec<String> {
     lines
 }
 
-fn run_command(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {
+type EnvPairs = Vec<(String, String)>;
+
+/// The command and environment of a `run` step or an `alloc "proc"` step. Values rendered from a
+/// template or a vault are remembered as secrets, for scrubbing error text.
+fn host_command(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(Vec<String>, EnvPairs), String> {
+    let what = match step.label.as_deref() {
+        Some(l) => format!("{} \"{l}\"", step.kind),
+        None => step.kind.clone(),
+    };
     let argv: Vec<String> = match attr(step, "command") {
         Some(HookValue::List(items)) if !items.is_empty() => items
             .iter()
             .map(|v| match v {
                 HookValue::Text(t) => render(ctx, t),
-                _ => Err("run step: command must be a list of strings".to_owned()),
+                _ => Err(format!("{what} step: command must be a list of strings")),
             })
             .collect::<Result<_, _>>()?,
-        _ => return Err("run step: command must be a non-empty list".to_owned()),
+        _ => return Err(format!("{what} step: command must be a non-empty list")),
     };
     let mut env: Vec<(String, String)> = Vec::new();
-    if let Some(HookValue::Map(pairs)) = attr(step, "env") {
-        for (key, value) in pairs {
-            let HookValue::Text(t) = value else {
-                return Err(format!("run step: env {key} must be a string"));
-            };
-            let rendered = render(ctx, t)?;
-            if t.has_vault() || !is_literal(t) {
-                ctx.secrets.push(rendered.clone());
+    match attr(step, "env") {
+        None => {}
+        Some(HookValue::Map(pairs)) => {
+            for (key, value) in pairs {
+                let HookValue::Text(t) = value else {
+                    return Err(format!("{what} step: env {key} must be a string"));
+                };
+                let rendered = render(ctx, t)?;
+                if t.has_vault() || !is_literal(t) {
+                    ctx.secrets.push(rendered.clone());
+                }
+                env.push((key.clone(), rendered));
             }
-            env.push((key.clone(), rendered));
         }
+        Some(_) => return Err(format!("{what} step: env must be a map")),
     }
-    let status = std::process::Command::new(&argv[0])
+    Ok((argv, env))
+}
+
+/// A process as the journal records it: `PID`, plus `@START` (clock ticks since boot) where the
+/// OS tells it, so a later kill never hits an unrelated process that reused the id.
+fn proc_token(pid: u32) -> String {
+    match proc_start(pid) {
+        Some(start) => format!("{pid}@{start}"),
+        None => pid.to_string(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_start(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the command name, which is in parentheses and may hold spaces: state is
+    // field 3 overall and starttime is field 22.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proc_start(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// Stop the process a token names, if it is still that process. Returns false when the token is
+/// empty or unreadable (the spawn never got recorded), true when it is gone afterwards.
+pub(crate) fn stop_proc(token: &str) -> bool {
+    let (pid, start) = match token.split_once('@') {
+        Some((pid, start)) => (pid, start.parse::<u64>().ok()),
+        None => (token, None),
+    };
+    let Ok(pid) = pid.parse::<u32>() else {
+        return false;
+    };
+    if start.is_some() && proc_start(pid) != start {
+        return true; // that process has exited; the id may belong to another one now
+    }
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    true
+}
+
+fn journal_err(ctx: &Ctx, e: std::io::Error) -> String {
+    format!("journal {}: {e}", ctx.journal.display())
+}
+
+/// Run a host command to completion. It is journalled as a `proc` before it starts and its id
+/// is filled in right after, so a kill of `up` while it runs leaves a record the next `up` or
+/// `down` uses to stop it.
+fn run_command(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {
+    let (argv, env) = host_command(ctx, step)?;
+    let id = intend(ctx, "proc", "")?;
+    let spawned = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .envs(env)
         .current_dir(ctx.cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("run {}: {e}", argv[0]))?;
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = crate::journal::release(ctx.journal, &id);
+            return Err(format!("run {}: {e}", argv[0]));
+        }
+    };
+    if let Err(e) = crate::journal::set_value(ctx.journal, &id, &proc_token(child.id())) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(journal_err(ctx, e));
+    }
+    let status = child.wait().map_err(|e| format!("run {}: {e}", argv[0]));
+    crate::journal::release(ctx.journal, &id).map_err(|e| journal_err(ctx, e))?;
+    let status = status?;
     if status.success() {
         Ok(())
     } else {

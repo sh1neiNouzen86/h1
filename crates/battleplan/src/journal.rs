@@ -173,6 +173,23 @@ pub fn mark(dir: &Path, id: &str, state: State) -> io::Result<Option<Record>> {
     Ok(Some(updated))
 }
 
+/// Fill in a record's value once its side effect has made it known: a process id is known only
+/// after the spawn that the record was journalled before. Appends a new snapshot with the same id
+/// and state. Returns `None` when no record has that id.
+pub fn set_value(dir: &Path, id: &str, value: &str) -> io::Result<Option<Record>> {
+    let records = load(dir);
+    let Some(existing) = records.iter().find(|r| r.id == id) else {
+        return Ok(None);
+    };
+    let updated = Record {
+        value: value.to_string(),
+        updated_unix: now_unix(),
+        ..existing.clone()
+    };
+    append(dir, &updated)?;
+    Ok(Some(updated))
+}
+
 /// Alias for `mark`, for callers that think in transitions.
 pub fn transition(dir: &Path, id: &str, state: State) -> io::Result<Option<Record>> {
     mark(dir, id, state)
@@ -350,5 +367,19 @@ mod tests {
         assert_eq!(found[0].id, a.id);
         assert_eq!(found[0].run, "run-a");
         assert!(!found.iter().any(|r| r.id == b.id));
+    }
+
+    #[test]
+    fn set_value_keeps_id_and_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = begin(dir.path(), "run1", "proc", "").unwrap();
+        mark(dir.path(), &rec.id, State::Allocating).unwrap();
+        let updated = set_value(dir.path(), &rec.id, "4242").unwrap().unwrap();
+        assert_eq!(updated.id, rec.id);
+        assert_eq!(updated.state, State::Allocating);
+        let open = reconcile_run(dir.path(), "run1");
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].value, "4242");
+        assert!(set_value(dir.path(), "missing", "1").unwrap().is_none());
     }
 }

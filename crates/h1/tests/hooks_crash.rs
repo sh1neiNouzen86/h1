@@ -210,6 +210,7 @@ fn killed_up_is_rolled_back_by_the_next_up() {
     let sb = Sandbox::new();
     let work = tempfile::tempdir().unwrap();
     let slow = work.path().join("slow.bp");
+    let pidfile = work.path().join("run-step.pid");
     fs::write(
         &slow,
         r#"battleplan 1
@@ -220,12 +221,13 @@ harness "slowpoke" {
   kind = "h1" role = "worker" model = "system-one"
   setup {
     alloc "port" { range = "46700-46749" env = "HTTP_PORT" }
-    run { command = ["sleep", "15"] }
+    run { command = ["sh", "-c", "echo $$ > PIDFILE; exec sleep 30"] }
   }
   open { command = ["cat"] detached = true }
 }
 team "default" { root = "slowpoke" }
-"#,
+"#
+        .replace("PIDFILE", pidfile.to_str().unwrap()),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_h1"))
@@ -242,10 +244,10 @@ team "default" { root = "slowpoke" }
         .spawn()
         .unwrap();
     let start = std::time::Instant::now();
-    while !sb.h1(&["resources"]).1.contains("port 467") {
+    while !sb.h1(&["resources"]).1.contains("port 467") || !pidfile.exists() {
         assert!(
             start.elapsed().as_secs() < 10,
-            "setup never claimed its port"
+            "setup never claimed its port and started its run step"
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -284,6 +286,22 @@ team "default" { root = "slowpoke" }
     assert!(ok, "next up: {out} {err}");
     assert!(out.contains("recovered interrupted run"), "{out}");
     assert!(out.contains("removed unrecorded tmp"), "{out}");
+    assert!(out.contains("stopped unrecorded proc"), "{out}");
+    let pid = fs::read_to_string(&pidfile).unwrap().trim().to_string();
+    let start = std::time::Instant::now();
+    while Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "the run step's process {pid} survived the recovery"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert!(!orphan.exists(), "the unrecorded directory was left behind");
     assert!(
         h1::battleplan::journal::reconcile_run(&run_dir, &killed_run).is_empty(),
