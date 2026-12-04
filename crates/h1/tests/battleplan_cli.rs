@@ -628,6 +628,11 @@ fn up_second_open_failure_stops_first_and_removes_manifest() {
     let stops: Vec<&String> = all.iter().filter(|l| l.starts_with("stop ")).collect();
     assert_eq!(stops.len(), 1, "{all:?}");
     assert_eq!(stops[0], "stop -n commander");
+    assert_eq!(
+        all.last().map(String::as_str),
+        Some(format!("release --run {RUN}").as_str()),
+        "rollback releases the run after stopping: {all:?}"
+    );
     assert!(
         !mdir.join(format!("{RUN}.json")).exists(),
         "manifest removed"
@@ -673,7 +678,8 @@ fn down_stops_reverse_removes_manifest_keeps_trace() {
         all,
         vec![
             "stop -n builder".to_string(),
-            "stop -n commander".to_string()
+            "stop -n commander".to_string(),
+            format!("release --run {RUN}"),
         ]
     );
     assert!(

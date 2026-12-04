@@ -175,3 +175,32 @@ fn two_port_claims_in_one_range_do_not_collide() {
     let _ = sb.h1(&["release", "--run", "crash-d"]);
     let _ = sb.h1(&["release", "--run", "crash-e"]);
 }
+
+#[test]
+fn down_releases_what_the_run_claimed() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = work.path().join("team.bp");
+    fs::write(&file, TEAM).unwrap();
+    let file = file.to_str().unwrap();
+    let (ok, out, err) = sb.h1(&["up", file]);
+    assert!(ok, "up: {out} {err}");
+    let run = out.split_whitespace().nth(1).unwrap().trim_end_matches(':');
+    let port = sb.alloc(run, "46900-46949");
+    let (_, listed, _) = sb.h1(&["resources", "--run", run]);
+    assert!(
+        listed.contains(&port.to_string()),
+        "claim missing: {listed}"
+    );
+    let (ok, out, err) = sb.h1(&["down", file]);
+    assert!(ok, "down: {out} {err}");
+    assert!(
+        out.contains(&format!("released port {port}")),
+        "down did not report the release: {out}"
+    );
+    let (_, listed, _) = sb.h1(&["resources", "--run", run]);
+    assert!(
+        !listed.contains(&port.to_string()),
+        "down left the run's port claimed: {listed}"
+    );
+}

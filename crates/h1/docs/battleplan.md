@@ -333,8 +333,8 @@ Common flags: `FILE` (a `.bp` path), `--team NAME` (default: the only team, or a
 - `h1 check FILE` — load, resolve and validate; print the counts or the rendered diagnostics (stderr), exit 0 / 1.
 - `h1 plan FILE [--json]` — resolve models, build the plan, print each step's shell line preceded by a comment naming the resolved model. `--json` prints one JSON object instead.
 - `h1 graph FILE` — print the team's edges (the graph of Semantics) without opening anything.
-- `h1 up FILE` — write the run manifest (above), then open every step in plan order with h1; on a failed open, stop and roll back the labs this run already opened.
-- `h1 down RUN` — stop every session named in the run's manifest; report what it stopped. Running it a second time is a no-op: it reports `already down: <run>` and stops nothing.
+- `h1 up FILE` — write the run manifest (above), then open every step in plan order with h1; on a failed open, stop and roll back the labs this run already opened and release what the run claimed.
+- `h1 down RUN` — stop every session named in the run's manifest, then free every resource recorded against the run (`h1 release --run RUN`); report what it stopped and released. A failed release keeps the manifest so the next `down` retries. Running it a second time is a no-op: it reports `already down: <run>` and stops nothing.
 - `h1 runs` — table of manifests: run, team, nodes live/total, age.
 - `h1 trace RUN` — list the recordings in the run's trace directory, with sizes and the node each belongs to.
 

@@ -324,6 +324,13 @@ pub trait LabRunner {
     ) -> Result<(), String>;
     fn stop(&self, name: &str) -> Result<(), String>;
     fn console_snapshot(&self) -> Result<String, String>;
+    /// Free every resource recorded against `run` (`h1 release --run RUN`) and return what it
+    /// printed. Idempotent: a run with nothing left frees nothing. Runners that own no resources
+    /// keep the default.
+    fn release(&self, run: &str) -> Result<String, String> {
+        let _ = run;
+        Ok(String::new())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -353,10 +360,11 @@ impl ProcessRunner {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
             Err(format!(
-                "{} {} failed ({})",
+                "{} {} failed ({}): {}",
                 self.bin.display(),
                 args.join(" "),
-                out.status
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
     }
@@ -397,6 +405,9 @@ impl LabRunner for ProcessRunner {
     }
     fn stop(&self, name: &str) -> Result<(), String> {
         self.run_capture(&["stop", "-n", name]).map(|_| ())
+    }
+    fn release(&self, run: &str) -> Result<String, String> {
+        self.run_capture(&["release", "--run", run])
     }
     fn console_snapshot(&self) -> Result<String, String> {
         self.run_capture(&[
@@ -672,8 +683,13 @@ pub fn up_core(req: &UpRequest, runner: &dyn LabRunner) -> Result<UpOutcome, Str
                 for name in opened.iter().rev() {
                     let _ = runner.stop(name);
                 }
+                // Whatever the run claimed before the failed open goes with it.
+                let released = runner.release(&req.run);
                 let _ = std::fs::remove_file(&manifest_path);
-                let e = crate::vault::scrub(&e, &secret_values);
+                let mut e = crate::vault::scrub(&e, &secret_values);
+                if let Err(r) = released {
+                    e.push_str(&format!("; releasing run {} also failed: {r}", req.run));
+                }
                 let _ = std::fs::write(
                     run_dir.join("error.log"),
                     format!("open {} failed: {e}\n", step.name),
@@ -813,6 +829,17 @@ pub fn down_core(
             lines.push(format!("already gone: {name}"));
         }
     }
+    // Sessions are down; free what the run claimed. A failure keeps the manifest, so the next
+    // `down` retries; release is idempotent.
+    let released = runner
+        .release(&manifest.run)
+        .map_err(|e| format!("release run {}: {e}", manifest.run))?;
+    lines.extend(
+        released
+            .lines()
+            .filter(|l| !l.trim().is_empty() && l.trim() != "no resources released")
+            .map(str::to_owned),
+    );
     let run_dir = home.join("runs").join(&manifest.run);
     if purge {
         if run_dir.exists() {
