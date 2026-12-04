@@ -298,6 +298,17 @@ fn worktree_exists_before_the_session_and_down_removes_it() {
     let (ok, out, err) = sb.h1(&["down", &file]);
     assert!(ok, "down: {out} {err}");
     assert!(!wt.exists(), "down left the worktree: {out}");
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(work.path())
+        .args(["branch", "--list", "h1/*"])
+        .output()
+        .unwrap();
+    let branches = String::from_utf8_lossy(&branches.stdout);
+    assert!(
+        branches.contains("/worker-1"),
+        "the worktree branch must survive: {branches}"
+    );
     assert!(!sb.claimed_ports().contains("worktree"), "claim left");
 }
 

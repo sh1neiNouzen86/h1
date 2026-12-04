@@ -226,9 +226,12 @@ fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
     }
     if kind == "worktree" {
         let mut cmd = std::process::Command::new("git");
+        // A named branch, not a detached HEAD: commits made in the worktree stay reachable after
+        // `down` removes it.
+        let branch = format!("h1/{}/{}", ctx.run, ctx.session);
         cmd.arg("-C")
             .arg(ctx.cwd)
-            .args(["worktree", "add", "--detach"])
+            .args(["worktree", "add", "-b", &branch])
             .arg(&path);
         if let Some(r) = text_attr(step, "ref")? {
             cmd.arg(render(ctx, r)?);

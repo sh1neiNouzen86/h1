@@ -495,8 +495,11 @@ fn leaked_line(registry_dir: &Path) -> Option<String> {
     if items.is_empty() {
         return None;
     }
+    // A run is live while it has a session entry, or (for a battleplan run, which claims under its
+    // run id) while its manifest is in `graphs/`.
     let live: std::collections::HashSet<String> = fs::read_dir(registry_dir)
         .into_iter()
+        .chain(fs::read_dir(registry_dir.join("graphs")))
         .flatten()
         .flatten()
         .filter_map(|entry| {
@@ -663,6 +666,15 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
             .iter()
             .any(|line| line.contains("leaked") && line.contains("dead-run")),
         "lines: {:?}",
+        report.lines
+    );
+    // A battleplan run claims under its run id; its manifest in graphs/ makes it live.
+    fs::create_dir_all(registry.join("graphs")).unwrap();
+    fs::write(registry.join("graphs").join("dead-run.json"), "{}").unwrap();
+    let report = diagnose(&registry, &home, &temp, &[], &[], &|_| false, &[], &[]);
+    assert!(
+        !report.lines.iter().any(|line| line.contains("leaked")),
+        "a run with a manifest is live: {:?}",
         report.lines
     );
     let _ = fs::remove_dir_all(&base);
