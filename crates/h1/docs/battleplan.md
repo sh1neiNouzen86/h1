@@ -537,13 +537,19 @@ team "default" { root = "lead" }
 
 ## Lifecycle hooks
 
-**setup** runs once per stamped harness, before `open`, parents first; if a step fails the harness is not opened, its subtree is skipped, and resources already allocated are released.
+`h1 up` runs hooks through h1 itself; `h1 down` runs `unmount`. Every hook is checked before anything happens, so a step this h1 cannot run fails the run with nothing opened or claimed.
 
-**mount** runs once when the session is up and its host answers; a failure is logged in the run manifest and the session keeps running.
+**setup** runs once per stamped harness, before `open`, parents first. `alloc "port" { range = "LOW-HIGH" env = "NAME" }` claims a port for the run (`h1 ports alloc`) and puts it in the session's environment as `NAME`. `run { command = [...] env = { ... } }` runs a command on the host from the `.bp` file's directory; a `${vault.*}` value goes only into its environment.
 
-**unmount** runs on `h1 down`, on `reap` of a finished session, and when `guard` gives up; it never blocks cleanup, so after `timeout` the steps are abandoned and the release still runs.
+**mount** runs once the session's host answers: `send { text = "..." wait = "quiet" timeout = "60s" }`, `signal { emit = "NAME" to = "HARNESS" text = "..." }`, `relation { target = "HARNESS" kind = "depends_on" }`.
 
-`h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values. Hooks are parsed and shown but not executed yet.
+A failure in `setup`, `open` or `mount` rolls the whole run back: the sessions it opened stop in reverse order and everything the run claimed is released, so a failed replica leaves nothing behind.
+
+**unmount** runs on `h1 down`, before the sessions stop: `send` and `signal` with literal text only (it is kept until `down` in the run directory, where no environment or vault is read). A step that fails or times out is reported as `unmount abandoned` and never blocks the stop and the release that follow.
+
+`h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values.
+
+Not executed yet (rejected before anything starts): `alloc` of a worktree, clone, tmp or proc, `release` steps (a run's claims are always released on `down` anyway), and unmount on `reap` or when `guard` gives up.
 
 Phase 3 update hooks and runtime `when` are not implemented.
 

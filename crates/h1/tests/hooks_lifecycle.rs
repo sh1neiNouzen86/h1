@@ -124,3 +124,116 @@ fn acceptance_e_no_secret_in_manifest_plan_preview() {
     let (ok, out, err) = sb.h1(&["down", &file]);
     assert!(ok, "down: {out} {err}");
 }
+
+const TEAM_C: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "worker" {
+  kind = "h1" role = "worker" model = "system-one" count = 1
+  setup { alloc "port" { range = "46950-46999" env = "HTTP_PORT" } }
+  open { command = ["sh", "-c", "echo PORT=$HTTP_PORT; exec cat"] detached = true }
+  mount { send { text = "mount-text-arrived" } }
+  unmount { send { text = "unmount-text" wait = "quiet" timeout = "10s" } }
+}
+team "default" { root = "worker-1" }
+"#;
+
+const TEAM_D: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "lead" { kind = "h1" role = "commander" model = "system-one" open { command = ["cat"] detached = true } }
+harness "worker" {
+  kind = "h1" role = "worker" parent = "lead" model = "system-one" count = 2
+  setup {
+    alloc "port" { range = "46900-46949" env = "HTTP_PORT" }
+    run { command = ["sh", "-c", "test ${index} -ne 2"] }
+  }
+  open { command = ["cat"] detached = true }
+}
+team "default" { root = "lead" }
+"#;
+
+impl Sandbox {
+    fn sessions(&self) -> String {
+        self.h1(&["list"]).1
+    }
+    fn claimed_ports(&self) -> String {
+        self.h1(&["resources"]).1
+    }
+}
+
+#[test]
+fn acceptance_c_port_before_session_mount_after_and_down_unmounts() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(work.path(), TEAM_C);
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(ok, "up: {out} {err}");
+    let claims = sb.claimed_ports();
+    let port = claims
+        .split_whitespace()
+        .nth(1)
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("setup claimed no port: {claims}"));
+    assert!(
+        (46950..=46999).contains(&port),
+        "port out of range: {claims}"
+    );
+    let (ok, screen, err) = sb.h1(&[
+        "wait",
+        "-n",
+        "worker-1",
+        "--for",
+        "mount-text-arrived",
+        "--timeout",
+        "20",
+    ]);
+    assert!(ok, "mount text never arrived: {screen} {err}");
+    let (_, screen, _) = sb.h1(&["screen", "-n", "worker-1"]);
+    assert!(
+        screen.contains(&format!("PORT={port}")),
+        "session did not see HTTP_PORT={port}: {screen}"
+    );
+    let (ok, out, err) = sb.h1(&["down", &file]);
+    assert!(ok, "down: {out} {err}");
+    assert!(
+        out.contains("unmount: send to worker-1"),
+        "down skipped unmount: {out}"
+    );
+    assert!(
+        !sb.sessions().contains("worker-1"),
+        "session left: {}",
+        sb.sessions()
+    );
+    assert!(
+        !sb.claimed_ports().contains(&port.to_string()),
+        "port still claimed: {}",
+        sb.claimed_ports()
+    );
+}
+
+#[test]
+fn acceptance_d_setup_failure_on_second_replica_leaves_nothing() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(work.path(), TEAM_D);
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(
+        !ok,
+        "up must fail when setup fails on worker-2: {out} {err}"
+    );
+    assert!(
+        err.contains("setup failed for worker-2"),
+        "error names the step: {err}"
+    );
+    let sessions = sb.sessions();
+    for name in ["lead", "worker-1", "worker-2"] {
+        assert!(!sessions.contains(name), "{name} left running: {sessions}");
+    }
+    let claims = sb.claimed_ports();
+    assert!(!claims.contains("port"), "claims left: {claims}");
+    let (_, runs, _) = sb.h1(&["runs"]);
+    assert!(!runs.contains("default"), "manifest left: {runs}");
+}

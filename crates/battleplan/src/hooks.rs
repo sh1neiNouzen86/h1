@@ -1,0 +1,378 @@
+//! Lifecycle hook execution for `up` and `down` (spec 008 phase 2).
+//!
+//! Every step becomes one `h1` command run through the [`LabRunner`](crate::cli::LabRunner), or a
+//! host command for `run`. The order and the failure rules are fixed:
+//!
+//! - `setup` runs before a node is opened, in plan order (parents first). `alloc "port"` claims a
+//!   port for the run and exports it to the session's environment under `env`.
+//! - `mount` runs right after the node's host answers.
+//! - A failing `setup`, `open` or `mount` step rolls the whole run back: opened sessions stop in
+//!   reverse order and everything the run claimed is released.
+//! - `unmount` runs on `down`, before the sessions stop. A step that fails or times out is reported
+//!   and skipped; it never blocks the stop and the release that follow.
+//!
+//! Every hook is checked before anything happens, so an unsupported step fails the run with
+//! nothing opened or claimed. Secrets (`${vault.*}`) reach only a `run` step's environment. The
+//! unmount snapshot kept for `down` holds literal text only, never an environment value or a secret.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::spec::{HookValue, LifecycleHook, LifecycleStep, RenderCtx, Templ};
+
+/// Seconds an unmount `send` waits for the session to go quiet when the step names no `timeout`.
+const DEFAULT_TIMEOUT_S: u64 = 30;
+
+/// Hooks per harness label, as loaded (stamped per replica).
+pub type HookMap = HashMap<String, Vec<LifecycleHook>>;
+
+/// One `h1` call kept for `down`. Literal text only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnmountCall {
+    pub args: Vec<String>,
+}
+
+fn attr<'a>(step: &'a LifecycleStep, key: &str) -> Option<&'a HookValue> {
+    step.attributes
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+}
+
+fn text_attr<'a>(step: &'a LifecycleStep, key: &str) -> Result<Option<&'a Templ>, String> {
+    match attr(step, key) {
+        None => Ok(None),
+        Some(HookValue::Text(t)) => Ok(Some(t)),
+        Some(_) => Err(format!("{} step: {key} must be a string", step.kind)),
+    }
+}
+
+fn bool_attr(step: &LifecycleStep, key: &str) -> Result<bool, String> {
+    match attr(step, key) {
+        None => Ok(false),
+        Some(HookValue::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{} step: {key} must be true or false", step.kind)),
+    }
+}
+
+/// `"60s"`, `"2m"` or a bare number of seconds.
+fn timeout_attr(step: &LifecycleStep) -> Result<u64, String> {
+    let text = match attr(step, "timeout") {
+        None => return Ok(DEFAULT_TIMEOUT_S),
+        Some(HookValue::Number(n)) => n.clone(),
+        Some(HookValue::Text(t)) if is_literal(t) => t.display(),
+        Some(_) => return Err(format!("{} step: timeout must be like \"60s\"", step.kind)),
+    };
+    let (digits, scale) = match text.strip_suffix('s') {
+        Some(d) => (d, 1),
+        None => match text.strip_suffix('m') {
+            Some(d) => (d, 60),
+            None => (text.as_str(), 1),
+        },
+    };
+    digits
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0 && *n <= 3600)
+        .map(|n| n * scale)
+        .ok_or_else(|| format!("{} step: timeout {text:?} must be 1s to 60m", step.kind))
+}
+
+fn is_literal(t: &Templ) -> bool {
+    t.0.iter().all(|p| matches!(p, crate::spec::Part::Lit(_)))
+}
+
+fn wait_quiet(step: &LifecycleStep) -> Result<bool, String> {
+    match text_attr(step, "wait")? {
+        None => Ok(false),
+        Some(t) if t.display() == "quiet" => Ok(true),
+        Some(t) => Err(format!(
+            "send step: wait {:?} is not supported; use \"quiet\"",
+            t.display()
+        )),
+    }
+}
+
+/// Reject, before anything runs, every step this release cannot execute.
+pub fn validate(hooks: &HookMap) -> Result<(), String> {
+    for (harness, list) in hooks {
+        for hook in list {
+            for step in &hook.steps {
+                let ok = match (hook.name.as_str(), step.kind.as_str()) {
+                    ("setup", "alloc") => matches!(step.label.as_deref(), Some("port")),
+                    ("setup", "run") => true,
+                    ("mount", "send" | "signal" | "relation") => true,
+                    ("unmount", "send" | "signal") => true,
+                    _ => false,
+                };
+                if !ok {
+                    let what = match &step.label {
+                        Some(l) => format!("{} \"{l}\"", step.kind),
+                        None => step.kind.clone(),
+                    };
+                    return Err(format!(
+                        "harness {harness}: {} step {what} (line {}) is not executed by this h1; \
+                         supported: setup alloc \"port\" and run, mount send/signal/relation, \
+                         unmount send/signal",
+                        hook.name, step.line
+                    ));
+                }
+                if step.kind == "send" {
+                    wait_quiet(step)?;
+                    timeout_attr(step)?;
+                }
+                if hook.name == "unmount" {
+                    for (key, value) in &step.attributes {
+                        if let HookValue::Text(t) = value
+                            && !is_literal(t)
+                        {
+                            return Err(format!(
+                                "harness {harness}: unmount {} step: {key} must be literal text \
+                                 (it is kept until down, where no environment or vault is read)",
+                                step.kind
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Everything a step needs while it runs.
+pub struct Ctx<'a> {
+    pub runner: &'a dyn crate::cli::LabRunner,
+    pub run: &'a str,
+    /// Session name of the node the hook belongs to.
+    pub session: &'a str,
+    /// Harness label -> session name, for `relation` targets.
+    pub sessions: &'a HashMap<String, String>,
+    pub render: &'a RenderCtx<'a>,
+    /// Where `run` commands start: the directory of the `.bp` file.
+    pub cwd: &'a Path,
+    /// Secret values seen so far, for scrubbing error text.
+    pub secrets: &'a mut Vec<String>,
+}
+
+fn render(ctx: &Ctx, t: &Templ) -> Result<String, String> {
+    t.render(ctx.render)
+}
+
+fn h1(ctx: &Ctx, args: &[String]) -> Result<String, String> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    ctx.runner.h1(&refs)
+}
+
+/// Run one `setup` hook. Returns env pairs to add to the session (`HTTP_PORT=46001`).
+pub fn setup(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<Vec<(String, String)>, String> {
+    let mut env = Vec::new();
+    for step in &hook.steps {
+        match step.kind.as_str() {
+            "alloc" => {
+                let range = text_attr(step, "range")?
+                    .map(|t| render(ctx, t))
+                    .transpose()?
+                    .unwrap_or_else(|| "40000-49999".to_owned());
+                let out = h1(
+                    ctx,
+                    &[
+                        "ports".into(),
+                        "alloc".into(),
+                        "--run".into(),
+                        ctx.run.to_owned(),
+                        "--range".into(),
+                        range,
+                    ],
+                )?;
+                let port = out.trim().to_owned();
+                if let Some(name) = text_attr(step, "env")? {
+                    env.push((render(ctx, name)?, port));
+                }
+            }
+            "run" => run_command(ctx, step)?,
+            other => return Err(format!("setup step {other} is not executed")),
+        }
+    }
+    Ok(env)
+}
+
+fn run_command(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {
+    let argv: Vec<String> = match attr(step, "command") {
+        Some(HookValue::List(items)) if !items.is_empty() => items
+            .iter()
+            .map(|v| match v {
+                HookValue::Text(t) => render(ctx, t),
+                _ => Err("run step: command must be a list of strings".to_owned()),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err("run step: command must be a non-empty list".to_owned()),
+    };
+    let mut env: Vec<(String, String)> = Vec::new();
+    if let Some(HookValue::Map(pairs)) = attr(step, "env") {
+        for (key, value) in pairs {
+            let HookValue::Text(t) = value else {
+                return Err(format!("run step: env {key} must be a string"));
+            };
+            let rendered = render(ctx, t)?;
+            if t.has_vault() || !is_literal(t) {
+                ctx.secrets.push(rendered.clone());
+            }
+            env.push((key.clone(), rendered));
+        }
+    }
+    let status = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .envs(env)
+        .current_dir(ctx.cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("run {}: {e}", argv[0]))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("run {} failed ({status})", argv[0]))
+    }
+}
+
+/// `h1` argv for a `send` or `signal` step, plus the wait that follows a quiet send.
+fn session_calls(
+    ctx: &Ctx,
+    step: &LifecycleStep,
+    text: &dyn Fn(&Templ) -> Result<String, String>,
+) -> Result<Vec<Vec<String>>, String> {
+    let session = ctx.session.to_owned();
+    match step.kind.as_str() {
+        "send" => {
+            let body = text_attr(step, "text")?
+                .ok_or("send step needs text")?
+                .clone();
+            let mut calls = vec![vec![
+                "send".into(),
+                "-n".into(),
+                session.clone(),
+                text(&body)?,
+                "-e".into(),
+            ]];
+            if wait_quiet(step)? {
+                calls.push(vec![
+                    "wait".into(),
+                    "-n".into(),
+                    session,
+                    "--idle-ms".into(),
+                    "2000".into(),
+                    "--timeout".into(),
+                    timeout_attr(step)?.to_string(),
+                ]);
+            }
+            Ok(calls)
+        }
+        "signal" => {
+            let name = text_attr(step, "emit")?.ok_or("signal step needs emit")?;
+            let mut args = vec![
+                "signal".into(),
+                "emit".into(),
+                text(name)?,
+                "-n".into(),
+                session,
+            ];
+            if let Some(to) = text_attr(step, "to")? {
+                let to = text(to)?;
+                args.push("--to".into());
+                args.push(ctx.sessions.get(&to).cloned().unwrap_or(to));
+            } else if bool_attr(step, "all")? {
+                args.push("--all".into());
+            }
+            if let Some(body) = text_attr(step, "text")? {
+                args.push("--text".into());
+                args.push(text(body)?);
+            }
+            Ok(vec![args])
+        }
+        other => Err(format!("{other} step is not executed here")),
+    }
+}
+
+/// Run one `mount` hook against a session that is up.
+pub fn mount(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<(), String> {
+    for step in &hook.steps {
+        let calls = if step.kind == "relation" {
+            let target = text_attr(step, "target")?.ok_or("relation step needs target")?;
+            let target = render(ctx, target)?;
+            let target = ctx.sessions.get(&target).cloned().unwrap_or(target);
+            let kind = text_attr(step, "kind")?
+                .map(|t| render(ctx, t))
+                .transpose()?
+                .unwrap_or_else(|| "depends_on".to_owned());
+            vec![vec![
+                "relation".into(),
+                "add".into(),
+                ctx.session.to_owned(),
+                kind,
+                target,
+            ]]
+        } else {
+            session_calls(ctx, step, &|t| render(ctx, t))?
+        };
+        for call in calls {
+            h1(ctx, &call)?;
+        }
+    }
+    Ok(())
+}
+
+/// The unmount calls for a session, rendered now from literal text only.
+pub fn unmount_calls(ctx: &Ctx, hook: &LifecycleHook) -> Result<Vec<UnmountCall>, String> {
+    let mut out = Vec::new();
+    for step in &hook.steps {
+        for args in session_calls(ctx, step, &|t: &Templ| Ok(t.display()))? {
+            out.push(UnmountCall { args });
+        }
+    }
+    Ok(out)
+}
+
+/// Where `up` keeps the unmount calls of a run for `down`.
+pub fn unmount_path(run_dir: &Path) -> std::path::PathBuf {
+    run_dir.join("unmount.json")
+}
+
+/// Run the kept unmount calls, never failing: each problem becomes one report line.
+pub fn run_unmount(runner: &dyn crate::cli::LabRunner, run_dir: &Path) -> Vec<String> {
+    let path = unmount_path(run_dir);
+    let calls: Vec<UnmountCall> = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(calls) => calls,
+            Err(e) => {
+                return vec![format!(
+                    "unmount skipped: {} is malformed ({e})",
+                    path.display()
+                )];
+            }
+        },
+        Err(_) => return Vec::new(),
+    };
+    let mut lines = Vec::new();
+    for call in calls {
+        let refs: Vec<&str> = call.args.iter().map(String::as_str).collect();
+        match runner.h1(&refs) {
+            Ok(_) => lines.push(format!("unmount: {}", summary(&call.args))),
+            Err(e) => lines.push(format!("unmount abandoned: {} ({e})", summary(&call.args))),
+        }
+    }
+    lines
+}
+
+fn summary(args: &[String]) -> String {
+    match args.first().map(String::as_str) {
+        Some("send") => format!("send to {}", args.get(2).map_or("?", String::as_str)),
+        Some("wait") => format!("wait for {}", args.get(2).map_or("?", String::as_str)),
+        Some("signal") => format!("signal {}", args.get(2).map_or("?", String::as_str)),
+        _ => args.join(" "),
+    }
+}

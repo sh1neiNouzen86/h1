@@ -13,6 +13,7 @@ Decisions made while building phase 1, where the text below was open or wrong:
 - `env.NAME` in a `when` is read at load time, as a string (empty when unset).
 - A cap of 1000 harnesses per block, a nesting cap of 64 for blocks and values, and 32 for parentheses, all enforced at parse or load time.
 - Team globs are the existing `include`/`exclude`; a team without `members` owns its whole tree, which is how a stamped fleet joins it.
+- Phase 2 executes setup (`alloc "port"`, `run`), mount (`send`, `signal`, `relation`) and unmount (`send`, `signal`, literal text) in `up`/`down`; any failure in setup, open or mount rolls the run back; acceptance C, D, E pass in `crates/h1/tests/hooks_lifecycle.rs`. Not executed yet: worktree/clone/tmp/proc allocation, `release` steps, unmount on reap and guard.
 - Expanded-session budgeting is done in phase 1 (acceptance G). The 1000-link `extends`/`parent` chains load and cycles print the path (af54c30, 1c2388d); acceptance H chain part is done, feedback-ends part is phase 3 and open. Not done in phase 1: `count` on `group`, `when` on hook steps.
 
 ## Problem
@@ -118,7 +119,7 @@ harness "reviewer" {
 | Hook | Runs | Failure |
 |---|---|---|
 | `setup` | once per stamped harness, before `open`, parents first | the harness is not opened, the error names the step, its subtree is skipped, resources already allocated are released |
-| `mount` | once, when the session is up and its host answers | logged in the run manifest; the session keeps running |
+| `mount` | once, when the session is up and its host answers | the run is rolled back: opened sessions stop and the run's claims are released (decided in phase 2; a session must not stay up holding a port) |
 | `update` | each time a `watch` source changes, never on a timer | a failing step is logged and does not stop the session |
 | `unmount` | on `h1 down`, on `reap` of a finished session, and when `guard` gives up | never blocks cleanup: after `timeout` the steps are abandoned and the release still runs |
 

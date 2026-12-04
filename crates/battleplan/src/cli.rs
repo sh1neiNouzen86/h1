@@ -331,6 +331,14 @@ pub trait LabRunner {
         let _ = run;
         Ok(String::new())
     }
+    /// Run one `h1` command for a lifecycle hook step and return what it printed. A runner that
+    /// cannot reach h1 refuses, so hooks never run half-way.
+    fn h1(&self, args: &[&str]) -> Result<String, String> {
+        Err(format!(
+            "this runner cannot run h1 commands, so the hook step `h1 {}` cannot run",
+            args.first().copied().unwrap_or_default()
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -408,6 +416,9 @@ impl LabRunner for ProcessRunner {
     }
     fn release(&self, run: &str) -> Result<String, String> {
         self.run_capture(&["release", "--run", run])
+    }
+    fn h1(&self, args: &[&str]) -> Result<String, String> {
+        self.run_capture(args)
     }
     fn console_snapshot(&self) -> Result<String, String> {
         self.run_capture(&[
@@ -644,7 +655,18 @@ pub fn up_dry_run_core(req: &UpRequest) -> Result<String, String> {
 }
 
 pub fn up_core(req: &UpRequest, runner: &dyn LabRunner) -> Result<UpOutcome, String> {
-    let (rendered, secret_values) = render_steps(req)?;
+    up_core_with_hooks(req, &crate::hooks::HookMap::new(), Path::new("."), runner)
+}
+
+/// `up_core` plus lifecycle hooks (keyed by harness label); `run` steps start in `cwd`.
+pub fn up_core_with_hooks(
+    req: &UpRequest,
+    hooks: &crate::hooks::HookMap,
+    cwd: &Path,
+    runner: &dyn LabRunner,
+) -> Result<UpOutcome, String> {
+    crate::hooks::validate(hooks)?;
+    let (rendered, mut secret_values) = render_steps(req)?;
     let live = runner.list_names()?;
     for step in &req.plan.steps {
         if live.contains(&step.name) {
@@ -670,32 +692,93 @@ pub fn up_core(req: &UpRequest, runner: &dyn LabRunner) -> Result<UpOutcome, Str
         &trace_dir,
         req.now_ms,
     );
+    let sessions: HashMap<String, String> = req
+        .plan
+        .steps
+        .iter()
+        .map(|s| (s.harness.clone(), s.name.clone()))
+        .collect();
+    let models: HashMap<String, String> = req
+        .nodes
+        .iter()
+        .map(|n| (n.harness.clone(), n.model.clone()))
+        .collect();
+    let model_fn = |h: &str| models.get(h).cloned();
+    let render = RenderCtx {
+        env: req.env,
+        model: &model_fn,
+        vault: req.vault,
+    };
+    let hooks_of = |harness: &str, name: &str| -> Option<&crate::spec::LifecycleHook> {
+        hooks.get(harness)?.iter().find(|h| h.name == name)
+    };
+    // The unmount calls are fixed now, from literal text, and kept for `down`: children first.
+    let mut unmount = Vec::new();
+    for step in req.plan.steps.iter().rev() {
+        if let Some(hook) = hooks_of(&step.harness, "unmount") {
+            let ctx = crate::hooks::Ctx {
+                runner,
+                run: &req.run,
+                session: &step.name,
+                sessions: &sessions,
+                render: &render,
+                cwd,
+                secrets: &mut Vec::new(),
+            };
+            unmount.extend(crate::hooks::unmount_calls(&ctx, hook)?);
+        }
+    }
+    if !unmount.is_empty() {
+        let path = crate::hooks::unmount_path(&run_dir);
+        let text = serde_json::to_string_pretty(&unmount).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
     let manifest_path = write_manifest_to(&manifest, &req.manifest_dir)?;
     let mut opened: Vec<String> = Vec::new();
     for (step, (argv, secret_env, _)) in req.plan.steps.iter().zip(rendered.iter()) {
-        let log_path = run_dir.join(format!("open-{}.log", step.name));
-        match runner.open(argv, secret_env, &log_path) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&log_path);
-                opened.push(step.name.clone());
+        let mut ctx = crate::hooks::Ctx {
+            runner,
+            run: &req.run,
+            session: &step.name,
+            sessions: &sessions,
+            render: &render,
+            cwd,
+            secrets: &mut secret_values,
+        };
+        // setup, then open, then mount: the first failure rolls the whole run back.
+        let result = (|| -> Result<(), (String, String)> {
+            let mut env = secret_env.clone();
+            if let Some(hook) = hooks_of(&step.harness, "setup") {
+                env.extend(crate::hooks::setup(&mut ctx, hook).map_err(|e| ("setup".into(), e))?);
             }
-            Err(e) => {
-                for name in opened.iter().rev() {
-                    let _ = runner.stop(name);
-                }
-                // Whatever the run claimed before the failed open goes with it.
-                let released = runner.release(&req.run);
-                let _ = std::fs::remove_file(&manifest_path);
-                let mut e = crate::vault::scrub(&e, &secret_values);
-                if let Err(r) = released {
-                    e.push_str(&format!("; releasing run {} also failed: {r}", req.run));
-                }
-                let _ = std::fs::write(
-                    run_dir.join("error.log"),
-                    format!("open {} failed: {e}\n", step.name),
-                );
-                return Err(format!("open failed for {}: {e}", step.name));
+            let log_path = run_dir.join(format!("open-{}.log", step.name));
+            runner
+                .open(argv, &env, &log_path)
+                .map_err(|e| ("open".into(), e))?;
+            let _ = std::fs::remove_file(&log_path);
+            opened.push(step.name.clone());
+            if let Some(hook) = hooks_of(&step.harness, "mount") {
+                crate::hooks::mount(&mut ctx, hook).map_err(|e| ("mount".into(), e))?;
             }
+            Ok(())
+        })();
+        if let Err((phase, e)) = result {
+            for name in opened.iter().rev() {
+                let _ = runner.stop(name);
+            }
+            // Whatever the run claimed before the failure goes with it.
+            let released = runner.release(&req.run);
+            let _ = std::fs::remove_file(&manifest_path);
+            let _ = std::fs::remove_file(crate::hooks::unmount_path(&run_dir));
+            let mut e = crate::vault::scrub(&e, &secret_values);
+            if let Err(r) = released {
+                e.push_str(&format!("; releasing run {} also failed: {r}", req.run));
+            }
+            let _ = std::fs::write(
+                run_dir.join("error.log"),
+                format!("{phase} {} failed: {e}\n", step.name),
+            );
+            return Err(format!("{phase} failed for {}: {e}", step.name));
         }
     }
     let run_json = run_dir.join("run.json");
@@ -811,6 +894,11 @@ pub fn down_core(
     purge: bool,
 ) -> Result<String, String> {
     let mut lines: Vec<String> = Vec::new();
+    // Unmount first, while the sessions still run. It reports and never blocks what follows.
+    lines.extend(crate::hooks::run_unmount(
+        runner,
+        &home.join("runs").join(&manifest.run),
+    ));
     let mut failed = Vec::new();
     for node in manifest.nodes.iter().rev() {
         match runner.stop(&node.name) {
@@ -1591,9 +1679,18 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("."));
+            let hook_dir = base_dir.clone();
             let vaults = crate::vault::Vaults::new(&spec.vaults, base_dir, &env_fn)
                 .with_command_env(env_files.command_env());
             let vault_fn = |vault: &str, key: &str| vaults.get(vault, key);
+            let hooks: crate::hooks::HookMap = plan
+                .steps
+                .iter()
+                .filter_map(|step| {
+                    let h = spec.harness(&step.harness)?;
+                    (!h.hooks.is_empty()).then(|| (h.name.clone(), h.hooks.clone()))
+                })
+                .collect();
             let source = absolute_string(&args.file);
             let created_ms = last_released(&home, None, Some(&source))
                 .map_err(|e| err(&e))?
@@ -1610,9 +1707,10 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                 vault: &vault_fn,
             };
             if dry_run {
+                crate::hooks::validate(&hooks).map_err(|e| err(&e))?;
                 up_dry_run_core(&req).map_err(|e| err(&crate::vault::scrub(&e, &vaults.values())))
             } else {
-                up_core(&req, &runner)
+                up_core_with_hooks(&req, &hooks, &hook_dir, &runner)
                     .map(|o| o.output)
                     .map_err(|e| err(&crate::vault::scrub(&e, &vaults.values())))
             }
