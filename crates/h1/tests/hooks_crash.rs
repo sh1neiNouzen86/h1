@@ -274,3 +274,49 @@ team "default" { root = "slowpoke" }
     let (ok, out, err) = sb.h1(&["down", file.to_str().unwrap()]);
     assert!(ok, "down: {out} {err}");
 }
+
+#[test]
+fn commander_down_stops_its_children_and_leaves_the_other_run() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = work.path().join("tree.bp");
+    fs::write(
+        &file,
+        r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "boss" { kind = "h1" role = "commander" model = "system-one" open { command = ["cat"] detached = true } }
+harness "hand" { kind = "h1" role = "worker" parent = "boss" model = "system-one" open { command = ["cat"] detached = true } }
+team "default" { root = "boss" }
+"#,
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let (ok, out, err) = sb.h1(&["up", file, "--prefix", "a"]);
+    assert!(ok, "up a: {out} {err}");
+    let run_a = out.split_whitespace().nth(1).unwrap().to_string();
+    let (ok, out, err) = sb.h1(&["up", file, "--prefix", "b"]);
+    assert!(ok, "up b: {out} {err}");
+    let a_port = sb.alloc(&run_a, "46650-46699");
+    let (ok, out, err) = sb.h1(&["down", "--run", &run_a]);
+    assert!(ok, "down a: {out} {err}");
+    let (_, list, _) = sb.h1(&["list"]);
+    assert!(
+        !list.contains("a-boss") && !list.contains("a-hand"),
+        "run a left: {list}"
+    );
+    assert!(
+        list.contains("b-boss") && list.contains("b-hand"),
+        "run b touched: {list}"
+    );
+    assert!(
+        !sb.h1(&["resources"]).1.contains(&a_port.to_string()),
+        "run a's claim left"
+    );
+    let (ok, out, err) = sb.h1(&["down", file]);
+    assert!(ok, "down b: {out} {err}");
+    for name in ["b-boss", "b-hand"] {
+        let _ = sb.h1(&["stop", "-n", name]);
+    }
+}
