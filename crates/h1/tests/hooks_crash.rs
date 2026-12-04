@@ -63,7 +63,9 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = self.h1(&["stop", "-n", "lead"]);
+        for name in ["lead", "old-lead", "new-lead", "fresh-lead"] {
+            let _ = self.h1(&["stop", "-n", name]);
+        }
         let _ = self.h1(&["release"]);
     }
 }
@@ -84,6 +86,53 @@ fn down_twice_is_success() {
     let (ok, out, err) = sb.h1(&["down", file]);
     assert!(ok, "second down: {out} {err}");
     assert!(!sb.has_lead(), "second down left lead behind");
+}
+
+#[test]
+fn repeated_down_does_not_stop_an_older_run_from_the_same_file() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = work.path().join("team.bp");
+    fs::write(&file, TEAM).unwrap();
+    let file = file.to_str().unwrap();
+    let (ok, out, err) = sb.h1(&["up", file, "--prefix", "old"]);
+    assert!(ok, "first up: {out} {err}");
+    let old_run = out.split_whitespace().nth(1).unwrap().to_string();
+    let (ok, out, err) = sb.h1(&["up", file, "--prefix", "new"]);
+    assert!(ok, "second up: {out} {err}");
+    let new_run = out.split_whitespace().nth(1).unwrap().to_string();
+    let (ok, out, err) = sb.h1(&["down", file, "--purge"]);
+    assert!(ok, "first down: {out} {err}");
+    let (ok, out, err) = sb.h1(&["down", file]);
+    assert!(ok, "repeat down: {out} {err}");
+    let (ok, out, err) = sb.h1(&["down", "--run", &new_run]);
+    assert!(ok, "repeat down by id: {out} {err}");
+    let (_, sessions, _) = sb.h1(&["list"]);
+    assert!(
+        sessions.contains("old-lead"),
+        "older run stopped: {sessions}"
+    );
+    assert!(
+        !sessions.contains("new-lead"),
+        "newer run remains: {sessions}"
+    );
+    let (ok, out, err) = sb.h1(&["up", file, "--prefix", "fresh"]);
+    assert!(ok, "new up: {out} {err}");
+    let (ok, out, err) = sb.h1(&["down", file]);
+    assert!(ok, "down newly started run: {out} {err}");
+    let (_, sessions, _) = sb.h1(&["list"]);
+    assert!(
+        sessions.contains("old-lead"),
+        "older run stopped: {sessions}"
+    );
+    assert!(
+        !sessions.contains("fresh-lead"),
+        "new run remains: {sessions}"
+    );
+    let (ok, out, err) = sb.h1(&["down", "--run", &old_run]);
+    assert!(ok, "down older run by id: {out} {err}");
+    let (ok, _, _) = sb.h1(&["down", "--run", "not-a-real-run"]);
+    assert!(!ok, "unknown run must remain an error");
 }
 
 #[test]

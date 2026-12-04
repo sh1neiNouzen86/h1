@@ -694,6 +694,88 @@ pub fn up_core(req: &UpRequest, runner: &dyn LabRunner) -> Result<UpOutcome, Str
     })
 }
 
+// A completed teardown retains only the run id and a stable digest of the source path.
+// This lets repeated `down` calls succeed without accepting unknown runs or persisting secrets.
+fn released_dir(home: &Path) -> PathBuf {
+    home.join("runs").join(".released")
+}
+
+fn source_digest(source: &str) -> String {
+    // FNV-1a, fixed here rather than the standard library's version-dependent hasher.
+    let mut hash = 0x6c62272e07bb014262b821756295c58du128;
+    for byte in source.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013bu128);
+    }
+    format!("{hash:032x}")
+}
+
+fn mark_released(home: &Path, manifest: &Manifest) -> Result<(), String> {
+    let dir = released_dir(home);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let path = dir.join(&manifest.run);
+    // Written whole to a side file, then renamed over: a reader never sees a partial marker.
+    let tmp = dir.join(format!(".{}.{}.tmp", manifest.run, std::process::id()));
+    let value = format!(
+        "{} {}",
+        source_digest(&manifest.source),
+        manifest.created_ms
+    );
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(value.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", path.display()));
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(&dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+fn last_released(
+    home: &Path,
+    run: Option<&str>,
+    source: Option<&str>,
+) -> Result<Option<u64>, String> {
+    let dir = released_dir(home);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {e}", dir.display())),
+    };
+    let digest = source.map(source_digest);
+    let mut latest = None;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+        // Side files of an unfinished marker write start with a dot.
+        if entry.file_name().to_string_lossy().starts_with('.')
+            || run.is_some_and(|run| entry.file_name() != run)
+        {
+            continue;
+        }
+        let path = entry.path();
+        let value =
+            std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let (hash, time) = value
+            .split_once(' ')
+            .ok_or_else(|| format!("invalid completion marker {}", path.display()))?;
+        if hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("invalid completion marker {}", path.display()));
+        }
+        let created_ms = time
+            .parse::<u64>()
+            .map_err(|_| format!("invalid completion marker {}", path.display()))?;
+        if digest.as_ref().is_none_or(|expected| expected == hash) {
+            latest = Some(latest.map_or(created_ms, |previous: u64| previous.max(created_ms)));
+        }
+    }
+    Ok(latest)
+}
+
 pub fn down_core(
     manifest: &Manifest,
     runner: &dyn LabRunner,
@@ -702,12 +784,35 @@ pub fn down_core(
     purge: bool,
 ) -> Result<String, String> {
     let mut lines: Vec<String> = Vec::new();
+    let mut failed = Vec::new();
     for node in manifest.nodes.iter().rev() {
         match runner.stop(&node.name) {
             Ok(()) => lines.push(format!("stopped {}", node.name)),
-            Err(_) => lines.push(format!("already gone: {}", node.name)),
+            Err(reason) => failed.push((node.name.clone(), reason)),
         }
     }
+    if !failed.is_empty() {
+        let live = runner
+            .list_names()
+            .map_err(|e| format!("verify stopped sessions: {e}"))?;
+        for (name, reason) in failed {
+            if live.contains(&name) {
+                return Err(format!("could not stop {name}: {reason}"));
+            }
+            lines.push(format!("already gone: {name}"));
+        }
+    }
+    let run_dir = home.join("runs").join(&manifest.run);
+    if purge {
+        if run_dir.exists() {
+            std::fs::remove_dir_all(&run_dir)
+                .map_err(|e| format!("remove {}: {e}", run_dir.display()))?;
+        }
+        lines.push(format!("purged {}", manifest.run));
+    }
+    // The completion record is durable before the manifest goes: a crash in between leaves both,
+    // and the next `down` finds the manifest, stops nothing new and finishes the removal.
+    mark_released(home, manifest)?;
     for file in [
         format!("{}.json", manifest.run),
         format!("{}.events.jsonl", manifest.run),
@@ -718,14 +823,6 @@ pub fn down_core(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("remove {}: {e}", path.display())),
         }
-    }
-    let run_dir = home.join("runs").join(&manifest.run);
-    if purge {
-        if run_dir.exists() {
-            std::fs::remove_dir_all(&run_dir)
-                .map_err(|e| format!("remove {}: {e}", run_dir.display()))?;
-        }
-        lines.push(format!("purged {}", manifest.run));
     }
     Ok(lines.join("\n") + "\n")
 }
@@ -1459,14 +1556,18 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
             let vaults = crate::vault::Vaults::new(&spec.vaults, base_dir, &env_fn)
                 .with_command_env(env_files.command_env());
             let vault_fn = |vault: &str, key: &str| vaults.get(vault, key);
+            let source = absolute_string(&args.file);
+            let created_ms = last_released(&home, None, Some(&source))
+                .map_err(|e| err(&e))?
+                .map_or_else(now_ms, |previous| now_ms().max(previous.saturating_add(1)));
             let req = UpRequest {
                 plan: &plan,
                 nodes,
-                source: absolute_string(&args.file),
+                source,
                 home,
                 manifest_dir: crate::manifest::dir(),
                 run,
-                now_ms: now_ms(),
+                now_ms: created_ms,
                 env: &env_fn,
                 vault: &vault_fn,
             };
@@ -1531,29 +1632,40 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
         },
         Cmd::Down { file, run, purge } => {
             let manifests = Manifest::list();
+            let home = h1_home();
             let manifest = match (&run, &file) {
-                (Some(r), _) => manifests
-                    .iter()
-                    .find(|m| &m.run == r)
-                    .cloned()
-                    .ok_or_else(|| err(&format!("unknown run {r}")))?,
+                (Some(r), _) => match manifests.iter().find(|m| &m.run == r).cloned() {
+                    Some(manifest) => manifest,
+                    None if last_released(&home, Some(r), None)
+                        .map_err(|e| err(&e))?
+                        .is_some() =>
+                    {
+                        return Ok(format!("already down: {r}\n"));
+                    }
+                    None => return Err(err(&format!("unknown run {r}"))),
+                },
                 (None, Some(f)) => {
                     let source = absolute_string(f);
-                    manifest_for_source(&manifests, &source)
-                        .cloned()
-                        .ok_or_else(|| err(&format!("no run found for {source}")))?
+                    let latest_released =
+                        last_released(&home, None, Some(&source)).map_err(|e| err(&e))?;
+                    match manifest_for_source(&manifests, &source).cloned() {
+                        Some(manifest)
+                            if latest_released
+                                .is_none_or(|released| manifest.created_ms > released) =>
+                        {
+                            manifest
+                        }
+                        _ if latest_released.is_some() => {
+                            return Ok(format!("already down: {source}\n"));
+                        }
+                        _ => return Err(err(&format!("no run found for {source}"))),
+                    }
                 }
                 (None, None) => return Err(err("down needs a FILE or --run RUN")),
             };
             let runner = ProcessRunner::from_env();
-            down_core(
-                &manifest,
-                &runner,
-                &crate::manifest::dir(),
-                &h1_home(),
-                purge,
-            )
-            .map_err(|e| err(&e))
+            down_core(&manifest, &runner, &crate::manifest::dir(), &home, purge)
+                .map_err(|e| err(&e))
         }
         Cmd::Runs => {
             let manifests = Manifest::list();
