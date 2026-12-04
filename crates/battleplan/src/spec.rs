@@ -331,6 +331,33 @@ pub struct Harness {
     pub line: u32,
 }
 
+impl Harness {
+    /// The lifecycle record shown by `plan` and `preview`: each hook with its step kinds in order,
+    /// such as `setup: alloc port; mount: send`. Only kinds and step labels appear, never values,
+    /// so nothing from an environment map or a vault can leak. `None` when the harness has no hooks.
+    pub fn lifecycle_record(&self) -> Option<String> {
+        if self.hooks.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .hooks
+            .iter()
+            .map(|hook| {
+                let steps: Vec<String> = hook
+                    .steps
+                    .iter()
+                    .map(|step| match &step.label {
+                        Some(label) => format!("{} {label}", step.kind),
+                        None => step.kind.clone(),
+                    })
+                    .collect();
+                format!("{}: {}", hook.name, steps.join(", "))
+            })
+            .collect();
+        Some(parts.join("; "))
+    }
+}
+
 /// A parsed lifecycle hook. Hooks are recorded here but are not executed by the parser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LifecycleHook {

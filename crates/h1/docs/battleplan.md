@@ -543,6 +543,8 @@ team "default" { root = "lead" }
 
 **unmount** runs on `h1 down`, on `reap` of a finished session, and when `guard` gives up; it never blocks cleanup, so after `timeout` the steps are abandoned and the release still runs.
 
+`h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values. Hooks are parsed and shown but not executed yet.
+
 Phase 3 update hooks and runtime `when` are not implemented.
 
 ## `defaults` paths

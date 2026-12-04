@@ -83,6 +83,9 @@ pub struct PreviewNode {
     pub env: Vec<EnvEntry>,
     /// Printable `h1 open ...` line, no secret values.
     pub open_command: String,
+    /// Lifecycle hooks with step kinds only (`setup: alloc port; mount: send`); absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +431,7 @@ pub fn build_preview(spec: &Spec, team: &str, opts: &PreviewOpts) -> Preview {
                 .map(|(k, v)| env_entry(k, v))
                 .collect(),
             open_command,
+            lifecycle: harness.lifecycle_record(),
         }
     };
     let plan_opts = PlanOpts {
@@ -561,6 +565,7 @@ mod tests {
                     masked: true,
                 }],
                 open_command: "h1 open -n r".into(),
+                lifecycle: None,
             }],
             edges: vec![],
             warnings: vec![Warning {

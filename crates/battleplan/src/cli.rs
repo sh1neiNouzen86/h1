@@ -165,6 +165,11 @@ pub fn render_diags(diags: &Diagnostics) -> String {
 }
 
 pub fn plan_output(plan: &Plan, resolved: &[Resolved]) -> String {
+    plan_output_for(plan, resolved, None)
+}
+
+/// `plan_output` plus a `# lifecycle` comment under each harness that declares hooks.
+pub fn plan_output_for(plan: &Plan, resolved: &[Resolved], spec: Option<&Spec>) -> String {
     let mut out = String::new();
     for step in &plan.steps {
         match resolved_for(resolved, &step.harness) {
@@ -175,6 +180,12 @@ pub fn plan_output(plan: &Plan, resolved: &[Resolved]) -> String {
                 provenance_long(r)
             )),
             None => out.push_str(&format!("# harness {}: {}\n", step.harness, step.model)),
+        }
+        if let Some(record) = spec
+            .and_then(|s| s.harness(&step.harness))
+            .and_then(|h| h.lifecycle_record())
+        {
+            out.push_str(&format!("# lifecycle {}: {record}\n", step.harness));
         }
         out.push_str(&shell_line(step));
         out.push('\n');
@@ -1502,7 +1513,7 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
                     .map(|s| s + "\n")
                     .map_err(|e| err(&e.to_string()))
             } else {
-                Ok(plan_output(&plan, &resolved))
+                Ok(plan_output_for(&plan, &resolved, Some(&spec)))
             }
         }
         Cmd::Preview { args } => {
