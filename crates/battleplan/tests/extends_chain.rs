@@ -77,3 +77,41 @@ team "default" { root = "alpha" }
         "diagnostic must name the cycle path: {text}"
     );
 }
+
+#[test]
+fn extends_child_overrides_parent_and_merges_open() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+prototype "base" { kind = "h1" role = "worker" open { command = ["cat"] cwd = "/tmp" } }
+prototype "lead" { extends = "base" role = "lead" open { command = ["sh"] } }
+harness "boss" { prototype = "lead" }
+team "default" { root = "boss" }
+"#
+    );
+    let spec = load_str("merge.bp", &source, &BTreeMap::new())
+        .unwrap_or_else(|errors| panic!("{}", errors.render(&source)));
+    let boss = spec.harness("boss").unwrap();
+    assert_eq!(boss.role, "lead");
+    assert_eq!(boss.open.command[0].display(), "sh");
+}
+
+#[test]
+fn extends_cycle_diagnostic_names_the_path() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+prototype "a" { extends = "b" kind = "h1" role = "worker" open { command = ["cat"] } }
+prototype "b" { extends = "a" }
+harness "w" { prototype = "a" }
+team "default" { root = "w" }
+"#
+    );
+    let text = load_str("cycle.bp", &source, &BTreeMap::new())
+        .unwrap_err()
+        .render(&source);
+    assert!(
+        text.contains("a -> b -> a") || text.contains("b -> a -> b"),
+        "diagnostic must name the extends cycle: {text}"
+    );
+}

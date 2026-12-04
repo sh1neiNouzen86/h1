@@ -549,7 +549,7 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
     let mut harness_refs: Vec<HarnessRefs> = Vec::new();
     let mut team_refs: Vec<TeamRefs> = Vec::new();
     let mut workflow_refs: Vec<(String, (String, Span))> = Vec::new();
-    let protos: HashMap<String, &crate::ast::Block> = file
+    let raw_protos: HashMap<String, &crate::ast::Block> = file
         .stmts
         .iter()
         .filter_map(|st| match st {
@@ -557,6 +557,9 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
             _ => None,
         })
         .collect();
+    let flat_protos = flatten_prototypes(&mut cx, &raw_protos);
+    let protos: HashMap<String, &crate::ast::Block> =
+        flat_protos.iter().map(|(k, v)| (k.clone(), v)).collect();
     let mut ask_refs: Vec<(String, StrRef)> = Vec::new();
     let mut use_refs: Vec<(String, StrRef)> = Vec::new();
     let mut pool_refs: Vec<(String, Option<StrRef>, Option<StrRef>)> = Vec::new();
@@ -668,9 +671,14 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                     }
                     "prototype" => {
                         let n = spec.harnesses.len();
+                        let flat = block
+                            .label
+                            .as_ref()
+                            .and_then(|l| protos.get(l).copied())
+                            .unwrap_or(block);
                         let mut plain = effective_harness(
                             &mut cx,
-                            block,
+                            flat,
                             &HashMap::new(),
                             &mut Vec::new(),
                             &mut Vec::new(),
@@ -2150,6 +2158,170 @@ fn synth_member(block: &crate::ast::Block, pool: &Pool, i: u32) -> crate::ast::B
         span: block.span,
         leading: Vec::new(),
         trailing: None,
+    }
+}
+
+/// Resolve every prototype's `extends` chain into one block without `extends`. Chains are walked
+/// in a loop, never recursed into, and each prototype is folded once: a 1000-link chain costs
+/// 1000 merges. A child's keys override its parent's, `open` merges key by key, and a child's
+/// lifecycle hook replaces the parent's hook of the same name. An unknown target or a cycle is an
+/// error that names the path; the prototype then keeps only its own keys.
+fn flatten_prototypes(
+    cx: &mut Cx,
+    raw: &HashMap<String, &crate::ast::Block>,
+) -> HashMap<String, crate::ast::Block> {
+    let mut parent: HashMap<&str, (String, Span)> = HashMap::new();
+    let mut own: HashMap<&str, crate::ast::Block> = HashMap::new();
+    let mut names: Vec<&str> = raw.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    for name in &names {
+        let block = raw[*name];
+        let ctx = block_ctx("prototype", Some(name));
+        let mut body = Vec::new();
+        for st in &block.body {
+            match st {
+                Stmt::Assign(a) if a.key == "extends" => {
+                    if let Some(v) = static_string(cx, a, &ctx) {
+                        parent.insert(name, (v, a.span));
+                    }
+                }
+                other => body.push(other.clone()),
+            }
+        }
+        own.insert(
+            name,
+            crate::ast::Block {
+                body,
+                ..(*block).clone()
+            },
+        );
+    }
+    let mut flat: HashMap<String, crate::ast::Block> = HashMap::new();
+    for name in names {
+        if flat.contains_key(name) {
+            continue;
+        }
+        // Walk up until a resolved prototype, a root, an unknown target or a cycle.
+        let mut chain: Vec<&str> = vec![name];
+        let mut base: Option<crate::ast::Block> = None;
+        loop {
+            let cur = *chain.last().unwrap_or(&name);
+            let Some((target, span)) = parent.get(cur) else {
+                break;
+            };
+            let ctx = block_ctx("prototype", Some(cur));
+            if let Some(done) = flat.get(target) {
+                base = Some(done.clone());
+                break;
+            }
+            if let Some(start) = chain.iter().position(|n| n == target) {
+                let mut cycle: Vec<&str> = chain[start..].to_vec();
+                cycle.push(target);
+                cx.err(
+                    *span,
+                    "Cycle detected",
+                    format!(
+                        "The extends chain of prototype \"{cur}\" contains a cycle: {}.",
+                        cycle.join(" -> ")
+                    ),
+                    Some(&ctx),
+                    None,
+                );
+                // Resolve the cycle members on their own keys so later errors stay quiet.
+                for n in chain.drain(start..) {
+                    flat.insert(n.to_string(), own[n].clone());
+                }
+                base = chain
+                    .last()
+                    .and_then(|n| parent.get(n))
+                    .and_then(|(t, _)| flat.get(t))
+                    .cloned();
+                break;
+            }
+            match raw.get_key_value(target.as_str()) {
+                Some((key, _)) => chain.push(key.as_str()),
+                None => {
+                    let cands: Vec<String> = raw.keys().cloned().collect();
+                    cx.unknown_ref(
+                        *span,
+                        format!(
+                            "The prototype \"{cur}\" extends an unknown prototype \"{target}\"."
+                        ),
+                        target,
+                        &cands,
+                        &ctx,
+                    );
+                    break;
+                }
+            }
+        }
+        while let Some(n) = chain.pop() {
+            let merged = match base.take() {
+                Some(b) => merge_prototype(&own[n], &b),
+                None => own[n].clone(),
+            };
+            flat.insert(n.to_string(), merged.clone());
+            base = Some(merged);
+        }
+    }
+    flat
+}
+
+/// One `extends` link: the child's keys and hooks win, `open` merges key by key.
+fn merge_prototype(child: &crate::ast::Block, base: &crate::ast::Block) -> crate::ast::Block {
+    let keys = |b: &crate::ast::Block| -> HashSet<String> {
+        b.body
+            .iter()
+            .filter_map(|x| match x {
+                Stmt::Assign(a) => Some(a.key.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let own_keys = keys(child);
+    let own_open = child.body.iter().find_map(|st| match st {
+        Stmt::Block(b) if b.kind == "open" => Some(b),
+        _ => None,
+    });
+    let mut body: Vec<Stmt> = Vec::new();
+    for st in &base.body {
+        match st {
+            Stmt::Assign(a) if !own_keys.contains(&a.key) => body.push(st.clone()),
+            Stmt::Block(b) if b.kind == "open" => {
+                let mut merged = b.clone();
+                if let Some(o) = own_open {
+                    let over = keys(o);
+                    merged.body.retain(|x| match x {
+                        Stmt::Assign(a) => !over.contains(&a.key),
+                        _ => true,
+                    });
+                    merged.body.extend(o.body.iter().cloned());
+                }
+                body.push(Stmt::Block(merged));
+            }
+            Stmt::Block(b)
+                if !child
+                    .body
+                    .iter()
+                    .any(|s| matches!(s, Stmt::Block(o) if o.kind == b.kind)) =>
+            {
+                body.push(st.clone());
+            }
+            _ => {}
+        }
+    }
+    let base_has_open = body
+        .iter()
+        .any(|s| matches!(s, Stmt::Block(b) if b.kind == "open"));
+    for st in &child.body {
+        match st {
+            Stmt::Block(b) if b.kind == "open" && base_has_open => {}
+            _ => body.push(st.clone()),
+        }
+    }
+    crate::ast::Block {
+        body,
+        ..child.clone()
     }
 }
 
