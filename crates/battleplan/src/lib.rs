@@ -22,6 +22,7 @@ pub mod envfile;
 pub mod expand;
 pub mod fmt;
 pub mod hooks;
+pub mod journal;
 pub mod lexer;
 pub mod load;
 pub mod manifest;

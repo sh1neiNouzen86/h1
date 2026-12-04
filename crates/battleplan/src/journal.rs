@@ -1,4 +1,3 @@
-#![allow(dead_code)] // tests call this; commands do not yet
 //! Durable resource-lifecycle journal: every allocation is recorded in the run
 //! directory (`journal.jsonl`) before its side effect happens, and marked after
 //! it, so a crash or kill leaves an unfinished record that `reconcile` can find.

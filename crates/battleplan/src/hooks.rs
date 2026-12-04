@@ -159,6 +159,24 @@ pub struct Ctx<'a> {
     pub cwd: &'a Path,
     /// Secret values seen so far, for scrubbing error text.
     pub secrets: &'a mut Vec<String>,
+    /// The run directory: its `journal.jsonl` records every claim before it is made.
+    pub journal: &'a Path,
+}
+
+/// Journal a claim before its side effect: `pending`, then `allocating`. Returns the record id.
+fn intend(ctx: &Ctx, kind: &str, value: &str) -> Result<String, String> {
+    let record = crate::journal::begin(ctx.journal, ctx.run, kind, value)
+        .map_err(|e| format!("journal {}: {e}", ctx.journal.display()))?;
+    crate::journal::mark(ctx.journal, &record.id, crate::journal::State::Allocating)
+        .map_err(|e| format!("journal {}: {e}", ctx.journal.display()))?;
+    Ok(record.id)
+}
+
+/// The claim is made and recorded in h1's registry.
+fn prepared(ctx: &Ctx, id: &str) -> Result<(), String> {
+    crate::journal::mark(ctx.journal, id, crate::journal::State::Prepared)
+        .map(|_| ())
+        .map_err(|e| format!("journal {}: {e}", ctx.journal.display()))
 }
 
 fn render(ctx: &Ctx, t: &Templ) -> Result<String, String> {
@@ -196,6 +214,7 @@ fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
         .map(|t| render(ctx, t))
         .transpose()?
         .unwrap_or_else(|| "40000-49999".to_owned());
+    let id = intend(ctx, "port", &range)?;
     let out = h1(
         ctx,
         &[
@@ -207,6 +226,7 @@ fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
             range,
         ],
     )?;
+    prepared(ctx, &id)?;
     Ok(out.trim().to_owned())
 }
 
@@ -224,6 +244,7 @@ fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
             path.display()
         ));
     }
+    let id = intend(ctx, kind, &path.display().to_string())?;
     if kind == "worktree" {
         let mut cmd = std::process::Command::new("git");
         // A named branch, not a detached HEAD: commits made in the worktree stay reachable after
@@ -266,7 +287,64 @@ fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
             value.clone(),
         ],
     )?;
+    prepared(ctx, &id)?;
     Ok(value)
+}
+
+/// Close the journal of a run whose claims h1 has released: every open record ends `released`.
+pub fn close_journal(run_dir: &Path, run: &str) -> Result<(), String> {
+    for record in crate::journal::reconcile_run(run_dir, run) {
+        crate::journal::release(run_dir, &record.id)
+            .map_err(|e| format!("journal {}: {e}", run_dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Move every open record of a run to `state`: `running` once `up` is done, `stopping` before
+/// `down` releases, `rolling_back` before a failed or interrupted `up` releases.
+pub fn mark_all(run_dir: &Path, run: &str, state: crate::journal::State) {
+    for record in crate::journal::reconcile_run(run_dir, run) {
+        let _ = crate::journal::mark(run_dir, &record.id, state);
+    }
+}
+
+/// After a crash, a directory journalled `allocating` may exist without being in h1's registry
+/// (created, then killed before `h1 alloc`). h1 checked it did not exist before creating it, so it
+/// is h1's: remove it the safe way (a worktree only through git, never forced). Run it before
+/// `rolling_back`, which ends the `allocating` state. Returns one line per directory.
+pub fn sweep_unrecorded(run_dir: &Path, run: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for record in crate::journal::reconcile_run(run_dir, run) {
+        if record.state != crate::journal::State::Allocating {
+            continue;
+        }
+        let path = Path::new(&record.value);
+        if !path.exists() {
+            continue;
+        }
+        let removed = match record.kind.as_str() {
+            "worktree" => std::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(["worktree", "remove"])
+                .arg(path)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false),
+            "tmp" => std::fs::remove_dir_all(path).is_ok(),
+            _ => false,
+        };
+        lines.push(if removed {
+            format!("removed unrecorded {} {}", record.kind, path.display())
+        } else {
+            format!(
+                "kept unrecorded {} {} (could not remove it safely)",
+                record.kind,
+                path.display()
+            )
+        });
+    }
+    lines
 }
 
 fn run_command(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {

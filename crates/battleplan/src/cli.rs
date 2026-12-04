@@ -727,6 +727,7 @@ pub fn up_core_with_hooks(
                 render: &render,
                 cwd,
                 secrets: &mut Vec::new(),
+                journal: &run_dir,
             };
             unmount.extend(crate::hooks::unmount_calls(&ctx, hook)?);
         }
@@ -747,6 +748,7 @@ pub fn up_core_with_hooks(
             render: &render,
             cwd,
             secrets: &mut secret_values,
+            journal: &run_dir,
         };
         // setup, then open, then mount: the first failure rolls the whole run back.
         let result = (|| -> Result<(), (String, String)> {
@@ -770,7 +772,12 @@ pub fn up_core_with_hooks(
                 let _ = runner.stop(name);
             }
             // Whatever the run claimed before the failure goes with it.
+            let _ = crate::hooks::sweep_unrecorded(&run_dir, &req.run);
+            crate::hooks::mark_all(&run_dir, &req.run, crate::journal::State::RollingBack);
             let released = runner.release(&req.run);
+            if released.is_ok() {
+                let _ = crate::hooks::close_journal(&run_dir, &req.run);
+            }
             let _ = std::fs::remove_file(&manifest_path);
             let _ = std::fs::remove_file(crate::hooks::unmount_path(&run_dir));
             let mut e = crate::vault::scrub(&e, &secret_values);
@@ -784,6 +791,7 @@ pub fn up_core_with_hooks(
             return Err(format!("{phase} failed for {}: {e}", step.name));
         }
     }
+    crate::hooks::mark_all(&run_dir, &req.run, crate::journal::State::Running);
     let run_json = run_dir.join("run.json");
     std::fs::copy(&manifest_path, &run_json)
         .map_err(|e| format!("copy manifest to {}: {e}", run_json.display()))?;
@@ -935,12 +943,17 @@ pub fn heal_interrupted(
         for node in manifest.nodes.iter().rev() {
             let _ = runner.stop(&node.name);
         }
+        lines.extend(crate::hooks::sweep_unrecorded(&run_dir, &manifest.run));
+        crate::hooks::mark_all(&run_dir, &manifest.run, crate::journal::State::RollingBack);
         if let Err(e) = runner.release(&manifest.run) {
             lines.push(format!(
                 "interrupted run {} not recovered: release failed ({e})",
                 manifest.run
             ));
             continue;
+        }
+        if let Err(e) = crate::hooks::close_journal(&run_dir, &manifest.run) {
+            lines.push(format!("interrupted run {}: {e}", manifest.run));
         }
         let _ = std::fs::remove_file(crate::hooks::unmount_path(&run_dir));
         let _ = mark_released(home, manifest);
@@ -992,9 +1005,12 @@ pub fn down_core(
     }
     // Sessions are down; free what the run claimed. A failure keeps the manifest, so the next
     // `down` retries; release is idempotent.
+    let journal_dir = home.join("runs").join(&manifest.run);
+    crate::hooks::mark_all(&journal_dir, &manifest.run, crate::journal::State::Stopping);
     let released = runner
         .release(&manifest.run)
         .map_err(|e| format!("release run {}: {e}", manifest.run))?;
+    crate::hooks::close_journal(&journal_dir, &manifest.run)?;
     lines.extend(
         released
             .lines()

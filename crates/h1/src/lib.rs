@@ -11,7 +11,6 @@ mod control;
 mod doctor;
 mod hub;
 mod ipc;
-mod journal;
 mod keys;
 mod lifecycle;
 mod observe;

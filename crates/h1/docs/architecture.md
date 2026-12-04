@@ -139,4 +139,6 @@ expression form, resolved by the same `resolve` pass; references stay the leaves
 
 pending, allocating, prepared, starting, running, stopping, rolling_back, released.
 
-down, reap, and guard do not share a cleanup path, and this file does not wire the commands.
+`battleplan::journal` appends one line per state to `<H1_HOME>/runs/RUN/journal.jsonl`, synced, so every run has its own journal. A hook claim is journalled `pending` then `allocating` before its side effect and `prepared` once h1's registry holds it (`battleplan::hooks`); a successful `up` moves the run's records to `running`, `down` to `stopping`, a failed or interrupted `up` to `rolling_back`, and each ends `released` once `h1 release --run RUN` has freed the run. The registry (`resources.json`, locked and replaced whole) stays the record of what is owned; the journal covers the gap before a claim reaches it: a directory left `allocating` by a crash was created by h1 after checking it did not exist, so the recovery of an interrupted `up` (`heal_interrupted`, run by the next `up` or `down`) removes it, a worktree only through git.
+
+down, reap, and guard do not share a cleanup path: only `down` (and the recovery above) releases a run; reap and guard never release a run's claims (stopping a session frees only claims made under that session's own name).

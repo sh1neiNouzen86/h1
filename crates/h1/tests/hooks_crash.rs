@@ -255,11 +255,40 @@ team "default" { root = "slowpoke" }
         sb.h1(&["resources"]).1.contains("port 467"),
         "claim should outlive the kill"
     );
+    // As if the kill landed after a tmp directory was created but before h1 recorded it.
+    let (_, runs, _) = sb.h1(&["runs"]);
+    let killed_run = runs
+        .lines()
+        .find_map(|l| {
+            l.split_whitespace()
+                .next()
+                .filter(|w| w.starts_with("default-"))
+        })
+        .unwrap_or_else(|| panic!("no killed run listed: {runs}"))
+        .to_string();
+    let run_dir = sb.home.path().join("runs").join(&killed_run);
+    let orphan = work.path().join("orphan");
+    fs::create_dir(&orphan).unwrap();
+    let record =
+        h1::battleplan::journal::begin(&run_dir, &killed_run, "tmp", orphan.to_str().unwrap())
+            .unwrap();
+    h1::battleplan::journal::mark(
+        &run_dir,
+        &record.id,
+        h1::battleplan::journal::State::Allocating,
+    )
+    .unwrap();
     let file = work.path().join("team.bp");
     fs::write(&file, TEAM).unwrap();
     let (ok, out, err) = sb.h1(&["up", file.to_str().unwrap()]);
     assert!(ok, "next up: {out} {err}");
     assert!(out.contains("recovered interrupted run"), "{out}");
+    assert!(out.contains("removed unrecorded tmp"), "{out}");
+    assert!(!orphan.exists(), "the unrecorded directory was left behind");
+    assert!(
+        h1::battleplan::journal::reconcile_run(&run_dir, &killed_run).is_empty(),
+        "every journal record of the killed run must end released"
+    );
     let (_, claims, _) = sb.h1(&["resources"]);
     assert!(
         !claims.contains("port 467"),
