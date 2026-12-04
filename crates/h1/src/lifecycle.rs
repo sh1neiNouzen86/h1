@@ -205,6 +205,11 @@ fn run_loop(
                 }
             }
             let outcome = if dry_run { Ok(()) } else { execute(&effect) };
+            if outcome.is_ok() && !dry_run && matches!(effect, Effect::Stop { .. }) {
+                for line in release_session(effect.name(), scope.run.as_deref()) {
+                    note(&line, &log_path);
+                }
+            }
             if outcome.is_err() {
                 failures += 1;
             }
@@ -411,6 +416,24 @@ pub(crate) fn newest_edit(root: &Path, cap: usize) -> Option<SystemTime> {
 /// them; a failing call is reported and never holds up the stop. Nothing is released here: the
 /// run's claims stay for `down`.
 fn unmount_session(name: &str, run: Option<&str>) -> Vec<String> {
+    with_run(name, run, |runner, run_dir| {
+        crate::battleplan::hooks::run_unmount_for(runner, run_dir, name)
+    })
+}
+
+/// After `reap` stopped a session: the unmount `release` steps it declared free what its setup
+/// claimed. Guard giving up stops nothing, so it releases nothing.
+fn release_session(name: &str, run: Option<&str>) -> Vec<String> {
+    with_run(name, run, |runner, run_dir| {
+        crate::battleplan::hooks::release_for(runner, run_dir, name)
+    })
+}
+
+fn with_run(
+    name: &str,
+    run: Option<&str>,
+    act: impl Fn(&crate::battleplan::cli::ProcessRunner, &Path) -> Vec<String>,
+) -> Vec<String> {
     let Some(run) = run
         .map(str::to_owned)
         .or_else(|| manifest::run_of_node(name))
@@ -421,8 +444,10 @@ fn unmount_session(name: &str, run: Option<&str>) -> Vec<String> {
         return Vec::new();
     };
     let runner = crate::battleplan::cli::ProcessRunner { bin };
-    let run_dir = crate::battleplan::cli::h1_home().join("runs").join(run);
-    crate::battleplan::hooks::run_unmount_for(&runner, &run_dir, name)
+    act(
+        &runner,
+        &crate::battleplan::cli::h1_home().join("runs").join(run),
+    )
 }
 
 /// One line on stdout and in the log.

@@ -728,6 +728,7 @@ pub fn up_core_with_hooks(
                 cwd,
                 secrets: &mut Vec::new(),
                 journal: &run_dir,
+                claims: Vec::new(),
             };
             unmount.extend(crate::hooks::unmount_calls(&ctx, hook)?);
         }
@@ -747,12 +748,17 @@ pub fn up_core_with_hooks(
             cwd,
             secrets: &mut secret_values,
             journal: &run_dir,
+            claims: Vec::new(),
         };
         // setup, then open, then mount: the first failure rolls the whole run back.
         let result = (|| -> Result<(), (String, String)> {
             let mut env = secret_env.clone();
             if let Some(hook) = hooks_of(&step.harness, "setup") {
                 env.extend(crate::hooks::setup(&mut ctx, hook).map_err(|e| ("setup".into(), e))?);
+            }
+            if let Some(hook) = hooks_of(&step.harness, "unmount") {
+                let calls = crate::hooks::unmount_release_calls(&ctx, hook);
+                crate::hooks::append_unmount(&run_dir, calls).map_err(|e| ("setup".into(), e))?;
             }
             let log_path = run_dir.join(format!("open-{}.log", step.name));
             runner
@@ -1009,6 +1015,8 @@ pub fn down_core(
         .release(&manifest.run)
         .map_err(|e| format!("release run {}: {e}", manifest.run))?;
     crate::hooks::close_journal(&journal_dir, &manifest.run)?;
+    // Only `release` calls can be left in it, and the run's release just covered them.
+    let _ = std::fs::remove_file(crate::hooks::unmount_path(&journal_dir));
     lines.extend(
         released
             .lines()

@@ -553,7 +553,7 @@ Any step may carry `when = <condition>`: a static condition like a harness `when
 
 `h1 plan` prints a `# lifecycle HARNESS: setup: alloc port; mount: send` comment and `h1 preview` a `lifecycle` field per node: hook names and step kinds only, never step values.
 
-Not executed yet (rejected before anything starts): `release` steps (a run's claims are always released on `down` anyway).
+`release "KIND" {}` frees, early, what this session's own setup claimed of that kind (no other replica's): in `setup`, after the steps that needed it (`alloc "tmp" { path = "scratch" }`, `run { ... }`, `release "tmp" {}`); in `unmount`, once `reap` has stopped the session as finished, so a finished worker's port or worktree goes back while the rest of the run goes on. It takes no attributes and must name a kind the harness's setup allocates (before it, in `setup`). Without one, nothing changes: `down` releases everything the run claimed. A worktree or clone with uncommitted changes is kept and a setup `release` of it fails the run.
 
 Phase 3 update hooks and runtime `when` are not implemented.
 

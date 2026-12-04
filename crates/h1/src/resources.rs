@@ -291,10 +291,23 @@ pub struct Released {
 }
 
 pub fn release(dir: &Path, run: Option<&str>) -> io::Result<Released> {
+    release_matching(dir, run, None, None)
+}
+
+/// `release`, narrowed to one kind and, optionally, one value: a lifecycle `release` step frees
+/// only what its own session claimed. Records outside the filter stay, like other runs' records.
+pub fn release_matching(
+    dir: &Path,
+    run: Option<&str>,
+    kind: Option<Kind>,
+    value: Option<&str>,
+) -> io::Result<Released> {
     // Nothing was ever claimed here: leave the directory untouched (no lock file either).
     if !store_path(dir).exists() {
         return Ok(Released::default());
     }
+    let wanted =
+        |r: &Resource| kind.is_none_or(|k| k == r.kind) && value.is_none_or(|v| v == r.value);
     transact(dir, |records| {
         let items = std::mem::take(records);
         let mut released = Released::default();
@@ -309,7 +322,7 @@ pub fn release(dir: &Path, run: Option<&str>) -> io::Result<Released> {
             .collect();
         let mut freed_keys: Vec<(Kind, String)> = Vec::new();
         for item in items {
-            if run.is_some_and(|run| run != item.run) {
+            if run.is_some_and(|run| run != item.run) || !wanted(&item) {
                 remainder.push(item);
                 continue;
             }
@@ -346,6 +359,30 @@ pub fn age_secs(r: &Resource, now: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_matching_frees_only_the_named_kind_and_value() {
+        let dir = tempfile::tempdir().unwrap();
+        alloc(dir.path(), Kind::Port, "46001", "R").unwrap();
+        alloc(dir.path(), Kind::Port, "46002", "R").unwrap();
+        alloc(dir.path(), Kind::Port, "46003", "S").unwrap();
+        let released =
+            release_matching(dir.path(), Some("R"), Some(Kind::Port), Some("46002")).unwrap();
+        assert_eq!(released.freed.len(), 1);
+        assert_eq!(released.freed[0].value, "46002");
+        let left: Vec<String> = load(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.value)
+            .collect();
+        assert_eq!(left, ["46001", "46003"]);
+        let again =
+            release_matching(dir.path(), Some("R"), Some(Kind::Port), Some("46002")).unwrap();
+        assert!(
+            again.freed.is_empty(),
+            "a second release frees nothing more"
+        );
+    }
 
     fn res(kind: Kind, value: &str, run: &str) -> Resource {
         Resource {

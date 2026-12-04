@@ -155,7 +155,7 @@ enum Commands {
     /// Show the tokens sessions have used, read from the harness's own transcripts.
     Tokens(tokens::TokensArgs),
     /// Release resources recorded for a run (all runs when --run is omitted).
-    Release(RunFilterArgs),
+    Release(ReleaseArgs),
     /// Garbage-collect resources: the same release operation, called by teardown.
     Gc(RunFilterArgs),
     /// List the resources recorded for runs, with their age.
@@ -646,6 +646,19 @@ struct RunFilterArgs {
 }
 
 #[derive(Debug, Args)]
+struct ReleaseArgs {
+    /// Only act on resources owned by this run.
+    #[arg(long, value_name = "RUN")]
+    run: Option<String>,
+    /// Only resources of this kind (worktree, clone, tmp, port, proc).
+    #[arg(long, value_name = "KIND", requires = "run")]
+    kind: Option<String>,
+    /// Only the resource with this exact value, as `h1 resources` shows it.
+    #[arg(long, value_name = "VALUE", requires = "kind")]
+    value: Option<String>,
+}
+
+#[derive(Debug, Args)]
 struct OpenArgs {
     /// Session name: `-n NAME` reaches it afterwards. Defaults to `lab-<process id>`.
     #[arg(long, short = 'n', value_name = "NAME")]
@@ -780,7 +793,11 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Ports(args) => portcmd::run(args),
         Commands::Secret(args) => secretcmd::run(args),
         Commands::Release(args) => release_resources(args),
-        Commands::Gc(args) => release_resources(args),
+        Commands::Gc(args) => release_resources(ReleaseArgs {
+            run: args.run,
+            kind: None,
+            value: None,
+        }),
         Commands::Resources(args) => list_resources(args),
         Commands::Renew(args) => commands::renew(args),
         Commands::Recover(args) => commands::recover(args),
@@ -832,8 +849,19 @@ fn alloc_resource(args: AllocArgs) -> Result<i32> {
     Ok(0)
 }
 
-fn release_resources(args: RunFilterArgs) -> Result<i32> {
-    let released = resources::release(&session::session_dir(), args.run.as_deref())?;
+fn release_resources(args: ReleaseArgs) -> Result<i32> {
+    let kind = args
+        .kind
+        .as_deref()
+        .map(resources::Kind::parse)
+        .transpose()
+        .map_err(|e| anyhow!(e))?;
+    let released = resources::release_matching(
+        &session::session_dir(),
+        args.run.as_deref(),
+        kind,
+        args.value.as_deref(),
+    )?;
     if released.freed.is_empty() && released.kept.is_empty() {
         println!("no resources released");
     }

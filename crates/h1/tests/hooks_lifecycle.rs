@@ -560,3 +560,98 @@ fn reap_unmounts_the_finished_session_once_and_down_does_the_rest() {
         "down ran the reaped worker's unmount again: {out}"
     );
 }
+
+const TEAM_RELEASE: &str = r#"battleplan 1
+provider "p" { type = "anthropic" }
+model "m" { provider = "p" id = "claude-haiku-5-5" capabilities = ["chat"] }
+system_one { fallback = "m" }
+harness "lead" {
+  kind = "h1" role = "commander" model = "system-one"
+  setup {
+    alloc "port" { range = "46850-46859" env = "LEAD_PORT" }
+    alloc "tmp" { path = "scratch" }
+    run { command = ["sh", "-c", "test -d scratch"] }
+    release "tmp" {}
+  }
+  open { command = ["cat"] detached = true }
+}
+harness "worker" {
+  kind = "h1" role = "worker" parent = "lead" model = "system-one" count = 1
+  setup { alloc "port" { range = "46860-46869" env = "HTTP_PORT" } }
+  open { command = ["sh", "-c", "echo LAB-DONE; exec cat"] detached = true }
+  unmount { release "port" {} }
+}
+team "default" { root = "lead" }
+"#;
+
+#[test]
+fn release_steps_free_a_sessions_own_claims_early() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(work.path(), TEAM_RELEASE);
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(ok, "up: {out} {err}");
+    let run = out.split_whitespace().nth(1).unwrap().to_string();
+    assert!(
+        !work.path().join("scratch").exists(),
+        "setup release left the tmp dir"
+    );
+    let claims = sb.claimed_ports();
+    assert!(!claims.contains("tmp"), "{claims}");
+    assert!(
+        claims.contains("port 4685") && claims.contains("port 4686"),
+        "{claims}"
+    );
+    let start = std::time::Instant::now();
+    let reaped = loop {
+        let (ok, out, err) = sb.h1(&["reap", "--run", &run, "--ttl", "1s"]);
+        assert!(ok, "reap: {out} {err}");
+        if out.contains("worker-1") {
+            break out;
+        }
+        assert!(start.elapsed().as_secs() < 15, "worker never reaped: {out}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    assert!(reaped.contains("unmount: release port 4686"), "{reaped}");
+    let claims = sb.claimed_ports();
+    assert!(
+        claims.contains("port 4685") && !claims.contains("port 4686"),
+        "reap must free the worker's port and only it: {claims}"
+    );
+    let (ok, out, err) = sb.h1(&["down", &file]);
+    assert!(ok, "down: {out} {err}");
+    assert!(!sb.claimed_ports().contains("port"), "down left a claim");
+    assert!(
+        !sb.home
+            .path()
+            .join("runs")
+            .join(&run)
+            .join("unmount.json")
+            .exists(),
+        "down left the unmount snapshot"
+    );
+}
+
+#[test]
+fn release_of_a_kind_setup_never_claims_is_refused_before_anything_runs() {
+    let sb = Sandbox::new();
+    let work = tempfile::tempdir().unwrap();
+    let file = write_team(
+        work.path(),
+        &TEAM_RELEASE.replace(
+            r#"unmount { release "port" {} }"#,
+            r#"unmount { release "tmp" {} }"#,
+        ),
+    );
+    let (ok, out, err) = sb.h1(&["up", &file]);
+    assert!(!ok, "up must refuse: {out}");
+    assert!(
+        err.contains("must name a kind this harness's setup allocates"),
+        "{err}"
+    );
+    assert!(
+        !sb.claimed_ports().contains("port"),
+        "something was claimed"
+    );
+    assert!(!sb.h1(&["list"]).1.contains("lead"), "something was opened");
+}

@@ -32,10 +32,25 @@ const DEFAULT_TIMEOUT_S: u64 = 30;
 /// Hooks per harness label, as loaded (stamped per replica).
 pub type HookMap = HashMap<String, Vec<LifecycleHook>>;
 
-/// One `h1` call kept for `down`. Literal text only.
+/// One `h1` call kept for `down`. Literal text only, or values h1 itself chose (a port number, a
+/// path it created).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnmountCall {
     pub args: Vec<String>,
+    /// The session the call belongs to. Older snapshots lack it; their calls name it with `-n`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+}
+
+/// Resource kinds a setup `alloc` can claim and a `release` step can free.
+const KINDS: [&str; 5] = ["port", "worktree", "tmp", "clone", "proc"];
+
+/// One claim a session's setup made: what `release` steps act on.
+#[derive(Debug, Clone)]
+pub struct Claim {
+    pub kind: String,
+    pub value: String,
+    journal_id: String,
 }
 
 fn attr<'a>(step: &'a LifecycleStep, key: &str) -> Option<&'a HookValue> {
@@ -103,16 +118,57 @@ fn wait_quiet(step: &LifecycleStep) -> Result<bool, String> {
 /// Reject, before anything runs, every step this release cannot execute.
 pub fn validate(hooks: &HookMap) -> Result<(), String> {
     for (harness, list) in hooks {
+        let setup_kinds: Vec<&str> = list
+            .iter()
+            .filter(|h| h.name == "setup")
+            .flat_map(|h| &h.steps)
+            .filter(|s| s.kind == "alloc")
+            .filter_map(|s| s.label.as_deref())
+            .collect();
         for hook in list {
+            let mut claimed_so_far: Vec<&str> = Vec::new();
             for step in &hook.steps {
+                if step.kind == "release" {
+                    let kind = step.label.as_deref().unwrap_or_default();
+                    let earlier = match hook.name.as_str() {
+                        "setup" => claimed_so_far.contains(&kind),
+                        _ => setup_kinds.contains(&kind),
+                    };
+                    if !step.attributes.is_empty() {
+                        return Err(format!(
+                            "harness {harness}: {} step release \"{kind}\" (line {}) takes no \
+                             attributes: it frees everything of that kind this session's setup \
+                             claimed",
+                            hook.name, step.line
+                        ));
+                    }
+                    if !KINDS.contains(&kind) || !earlier {
+                        return Err(format!(
+                            "harness {harness}: {} step release \"{kind}\" (line {}) must name a \
+                             kind this harness's setup allocates{}",
+                            hook.name,
+                            step.line,
+                            if hook.name == "setup" {
+                                " before it"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
+                }
+                if step.kind == "alloc"
+                    && let Some(kind) = step.label.as_deref()
+                {
+                    claimed_so_far.push(kind);
+                }
                 let ok = match (hook.name.as_str(), step.kind.as_str()) {
                     ("setup", "alloc") => matches!(
                         step.label.as_deref(),
                         Some("port" | "worktree" | "tmp" | "clone" | "proc")
                     ),
-                    ("setup", "run") => true,
+                    ("setup", "run" | "release") => true,
                     ("mount", "send" | "signal" | "relation") => true,
-                    ("unmount", "send" | "signal") => true,
+                    ("unmount", "send" | "signal" | "release") => true,
                     _ => false,
                 };
                 if !ok {
@@ -122,8 +178,8 @@ pub fn validate(hooks: &HookMap) -> Result<(), String> {
                     };
                     return Err(format!(
                         "harness {harness}: {} step {what} (line {}) is not executed by this h1; \
-                         supported: setup alloc \"port\"/\"worktree\"/\"tmp\"/\"clone\"/\"proc\" and run, mount send/signal/relation, \
-                         unmount send/signal",
+                         supported: setup alloc \"port\"/\"worktree\"/\"tmp\"/\"clone\"/\"proc\" , run and release, mount \
+                         send/signal/relation, unmount send/signal/release",
                         hook.name, step.line
                     ));
                 }
@@ -177,6 +233,8 @@ pub struct Ctx<'a> {
     pub secrets: &'a mut Vec<String>,
     /// The run directory: its `journal.jsonl` records every claim before it is made.
     pub journal: &'a Path,
+    /// What this session's setup has claimed so far, for `release` steps.
+    pub claims: Vec<Claim>,
 }
 
 /// Journal a claim before its side effect: `pending`, then `allocating`. Returns the record id.
@@ -210,26 +268,32 @@ pub fn setup(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<Vec<(String, String)
     for step in &hook.steps {
         match step.kind.as_str() {
             "alloc" => {
-                if step.label.as_deref() == Some("proc") {
-                    alloc_proc(ctx, step)?;
-                    continue;
-                }
-                let value = match step.label.as_deref() {
-                    Some("worktree" | "tmp" | "clone") => alloc_path(ctx, step)?,
+                let kind = step.label.clone().unwrap_or_else(|| "port".to_owned());
+                let (value, journal_id) = match kind.as_str() {
+                    "proc" => alloc_proc(ctx, step)?,
+                    "worktree" | "tmp" | "clone" => alloc_path(ctx, step)?,
                     _ => alloc_port(ctx, step)?,
                 };
-                if let Some(name) = text_attr(step, "env")? {
+                ctx.claims.push(Claim {
+                    kind: kind.clone(),
+                    value: value.clone(),
+                    journal_id,
+                });
+                if kind != "proc"
+                    && let Some(name) = text_attr(step, "env")?
+                {
                     env.push((render(ctx, name)?, value));
                 }
             }
             "run" => run_command(ctx, step)?,
+            "release" => release_claims(ctx, step.label.as_deref().unwrap_or_default())?,
             other => return Err(format!("setup step {other} is not executed")),
         }
     }
     Ok(env)
 }
 
-fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
+fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<(String, String), String> {
     let range = text_attr(step, "range")?
         .map(|t| render(ctx, t))
         .transpose()?
@@ -247,7 +311,7 @@ fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
         ],
     )?;
     prepared(ctx, &id)?;
-    Ok(out.trim().to_owned())
+    Ok((out.trim().to_owned(), id))
 }
 
 /// `alloc "worktree" { path ref }`, `alloc "clone" { source path ref }` or `alloc "tmp" { path }`.
@@ -255,7 +319,7 @@ fn alloc_port(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
 /// claims what it creates, so a release can never remove someone else's directory. The claim is
 /// recorded after the directory exists; a crash in between leaves an unrecorded directory behind,
 /// never a recorded one that is not h1's.
-fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
+fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<(String, String), String> {
     let kind = step.label.as_deref().unwrap_or("tmp");
     let path = text_attr(step, "path")?.ok_or_else(|| format!("alloc \"{kind}\" needs path"))?;
     let path = ctx.cwd.join(render(ctx, path)?);
@@ -332,14 +396,14 @@ fn alloc_path(ctx: &Ctx, step: &LifecycleStep) -> Result<String, String> {
         ],
     )?;
     prepared(ctx, &id)?;
-    Ok(value)
+    Ok((value, id))
 }
 
 /// `alloc "proc" { command env }`: start a host process that lives as long as the run. It is
 /// journalled before it starts, its id is journalled right after, and then it is recorded for the
 /// run, so `down`, a failed `up` and the recovery of a killed `up` all stop it. It gets its own
 /// process group, so a Ctrl-C meant for `up` does not reach it; stdin, stdout and stderr are null.
-fn alloc_proc(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {
+fn alloc_proc(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(String, String), String> {
     let (argv, env) = host_command(ctx, step)?;
     let id = intend(ctx, "proc", "")?;
     let mut cmd = std::process::Command::new(&argv[0]);
@@ -369,10 +433,70 @@ fn alloc_proc(ctx: &mut Ctx, step: &LifecycleStep) -> Result<(), String> {
             "--run".into(),
             ctx.run.to_owned(),
             "proc".into(),
-            token,
+            token.clone(),
         ],
     )?;
-    prepared(ctx, &id)
+    prepared(ctx, &id)?;
+    Ok((token, id))
+}
+
+fn release_args(run: &str, claim: &Claim) -> Vec<String> {
+    vec![
+        "release".into(),
+        "--run".into(),
+        run.to_owned(),
+        "--kind".into(),
+        claim.kind.clone(),
+        "--value".into(),
+        claim.value.clone(),
+    ]
+}
+
+/// A setup `release "KIND"`: free what this session's setup claimed of that kind so far, now.
+fn release_claims(ctx: &mut Ctx, kind: &str) -> Result<(), String> {
+    let (mine, rest): (Vec<Claim>, Vec<Claim>) = std::mem::take(&mut ctx.claims)
+        .into_iter()
+        .partition(|c| c.kind == kind);
+    ctx.claims = rest;
+    for claim in mine {
+        let out = h1(ctx, &release_args(ctx.run, &claim))?;
+        if let Some(kept) = out.lines().find(|l| l.starts_with("kept ")) {
+            return Err(format!("release \"{kind}\": h1 {kept}"));
+        }
+        crate::journal::release(ctx.journal, &claim.journal_id).map_err(|e| journal_err(ctx, e))?;
+    }
+    Ok(())
+}
+
+/// The calls an unmount `release` step makes for this session, known once its setup has run.
+pub fn unmount_release_calls(ctx: &Ctx, hook: &LifecycleHook) -> Vec<UnmountCall> {
+    hook.steps
+        .iter()
+        .filter(|s| s.kind == "release")
+        .flat_map(|s| {
+            ctx.claims
+                .iter()
+                .filter(move |c| Some(c.kind.as_str()) == s.label.as_deref())
+        })
+        .map(|claim| UnmountCall {
+            args: release_args(ctx.run, claim),
+            session: ctx.session.to_owned(),
+        })
+        .collect()
+}
+
+/// Add calls to the run's unmount snapshot.
+pub fn append_unmount(run_dir: &Path, calls: Vec<UnmountCall>) -> Result<(), String> {
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let path = unmount_path(run_dir);
+    let mut all: Vec<UnmountCall> = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(_) => Vec::new(),
+    };
+    all.extend(calls);
+    write_atomic(&path, &all)
 }
 
 /// Close the journal of a run whose claims h1 has released: every open record ends `released`.
@@ -661,9 +785,13 @@ pub fn mount(ctx: &mut Ctx, hook: &LifecycleHook) -> Result<(), String> {
 /// The unmount calls for a session, rendered now from literal text only.
 pub fn unmount_calls(ctx: &Ctx, hook: &LifecycleHook) -> Result<Vec<UnmountCall>, String> {
     let mut out = Vec::new();
-    for step in &hook.steps {
+    // `release` calls are added once setup has claimed what they free.
+    for step in hook.steps.iter().filter(|s| s.kind != "release") {
         for args in session_calls(ctx, step, &|t: &Templ| Ok(t.display()))? {
-            out.push(UnmountCall { args });
+            out.push(UnmountCall {
+                args,
+                session: ctx.session.to_owned(),
+            });
         }
     }
     Ok(out)
@@ -676,14 +804,22 @@ pub fn unmount_path(run_dir: &Path) -> std::path::PathBuf {
 
 /// The session an unmount call is for: every call names it with `-n`.
 fn call_session(call: &UnmountCall) -> Option<&str> {
+    if !call.session.is_empty() {
+        return Some(&call.session);
+    }
     let at = call.args.iter().position(|a| a == "-n")?;
     call.args.get(at + 1).map(String::as_str)
 }
 
+fn is_release(call: &UnmountCall) -> bool {
+    call.args.first().is_some_and(|a| a == "release")
+}
+
 /// Run the kept unmount calls of every session of a run (`down`). Never fails: each problem
 /// becomes one report line.
+/// Its `release` calls are left: `down` releases the whole run once the sessions are stopped.
 pub fn run_unmount(runner: &dyn crate::cli::LabRunner, run_dir: &Path) -> Vec<String> {
-    take_and_run(runner, run_dir, &|_| true)
+    take_and_run(runner, run_dir, &|call| !is_release(call))
 }
 
 /// Run the kept unmount calls of one session: `reap` stopping a finished session, or `guard`
@@ -694,7 +830,21 @@ pub fn run_unmount_for(
     run_dir: &Path,
     session: &str,
 ) -> Vec<String> {
-    take_and_run(runner, run_dir, &|call| call_session(call) == Some(session))
+    take_and_run(runner, run_dir, &|call| {
+        !is_release(call) && call_session(call) == Some(session)
+    })
+}
+
+/// Run one session's unmount `release` calls, once `reap` has stopped it: what it claimed goes
+/// back before the rest of the run is done.
+pub fn release_for(
+    runner: &dyn crate::cli::LabRunner,
+    run_dir: &Path,
+    session: &str,
+) -> Vec<String> {
+    take_and_run(runner, run_dir, &|call| {
+        is_release(call) && call_session(call) == Some(session)
+    })
 }
 
 /// Take the calls `pick` selects out of the snapshot, then run them, under a lock beside it so a
@@ -787,6 +937,11 @@ fn summary(args: &[String]) -> String {
         Some("send") => format!("send to {}", args.get(2).map_or("?", String::as_str)),
         Some("wait") => format!("wait for {}", args.get(2).map_or("?", String::as_str)),
         Some("signal") => format!("signal {}", args.get(2).map_or("?", String::as_str)),
+        Some("release") => format!(
+            "release {} {}",
+            args.get(4).map_or("?", String::as_str),
+            args.get(6).map_or("?", String::as_str)
+        ),
         _ => args.join(" "),
     }
 }

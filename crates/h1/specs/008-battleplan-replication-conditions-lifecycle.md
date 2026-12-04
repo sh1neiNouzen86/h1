@@ -1,8 +1,8 @@
 # Battleplan: replicas, conditions and lifecycle hooks (P1)
 
-State: **Phase 1 complete** (`count`, `${index}`/`${count}`, static `when` on harnesses; acceptance A and B pass in `crates/h1/tests/replicas_cli.rs`, acceptance G — expanded-session budgeting against `max_sessions` — passes in `crates/h1/tests/budget_cli.rs`; C, D, E, F, H open). Phases 2 and 3 (lifecycle hooks, runtime conditions) are proposed only.
+State: **Phase 1 complete** (`count`, `${index}`/`${count}`, static `when` on harnesses; acceptance A and B pass in `crates/h1/tests/replicas_cli.rs`, acceptance G — expanded-session budgeting against `max_sessions` — passes in `crates/h1/tests/budget_cli.rs`). **Phase 2 complete** (lifecycle hooks; C, D, E pass in `crates/h1/tests/hooks_lifecycle.rs`). Phase 3 (update hooks, runtime conditions; F and the feedback part of H) is proposed only.
 
-- [x] Phase 1 done; [ ] phase 2 not started; [ ] phase 3 not started.
+- [x] Phase 1 done; [x] phase 2 done; [ ] phase 3 not started.
 
 Reference: `crates/h1/docs/battleplan.md`, "Replicas and conditions".
 
@@ -13,7 +13,7 @@ Decisions made while building phase 1, where the text below was open or wrong:
 - `env.NAME` in a `when` is read at load time, as a string (empty when unset).
 - A cap of 1000 harnesses per block, a nesting cap of 64 for blocks and values, and 32 for parentheses, all enforced at parse or load time.
 - Team globs are the existing `include`/`exclude`; a team without `members` owns its whole tree, which is how a stamped fleet joins it.
-- Phase 2 executes setup (`alloc "port"`, `alloc "worktree"`, `alloc "clone"`, `alloc "tmp"`, `alloc "proc"`, `run`), mount (`send`, `signal`, `relation`) and unmount (`send`, `signal`, literal text) in `up`/`down`; any failure in setup, open or mount rolls the run back; acceptance C, D, E pass in `crates/h1/tests/hooks_lifecycle.rs`. Unmount also runs, once per call, for a session `reap` stops as finished or `guard` gives up on. Not executed yet: `release` steps.
+- Phase 2 executes setup (`alloc "port"`, `alloc "worktree"`, `alloc "clone"`, `alloc "tmp"`, `alloc "proc"`, `run`, `release`), mount (`send`, `signal`, `relation`) and unmount (`send`, `signal`, literal text; `release`) in `up`/`down`; any failure in setup, open or mount rolls the run back; acceptance C, D, E pass in `crates/h1/tests/hooks_lifecycle.rs`. Unmount also runs, once per call, for a session `reap` stops as finished or `guard` gives up on. Every step kind above is executed; phase 2 is complete.
 - Expanded-session budgeting is done in phase 1 (acceptance G). The 1000-link `extends`/`parent` chains load and cycles print the path (af54c30, 1c2388d); acceptance H chain part is done, feedback-ends part is phase 3 and open. `when` on hook steps is done (static, per replica, `crates/battleplan/tests/hooks_when.rs`). `group` (documented in battleplan.md but missing from the loader until now), `${name}`/`${member}`/`${parent}`/`${role}`, and `count` on `group` are done (`crates/battleplan/tests/groups.rs`). Phase 1 is complete.
 
 ## Problem
