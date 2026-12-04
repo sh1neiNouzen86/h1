@@ -260,7 +260,16 @@ fn interp_part(
             Some(Part::Vault(vault, secret))
         }
         // `var.*` is gone after resolve; anything else is not a reference form this position accepts.
-        Ok(Reference::Var(_) | Reference::Defaults(_) | Reference::Index | Reference::Count)
+        Ok(
+            Reference::Var(_)
+            | Reference::Defaults(_)
+            | Reference::Index
+            | Reference::Count
+            | Reference::Name
+            | Reference::Parent
+            | Reference::Role
+            | Reference::Member,
+        )
         | Err(_) => {
             cx.err(
                 span,
@@ -666,6 +675,9 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                             &mut use_refs,
                         );
                         let label = eff.label.clone().unwrap_or_default();
+                        for d in crate::expand::substitute_names(&cx.file, &mut eff, false) {
+                            cx.diags.push(d);
+                        }
                         for d in crate::expand::filter_hook_steps(&cx.file, &mut eff, &label) {
                             cx.diags.push(d);
                         }
@@ -699,6 +711,9 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                         // Step conditions are checked here with replica 1's values; each consumer
                         // evaluates them again with its own.
                         let label = plain.label.clone().unwrap_or_default();
+                        for d in crate::expand::substitute_names(&cx.file, &mut plain, true) {
+                            cx.diags.push(d);
+                        }
                         for d in crate::expand::filter_hook_steps(&cx.file, &mut plain, &label) {
                             cx.diags.push(d);
                         }

@@ -241,7 +241,15 @@ impl Walker<'_> {
                     )
                 }
             },
-            Ok(Reference::Env(_) | Reference::Index | Reference::Count) => Class::LateBound,
+            Ok(
+                Reference::Env(_)
+                | Reference::Index
+                | Reference::Count
+                | Reference::Name
+                | Reference::Parent
+                | Reference::Role
+                | Reference::Member,
+            ) => Class::LateBound,
             Ok(Reference::Vault { vault, .. }) => {
                 if self.vaults.iter().any(|v| v == &vault) {
                     Class::LateBound

@@ -33,7 +33,30 @@ pub fn expand(mut file: File) -> Result<File, Diagnostics> {
     let mut diags = Diagnostics::default();
     let mut out = Vec::with_capacity(file.stmts.len());
     let mut dropped: Vec<String> = Vec::new();
+    let mut stmts: Vec<Stmt> = Vec::with_capacity(file.stmts.len());
     for stmt in std::mem::take(&mut file.stmts) {
+        match stmt {
+            Stmt::Block(block) if block.kind == "group" => {
+                stmts.extend(
+                    group_members(&file.name, block, &mut diags)
+                        .into_iter()
+                        .map(Stmt::Block),
+                );
+            }
+            Stmt::Block(block) if block.kind == "harness" && block.assign("member").is_some() => {
+                let a = block.assign("member").expect("checked");
+                diags.push(error(
+                    &file.name,
+                    a.span,
+                    "Unsupported argument",
+                    "\"member\" is set by a group for each harness it stamps.".to_owned(),
+                    block.label.as_deref().unwrap_or_default(),
+                ));
+            }
+            other => stmts.push(other),
+        }
+    }
+    for stmt in stmts {
         match stmt {
             Stmt::Block(block) if block.kind == "harness" => {
                 let label = block.label.clone().unwrap_or_default();
@@ -258,6 +281,200 @@ fn stamp(
         stamped.push(copy);
     }
     stamped
+}
+
+/// A literal string value, or None.
+fn literal(expr: &Expr) -> Option<String> {
+    let ExprKind::Str(parts) = &expr.kind else {
+        return None;
+    };
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            StrPart::Lit(text) => out.push_str(text),
+            StrPart::Interp(..) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// One harness per member of a `group`, labelled `prefix + member`, in member order. Every key of
+/// the group except `prefix` and `members` is copied; `member` records the bare name so the schema
+/// can fill in `${member}` after the prototype is merged.
+fn group_members(file: &str, group: Block, diags: &mut Diagnostics) -> Vec<Block> {
+    let label = group.label.clone().unwrap_or_default();
+    let fail = |diags: &mut Diagnostics, span: Span, detail: String| {
+        diags.push(
+            Diagnostic::error(file, span, "Invalid group", detail)
+                .with_context(format!("group {label:?}")),
+        );
+    };
+    if group.assign("prototype").is_none() {
+        fail(diags, group.span, "A group needs \"prototype\".".to_owned());
+        return Vec::new();
+    }
+    let prefix = match group.assign("prefix") {
+        None => String::new(),
+        Some(a) => match literal(&a.value) {
+            Some(p) => p,
+            None => {
+                fail(
+                    diags,
+                    a.span,
+                    "\"prefix\" must be a plain string.".to_owned(),
+                );
+                return Vec::new();
+            }
+        },
+    };
+    let members: Vec<(String, Span)> = match group.assign("members").map(|a| (&a.value.kind, a)) {
+        Some((ExprKind::List(items), _)) => {
+            let mut names = Vec::new();
+            for item in items {
+                match literal(item) {
+                    Some(name) if !name.is_empty() => names.push((name, item.span)),
+                    _ => {
+                        fail(
+                            diags,
+                            item.span,
+                            "Each member must be a plain, non-empty string.".to_owned(),
+                        );
+                        return Vec::new();
+                    }
+                }
+            }
+            names
+        }
+        Some((_, a)) => {
+            fail(
+                diags,
+                a.span,
+                "\"members\" must be a list of strings.".to_owned(),
+            );
+            return Vec::new();
+        }
+        None => {
+            fail(diags, group.span, "A group needs \"members\".".to_owned());
+            return Vec::new();
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(members.len());
+    for (member, span) in members {
+        if !seen.insert(member.clone()) {
+            fail(
+                diags,
+                span,
+                format!("The member {member:?} is listed twice."),
+            );
+            continue;
+        }
+        let mut block = group.clone();
+        block.kind = "harness".to_owned();
+        block.label = Some(format!("{prefix}{member}"));
+        block.body.retain(
+            |st| !matches!(st, Stmt::Assign(a) if matches!(a.key.as_str(), "prefix" | "members")),
+        );
+        block.body.push(Stmt::Assign(crate::ast::Assign {
+            key: "member".to_owned(),
+            value: Expr {
+                kind: ExprKind::Str(vec![StrPart::Lit(member)]),
+                span,
+            },
+            span,
+            leading: Vec::new(),
+            trailing: None,
+        }));
+        out.push(block);
+    }
+    out
+}
+
+/// Fill in `${name}`, `${parent}`, `${role}` and `${member}` in a harness after its prototype is
+/// merged, then drop the `member` key a group left. `lenient` (for checking a prototype on its own)
+/// puts in the reference's own word where the value is not known yet instead of reporting it.
+pub(crate) fn substitute_names(file: &str, block: &mut Block, lenient: bool) -> Vec<Diagnostic> {
+    let label = block.label.clone().unwrap_or_default();
+    let value = |key: &str| block.assign(key).and_then(|a| literal(&a.value));
+    let mut names = Names {
+        name: Some(label.clone()),
+        parent: value("parent"),
+        role: value("role"),
+        member: value("member"),
+        lenient,
+        missing: None,
+    };
+    block
+        .body
+        .retain(|st| !matches!(st, Stmt::Assign(a) if a.key == "member"));
+    visit::walk_block(&mut names, block);
+    match names.missing {
+        None => Vec::new(),
+        Some((word, span)) => {
+            let why = match word.as_str() {
+                "member" => "it is only set in a harness stamped by a group",
+                "parent" => "this harness has no plain-string parent",
+                _ => "this harness has no plain-string role",
+            };
+            vec![error(
+                file,
+                span,
+                "Unknown reference",
+                format!("\"${{{word}}}\" has no value here: {why}."),
+                &label,
+            )]
+        }
+    }
+}
+
+struct Names {
+    name: Option<String>,
+    parent: Option<String>,
+    role: Option<String>,
+    member: Option<String>,
+    lenient: bool,
+    missing: Option<(String, Span)>,
+}
+
+impl Visitor for Names {
+    fn visit_expr(&mut self, expr: &mut Expr) {
+        if let ExprKind::Str(parts) = &mut expr.kind {
+            let mut out: Vec<StrPart> = Vec::with_capacity(parts.len());
+            for part in std::mem::take(parts) {
+                let text = match &part {
+                    StrPart::Interp(path, span) => {
+                        let (word, found) = match Reference::parse(path) {
+                            Ok(Reference::Name) => ("name", self.name.clone()),
+                            Ok(Reference::Parent) => ("parent", self.parent.clone()),
+                            Ok(Reference::Role) => ("role", self.role.clone()),
+                            Ok(Reference::Member) => ("member", self.member.clone()),
+                            _ => ("", None),
+                        };
+                        match found {
+                            Some(v) => Some(v),
+                            None if word.is_empty() => None,
+                            None if self.lenient => Some(word.to_owned()),
+                            None => {
+                                self.missing.get_or_insert((word.to_owned(), *span));
+                                Some(String::new())
+                            }
+                        }
+                    }
+                    StrPart::Lit(_) => None,
+                };
+                match (text, out.last_mut()) {
+                    (Some(text), Some(StrPart::Lit(prev))) => prev.push_str(&text),
+                    (Some(text), _) => out.push(StrPart::Lit(text)),
+                    (None, _) => match (part, out.last_mut()) {
+                        (StrPart::Lit(more), Some(StrPart::Lit(prev))) => prev.push_str(&more),
+                        (part, _) => out.push(part),
+                    },
+                }
+            }
+            *parts = out;
+        }
+        visit::walk_expr(self, expr);
+    }
 }
 
 /// Stamp references inside a block before schema validation.

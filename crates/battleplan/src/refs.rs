@@ -34,6 +34,14 @@ pub enum Reference {
     Index,
     /// `count`: how many harnesses the block stamped (only inside a harness with `count`)
     Count,
+    /// `name`: the label of the harness being defined
+    Name,
+    /// `parent`: that harness's `parent` label
+    Parent,
+    /// `role`: that harness's `role`
+    Role,
+    /// `member`: inside a `group` only, the bare member name
+    Member,
 }
 
 /// When a reference gets its value.
@@ -81,6 +89,10 @@ impl Reference {
             }),
             (Some("index"), 1) => Ok(Reference::Index),
             (Some("count"), 1) => Ok(Reference::Count),
+            (Some("name"), 1) => Ok(Reference::Name),
+            (Some("parent"), 1) => Ok(Reference::Parent),
+            (Some("role"), 1) => Ok(Reference::Role),
+            (Some("member"), 1) => Ok(Reference::Member),
             (Some("harnesses"), 3) if path[2] == "model" => Ok(Reference::HarnessModel(word(1))),
             (Some("harnesses"), 3) if path[2] == "model_id" => {
                 Ok(Reference::HarnessModelId(word(1)))
@@ -93,9 +105,14 @@ impl Reference {
 
     pub fn stage(&self) -> Stage {
         match self {
-            Reference::Var(_) | Reference::Defaults(_) | Reference::Index | Reference::Count => {
-                Stage::Compile
-            }
+            Reference::Var(_)
+            | Reference::Defaults(_)
+            | Reference::Index
+            | Reference::Count
+            | Reference::Name
+            | Reference::Parent
+            | Reference::Role
+            | Reference::Member => Stage::Compile,
             Reference::HarnessModel(_) | Reference::HarnessModelId(_) => Stage::Plan,
             Reference::Env(_) | Reference::Vault { .. } => Stage::Apply,
         }
@@ -112,6 +129,10 @@ impl Reference {
             Reference::HarnessModelId(h) => vec!["harnesses".into(), h.clone(), "model_id".into()],
             Reference::Index => vec!["index".into()],
             Reference::Count => vec!["count".into()],
+            Reference::Name => vec!["name".into()],
+            Reference::Parent => vec!["parent".into()],
+            Reference::Role => vec!["role".into()],
+            Reference::Member => vec!["member".into()],
         }
     }
 }

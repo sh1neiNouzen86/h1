@@ -449,7 +449,7 @@ group "vault-workers" {
 }
 ```
 
-The example defines `w-prov`, `w-envf`, `w-docs` and `w-alias`, in member order. A generated label that collides with an explicit `harness` or another group's label is an error, with both locations. Members are listed in the file; a group never reads the disk or the environment to decide who exists.
+The example defines `w-prov`, `w-envf`, `w-docs` and `w-alias`, in member order. Any other key (`count`, `when`, hooks) is copied to every member, so `count = 2` stamps `w-prov-1`, `w-prov-2`, `w-envf-1`, … and `${member}` stays the bare member name in each. A generated label that collides with an explicit `harness` or another group's label is an error, with both locations. Members are listed in the file; a group never reads the disk or the environment to decide who exists.
 
 ## Derived team membership
 
