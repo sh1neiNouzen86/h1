@@ -1611,7 +1611,7 @@ pub enum Cmd {
         #[command(flatten)]
         args: FileArgs,
     },
-    /// Open every lab in a team and write a run manifest
+    /// Open every lab in a team (running setup and mount hooks) and write a run manifest; any failure rolls the run back
     Up {
         #[command(flatten)]
         args: FileArgs,
@@ -1619,7 +1619,7 @@ pub enum Cmd {
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
-    /// Stop every lab in a run (by .bp FILE or --run RUN)
+    /// Run unmount hooks, stop every lab in a run (by .bp FILE or --run RUN) and release what it claimed
     Down {
         /// The .bp file the run was opened from
         file: Option<PathBuf>,
