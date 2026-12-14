@@ -1262,7 +1262,7 @@ pub(crate) struct AgentsArgs {
     /// Keep running: scan every N seconds (use with --publish, or to refresh the printed table).
     #[arg(long, value_name = "SECONDS")]
     watch: Option<u64>,
-    /// Also write the JSON atomically to PATH (default ~/.h1/agents.json) for the GUI and other readers.
+    /// Also write the JSON atomically to PATH (default ~/.h1/agents.json) for scripts and other readers.
     #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
     publish: Option<String>,
     /// Quiet time (ms) after which a lab counts as stalled.

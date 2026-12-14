@@ -3,11 +3,10 @@
 //! one the pre-rename tool actually used, or the home-dir one) still holds sessions, the
 //! old binary is still on PATH, `h1` is missing from PATH, a skill link is broken, a
 //! link left by the retired lab-commander skill is still installed, an old-binary
-//! process is still running, or a lab-gui server runs from outside this repo.
+//! process is still running.
 //! Informational only (never attention): the current registry dir not being
 //! created yet, an old registry existing with no sessions, a `labctl` on PATH
-//! (it only execs `h1`), absent skill links, lab-gui not currently reachable
-//! (it is started on demand), and a lab-gui server running from this repo.
+//! (it only execs `h1`), and absent skill links.
 //! With `--fix-hints` it also prints, after the findings, the exact shell command
 //! for each fixable finding (kill a stale process, re-link a broken h1-orchestrator
 //! skill link, remove a retired link or the stale binary); hints are printed only, never executed,
@@ -25,9 +24,7 @@
 
 use std::{
     env, fs,
-    net::TcpStream,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use anyhow::Result;
@@ -72,12 +69,11 @@ struct Inputs {
     labctl_on_path: Option<PathBuf>,
     skill_links: Vec<(PathBuf, LinkState)>,
     retired_links: Vec<PathBuf>,
-    gui_ports: Vec<(u16, bool)>,
+
     old_temp_registry_dir: PathBuf,
     old_temp_registry_exists: bool,
     old_temp_sessions: usize,
     processes: Vec<String>,
-    local_roots: Vec<PathBuf>,
     fix_hints: bool,
     skill_source: Option<PathBuf>,
     system_one_lines: Vec<String>,
@@ -198,20 +194,10 @@ fn assess(inputs: &Inputs) -> Report {
         ));
         hints.push(format!("rm {}", link.display()));
     }
-    for (port, reachable) in &inputs.gui_ports {
-        lines.push(format!(
-            "lab-gui port {port}: {}",
-            if *reachable {
-                "reachable"
-            } else {
-                "not reachable"
-            }
-        ));
-    }
     for line in &inputs.system_one_lines {
         lines.push(line.clone());
     }
-    for finding in process_findings(&inputs.processes, &inputs.local_roots) {
+    for finding in process_findings(&inputs.processes) {
         attention |= finding.attention;
         lines.push(finding.line);
         if let Some(hint) = finding.hint {
@@ -317,9 +303,8 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// A process is the old binary only when the basename of its first token (after
 /// stripping a login-shell leading `-`) is the old binary name, so `login`
 /// wrappers, terminal processes and `h1` hosts whose arguments merely mention
-/// the old name never match. A lab-gui process is `node` running a
-/// `lab-gui/server.mjs` path; its port comes from `--port`, else the default.
-fn process_findings(processes: &[String], local_roots: &[PathBuf]) -> Vec<ProcessFinding> {
+/// the old name never match.
+fn process_findings(processes: &[String]) -> Vec<ProcessFinding> {
     let mut findings = Vec::new();
     for raw in processes {
         let Some((pid, command)) = raw.trim_start().split_once(char::is_whitespace) else {
@@ -353,53 +338,6 @@ fn process_findings(processes: &[String], local_roots: &[PathBuf]) -> Vec<Proces
             });
             continue;
         }
-        if base != "node" {
-            continue;
-        }
-        let Some(server) = tokens.iter().copied().find(|token| {
-            let path = Path::new(token);
-            path.file_name().and_then(|name| name.to_str()) == Some("server.mjs")
-                && path
-                    .parent()
-                    .and_then(|parent| parent.file_name())
-                    .and_then(|name| name.to_str())
-                    == Some("lab-gui")
-        }) else {
-            continue;
-        };
-        let mut port: u16 = 4317;
-        let mut iter = tokens.iter();
-        while let Some(token) = iter.next() {
-            if *token == "--port" {
-                if let Some(value) = iter.next().and_then(|value| value.parse::<u16>().ok()) {
-                    port = value;
-                }
-            } else if let Some(value) = token
-                .strip_prefix("--port=")
-                .and_then(|value| value.parse::<u16>().ok())
-            {
-                port = value;
-            }
-        }
-        let normalized = normalize_path(Path::new(server));
-        let local = local_roots
-            .iter()
-            .any(|root| normalized.starts_with(normalize_path(root)));
-        if local {
-            findings.push(ProcessFinding {
-                line: format!("lab-gui on port {port} started from {server}: current (this repo)"),
-                attention: false,
-                hint: None,
-            });
-        } else {
-            findings.push(ProcessFinding {
-                line: format!(
-                    "lab-gui on port {port} started from {server}: restart it if it shows no labs"
-                ),
-                attention: true,
-                hint: Some(format!("kill {pid}")),
-            });
-        }
     }
     findings
 }
@@ -419,69 +357,9 @@ fn process_list() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Parse `git worktree list --porcelain` output into the worktree roots
-/// that count as "this repo" for a running lab-gui. The FIRST entry is the
-/// main worktree — on this machine that is the pre-rename install (the
-/// agent-toolkit checkout the old lab-gui servers run from), so it is
-/// excluded here; it still counts via the ancestor rule in
-/// `local_gui_roots` when doctor itself runs from inside it.
-fn worktree_roots(porcelain: &str) -> Vec<PathBuf> {
-    porcelain
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .skip(1)
-        .map(PathBuf::from)
-        .collect()
-}
-
-/// Roots that count as "this repo" for a running lab-gui: every non-main
-/// worktree of the repository containing the current directory, plus any
-/// ancestor of the current directory or of this executable that is itself
-/// a checkout (it contains `packages/lab-gui/server.mjs`).
-fn local_gui_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(output) = std::process::Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .output()
-    {
-        roots.extend(worktree_roots(&String::from_utf8_lossy(&output.stdout)));
-    }
-    let mut bases: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        bases.push(cwd);
-    }
-    if let Ok(exe) = env::current_exe() {
-        bases.push(exe);
-    }
-    for base in &bases {
-        for ancestor in base.ancestors() {
-            if ancestor
-                .join("packages")
-                .join("lab-gui")
-                .join("server.mjs")
-                .is_file()
-            {
-                roots.push(ancestor.to_path_buf());
-            }
-        }
-    }
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
-fn probe_port(port: u16) -> bool {
-    let Ok(address) = format!("127.0.0.1:{port}").parse() else {
-        return false;
-    };
-    TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok()
-}
-
 /// Gather the facts from a concrete environment and assess them. `home`,
 /// `temp_dir` and `path_dirs` are parameters (not read from the process env
-/// here) so tests can run the whole diagnosis against temp dirs; `probe` is
-/// the port probe, `processes` the injected process list and `local_roots`
-/// the injected "this repo" roots for lab-gui processes.
+/// here) so tests can run the whole diagnosis against temp dirs.
 #[allow(clippy::too_many_arguments)] // every input is injected so tests can fake the whole environment
 /// Line flagging resources whose owning run has no session entry left in
 /// `registry_dir`, or `None` when nothing leaked. Live runs are the stems of
@@ -534,10 +412,7 @@ struct Sources<'a> {
     home: &'a Path,
     temp_dir: &'a Path,
     path_dirs: &'a [PathBuf],
-    gui_ports: &'a [u16],
-    probe: &'a dyn Fn(u16) -> bool,
     processes: &'a [String],
-    local_roots: &'a [PathBuf],
     fix_hints: bool,
     system_one_lines: &'a [String],
 }
@@ -548,10 +423,7 @@ fn diagnose_inner(sources: Sources<'_>) -> Report {
         home,
         temp_dir,
         path_dirs,
-        gui_ports,
-        probe,
         processes,
-        local_roots,
         fix_hints,
         system_one_lines,
     } = sources;
@@ -598,7 +470,6 @@ fn diagnose_inner(sources: Sources<'_>) -> Report {
         old_temp_sessions: count_registry_sessions(&old_temp_registry_dir),
         old_temp_registry_dir,
         processes: processes.to_vec(),
-        local_roots: local_roots.to_vec(),
         fix_hints,
         skill_source,
         system_one_lines: system_one_lines.to_vec(),
@@ -607,7 +478,7 @@ fn diagnose_inner(sources: Sources<'_>) -> Report {
         labctl_on_path: find_on_path(path_dirs, "labctl"),
         skill_links,
         retired_links,
-        gui_ports: gui_ports.iter().map(|port| (*port, probe(*port))).collect(),
+
         leaked_line: leaked_line(registry_dir),
     };
     assess(&inputs)
@@ -621,20 +492,14 @@ fn diagnose(
     home: &Path,
     temp_dir: &Path,
     path_dirs: &[PathBuf],
-    gui_ports: &[u16],
-    probe: &dyn Fn(u16) -> bool,
     processes: &[String],
-    local_roots: &[PathBuf],
 ) -> Report {
     diagnose_inner(Sources {
         registry_dir,
         home,
         temp_dir,
         path_dirs,
-        gui_ports,
-        probe,
         processes,
-        local_roots,
         fix_hints: false,
         system_one_lines: &[],
     })
@@ -658,7 +523,7 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
         "dead-run",
     )
     .unwrap();
-    let report = diagnose(&registry, &home, &temp, &[], &[], &|_| false, &[], &[]);
+    let report = diagnose(&registry, &home, &temp, &[], &[]);
     assert!(report.attention, "lines: {:?}", report.lines);
     assert!(
         report
@@ -671,7 +536,7 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
     // A battleplan run claims under its run id; its manifest in graphs/ makes it live.
     fs::create_dir_all(registry.join("graphs")).unwrap();
     fs::write(registry.join("graphs").join("dead-run.json"), "{}").unwrap();
-    let report = diagnose(&registry, &home, &temp, &[], &[], &|_| false, &[], &[]);
+    let report = diagnose(&registry, &home, &temp, &[], &[]);
     assert!(
         !report.lines.iter().any(|line| line.contains("leaked")),
         "a run with a manifest is live: {:?}",
@@ -697,7 +562,7 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "old").unwrap();
     }
-    let quiet = diagnose(&registry, &home, &temp, &[], &[], &|_| false, &[], &[]);
+    let quiet = diagnose(&registry, &home, &temp, &[], &[]);
     assert!(quiet.attention, "lines: {:?}", quiet.lines);
     for path in [&skill, &tool] {
         let line = format!(
@@ -715,10 +580,7 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
         home: &home,
         temp_dir: &temp,
         path_dirs: &[],
-        gui_ports: &[],
-        probe: &|_| false,
         processes: &[],
-        local_roots: &[],
         fix_hints: true,
         system_one_lines: &[],
     });
@@ -782,21 +644,13 @@ pub fn run(fix_hints: bool, set_system_one: Option<&Path>) -> Result<i32> {
     let path_dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())
         .unwrap_or_default();
-    let gui_port: u16 = env::var("LAB_GUI_PORT")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(4317);
-    let local_roots = local_gui_roots();
     let system_one_lines = crate::battleplan::pick::doctor_report(None);
     let report = diagnose_inner(Sources {
         registry_dir: &crate::session::session_dir(),
         home: &home,
         temp_dir: &env::temp_dir(),
         path_dirs: &path_dirs,
-        gui_ports: &[gui_port],
-        probe: &probe_port,
         processes: &process_list(),
-        local_roots: &local_roots,
         fix_hints,
         system_one_lines: &system_one_lines,
     });
@@ -830,16 +684,7 @@ mod tests {
         let bin = root.join("bin");
         fs::create_dir_all(&bin).expect("bin");
         fs::write(bin.join("h1"), "fake").expect("fake h1");
-        let report = diagnose(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-        );
+        let report = diagnose(&registry, &home, &root.join("tmp"), &[bin], &[]);
         assert!(report.attention, "lines: {:?}", report.lines);
         let warnings: Vec<&String> = report
             .lines
@@ -868,16 +713,7 @@ mod tests {
         fs::write(old_temp.join("a.json"), "{}").expect("session a");
         fs::write(old_temp.join("b.json"), "{}").expect("session b");
         fs::write(old_temp.join("notes.txt"), "x").expect("not a session");
-        let report = diagnose(
-            &registry,
-            &home,
-            &tmp,
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-        );
+        let report = diagnose(&registry, &home, &tmp, &[bin], &[]);
         assert!(report.attention, "lines: {:?}", report.lines);
         let expected = format!(
             "old registry {} still holds 2 sessions: those labs do not show in h1 list",
@@ -915,16 +751,7 @@ mod tests {
         let bin = root.join("bin");
         fs::create_dir_all(&bin).expect("bin");
         fs::write(bin.join("h1"), "fake").expect("fake h1");
-        let report = diagnose(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            &[4317],
-            &|_| false,
-            &[],
-            &[],
-        );
+        let report = diagnose(&registry, &home, &root.join("tmp"), &[bin], &[]);
         assert!(!report.attention, "lines: {:?}", report.lines);
         assert!(
             report
@@ -950,10 +777,7 @@ mod tests {
             home: &home,
             temp_dir: &root.join("tmp"),
             path_dirs: &[bin],
-            gui_ports: &[4317],
-            probe: &|_| false,
             processes: &[],
-            local_roots: &[],
             fix_hints: false,
             system_one_lines: &sys_lines,
         });
@@ -967,36 +791,6 @@ mod tests {
             report.lines
         );
         assert_eq!(report.lines.last().map(String::as_str), Some("doctor: ok"));
-        let _ = fs::remove_dir_all(&root);
-        // from h1_and_repo_local_lab_gui_processes_are_clean:
-        let root = temp_root("cleanprocs");
-        let checkout = root.join("checkout");
-        let processes: Vec<String> = vec![
-            "35161 -/Users/x/.local/bin/h1 console --here --view labs".to_string(),
-            "11396 /Users/x/.local/bin/h1 host --name fl --title agent-cli-lab -> h1 -- pi".to_string(),
-            "81919 /usr/bin/login -flp x /bin/bash -c exec -l '/Users/x/.local/bin/agent-cli-lab' 'console'".to_string(),
-            format!(
-                "35098 node {}/packages/lab-gui/server.mjs --port 4321 --open",
-                checkout.display()
-            ),
-        ];
-        let report = report_in(&root, &processes, &[checkout]);
-        assert!(!report.attention, "lines: {:?}", report.lines);
-        for forbidden in ["old console", "old process", "restart it"] {
-            assert!(
-                report.lines.iter().all(|line| !line.contains(forbidden)),
-                "{forbidden:?} in {:?}",
-                report.lines
-            );
-        }
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.contains("current (this repo)")),
-            "lines: {:?}",
-            report.lines
-        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1037,20 +831,14 @@ mod tests {
         fs::create_dir_all(&bin).expect("bin");
         fs::write(bin.join("h1"), "fake").expect("fake h1");
         fs::write(bin.join(OLD_BINARY_NAME), "fake").expect("stale binary");
-        let processes: Vec<String> = vec![
-            "81921 /Users/x/.local/bin/agent-cli-lab console".to_string(),
-            "21800 node /Users/x/Downloads/agent-toolkit/packages/lab-gui/server.mjs --open"
-                .to_string(),
-        ];
+        let processes: Vec<String> =
+            vec!["81921 /Users/x/.local/bin/agent-cli-lab console".to_string()];
         let report = diagnose_inner(Sources {
             registry_dir: &registry,
             home: &home,
             temp_dir: &tmp,
             path_dirs: std::slice::from_ref(&bin),
-            gui_ports: &[4317],
-            probe: &|_| false,
             processes: &processes,
-            local_roots: &[],
             fix_hints: true,
             system_one_lines: &[],
         });
@@ -1058,7 +846,6 @@ mod tests {
         for expected in [
             "fix hints (print only, not executed):".to_string(),
             "  kill 81921".to_string(),
-            "  kill 21800".to_string(),
             format!("  ln -sfn {} {}", skill_source.display(), link.display()),
             format!("  {RM_OLD_BINARY_WARNING}"),
             format!("  rm {}", bin.join(OLD_BINARY_NAME).display()),
@@ -1074,7 +861,7 @@ mod tests {
             .iter()
             .filter(|line| line.starts_with("  "))
             .collect();
-        assert_eq!(hint_lines.len(), 5, "hints: {hint_lines:?}");
+        assert_eq!(hint_lines.len(), 4, "hints: {hint_lines:?}");
         assert!(
             hint_lines
                 .iter()
@@ -1098,16 +885,7 @@ mod tests {
                 .all(|line| !line.contains(&old_temp.display().to_string())),
             "registry hint in {hint_lines:?}"
         );
-        let plain = diagnose(
-            &registry,
-            &home,
-            &tmp,
-            &[bin],
-            &[4317],
-            &|_| false,
-            &processes,
-            &[],
-        );
+        let plain = diagnose(&registry, &home, &tmp, &[bin], &processes);
         assert_eq!(plain.attention, report.attention);
         assert!(
             plain
@@ -1138,10 +916,7 @@ mod tests {
             home: &home,
             temp_dir: &root.join("tmp"),
             path_dirs: &[bin],
-            gui_ports: &[4317],
-            probe: &|_| false,
             processes: &[],
-            local_roots: &[],
             fix_hints: true,
             system_one_lines: &[],
         });
@@ -1213,8 +988,6 @@ mod tests {
             "skill link /Users/x/.codex/skills/h1-orchestrator: broken",
             "skill link /Users/x/.codex/skills/h1-orchestrator: not installed",
             "retired link /Users/x/.claude/skills/lab-commander: still installed (lab-commander was replaced by h1-orchestrator)",
-            "lab-gui port 4317: reachable",
-            "lab-gui port 4317: not reachable",
             "system-one: found at /Users/x/system-one",
             "system-one: not found (looked: H1_SYSTEM_ONE_DIR (unset))",
             "system-one sample pick: claude-haiku-5-5 (via system-one: test-rule test reason)",
@@ -1222,8 +995,6 @@ mod tests {
             "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one unavailable: boom)",
             "old console pid 1234 cannot see h1 labs: close it and use h1 list",
             "old process pid 1235 (host) runs the pre-rename binary: restart it as h1",
-            "lab-gui on port 4317 started from /Users/x/checkout/packages/lab-gui/server.mjs: current (this repo)",
-            "lab-gui on port 4317 started from /other/checkout/packages/lab-gui/server.mjs: restart it if it shows no labs",
             "doctor: ok",
             "doctor: attention needed",
             "fix hints (print only, not executed):",
@@ -1240,24 +1011,20 @@ mod tests {
                 "README Doctor section lacks a verbatim sample for line kind: {sample:?}"
             );
         }
-        // from old_processes_and_outside_lab_gui_need_attention:
+        // from old_processes_need_attention:
         let root = temp_root("procs");
         let processes: Vec<String> = [
             "81921 -/Users/x/.local/bin/agent-cli-lab console --here --view labs",
             "4242 /Users/x/.local/bin/agent-cli-lab host --name ux",
-            "21800 node /Users/x/Downloads/agent-toolkit/skills/lab-commander/bin/../../../packages/lab-gui/server.mjs --open",
-            "71756 node /Users/x/Downloads/agent-toolkit/packages/lab-gui/server.mjs --port 4320",
         ]
         .iter()
         .map(|line| line.to_string())
         .collect();
-        let report = report_in(&root, &processes, &[root.join("repo")]);
+        let report = report_in(&root, &processes);
         assert!(report.attention, "lines: {:?}", report.lines);
         for expected in [
             "old console pid 81921 cannot see h1 labs: close it and use h1 list",
             "old process pid 4242 (host) runs the pre-rename binary: restart it as h1",
-            "lab-gui on port 4317 started from /Users/x/Downloads/agent-toolkit/skills/lab-commander/bin/../../../packages/lab-gui/server.mjs: restart it if it shows no labs",
-            "lab-gui on port 4320 started from /Users/x/Downloads/agent-toolkit/packages/lab-gui/server.mjs: restart it if it shows no labs",
         ] {
             assert!(
                 report.lines.iter().any(|line| line == expected),
@@ -1266,19 +1033,9 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&root);
-        // from worktree_roots_exclude_the_main_worktree:
-        let porcelain = "worktree /Users/x/work/main\nHEAD 78234fb\nbranch refs/heads/feat/old\n\nworktree /Users/x/work/wt-a\nHEAD 776d7f7\n\nworktree /Users/x/work/wt-b\nHEAD 1218227\n";
-        assert_eq!(
-            worktree_roots(porcelain),
-            vec![
-                PathBuf::from("/Users/x/work/wt-a"),
-                PathBuf::from("/Users/x/work/wt-b"),
-            ]
-        );
-        assert!(worktree_roots("").is_empty());
     }
 
-    fn report_in(root: &Path, processes: &[String], local_roots: &[PathBuf]) -> Report {
+    fn report_in(root: &Path, processes: &[String]) -> Report {
         let registry = root.join("sessions");
         fs::create_dir_all(&registry).expect("registry");
         let home = root.join("home");
@@ -1291,10 +1048,7 @@ mod tests {
             &home,
             &root.join("tmp"),
             &[bin],
-            &[4317],
-            &|_| false,
             processes,
-            local_roots,
         )
     }
 }
