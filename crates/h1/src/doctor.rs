@@ -793,6 +793,23 @@ mod tests {
         );
         assert_eq!(report.lines.last().map(String::as_str), Some("doctor: ok"));
         let _ = fs::remove_dir_all(&root);
+        // from h1_hosts_and_login_wrappers_are_clean:
+        let root = temp_root("cleanprocs");
+        let processes: Vec<String> = vec![
+            "35161 -/Users/x/.local/bin/h1 console --here --view labs".to_string(),
+            "11396 /Users/x/.local/bin/h1 host --name fl --title agent-cli-lab -> h1 -- pi".to_string(),
+            "81919 /usr/bin/login -flp x /bin/bash -c exec -l '/Users/x/.local/bin/agent-cli-lab' 'console'".to_string(),
+        ];
+        let report = report_in(&root, &processes);
+        assert!(!report.attention, "lines: {:?}", report.lines);
+        for forbidden in ["old console", "old process", "restart it"] {
+            assert!(
+                report.lines.iter().all(|line| !line.contains(forbidden)),
+                "{forbidden:?} in {:?}",
+                report.lines
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
