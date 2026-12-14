@@ -1043,12 +1043,6 @@ mod tests {
         let bin = root.join("bin");
         fs::create_dir_all(&bin).expect("bin");
         fs::write(bin.join("h1"), "fake").expect("fake h1");
-        diagnose(
-            &registry,
-            &home,
-            &root.join("tmp"),
-            &[bin],
-            processes,
-        )
+        diagnose(&registry, &home, &root.join("tmp"), &[bin], processes)
     }
 }

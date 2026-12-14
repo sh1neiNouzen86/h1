@@ -787,10 +787,7 @@ pub fn up_core_with_hooks(
     std::fs::copy(&manifest_path, &run_json)
         .map_err(|e| format!("copy manifest to {}: {e}", run_json.display()))?;
     let mut output = format!("up: {} ({} labs)\n", req.run, req.plan.steps.len());
-    output.push_str(&format!(
-        "close it: h1 down --run {}\n",
-        req.run
-    ));
+    output.push_str(&format!("close it: h1 down --run {}\n", req.run));
     Ok(UpOutcome {
         run: req.run.clone(),
         run_dir,

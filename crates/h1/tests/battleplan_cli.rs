@@ -521,7 +521,11 @@ fn up_opens_in_order_writes_manifest_and_reports() {
         "{}",
         out.output
     );
-    assert!(out.output.contains("close it: h1 down --run"), "{}", out.output);
+    assert!(
+        out.output.contains("close it: h1 down --run"),
+        "{}",
+        out.output
+    );
     assert!(
         out.output.contains(&format!("h1 down --run {RUN}")),
         "{}",
