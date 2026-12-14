@@ -407,6 +407,17 @@ team "default" { root = "lead" }
 "#;
 
 fn alive(pid: &str) -> bool {
+    // A zombie is dead but still answers `kill -0` until its parent reaps it; under a
+    // container init that does not reap orphans (act) that is forever, so on Linux the
+    // /proc state is the truth and `kill -0` is only the fallback elsewhere.
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(state) = stat
+            .rsplit(')')
+            .next()
+            .and_then(|rest| rest.split_whitespace().next())
+    {
+        return !matches!(state, "Z" | "X" | "x");
+    }
     Command::new("kill")
         .args(["-0", pid])
         .stderr(std::process::Stdio::null())

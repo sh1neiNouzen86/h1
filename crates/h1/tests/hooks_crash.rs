@@ -295,20 +295,10 @@ fn killed_up_is_rolled_back_by_the_next_up() {
     assert!(out.contains("removed unrecorded tmp"), "{out}");
     assert!(out.contains("stopped unrecorded proc"), "{out}");
     let pid = fs::read_to_string(&pidfile).unwrap().trim().to_string();
-    let start = std::time::Instant::now();
-    while Command::new("kill")
-        .args(["-0", &pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success()
-    {
-        assert!(
-            start.elapsed().as_secs() < 5,
-            "the run step's process {pid} survived the recovery"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    assert!(
+        process_gone_within(&pid, 5),
+        "the run step's process {pid} survived the recovery"
+    );
     assert!(!orphan.exists(), "the unrecorded directory was left behind");
     assert!(
         h1::battleplan::journal::reconcile_run(&run_dir, &killed_run).is_empty(),
@@ -375,15 +365,29 @@ team "default" { root = "boss" }
     }
 }
 
-fn process_gone_within(pid: &str, secs: u64) -> bool {
-    let start = std::time::Instant::now();
-    while Command::new("kill")
+fn alive(pid: &str) -> bool {
+    // A zombie is dead but still answers `kill -0` until its parent reaps it; under a
+    // container init that does not reap orphans (act) that is forever, so on Linux the
+    // /proc state is the truth and `kill -0` is only the fallback elsewhere.
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(state) = stat
+            .rsplit(')')
+            .next()
+            .and_then(|rest| rest.split_whitespace().next())
+    {
+        return !matches!(state, "Z" | "X" | "x");
+    }
+    Command::new("kill")
         .args(["-0", pid])
         .stderr(std::process::Stdio::null())
         .status()
-        .unwrap()
-        .success()
-    {
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn process_gone_within(pid: &str, secs: u64) -> bool {
+    let start = std::time::Instant::now();
+    while alive(pid) {
         if start.elapsed().as_secs() >= secs {
             return false;
         }
