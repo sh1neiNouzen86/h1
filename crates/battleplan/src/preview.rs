@@ -1,5 +1,5 @@
-//! The preview document: the contract between `h1 preview` (writer) and `h1 console
-//! --preview` (reader, which keeps its own tolerant copy of these types). SHARED CONTRACT, JSON,
+//! The preview document: the contract between `h1 preview` (writer) and UI readers
+//! (readers may keep tolerant copies of these types). SHARED CONTRACT, JSON,
 //! version 1.
 //!
 //! A preview is a dry run of a team: variables resolved, spec validated, plan built, but

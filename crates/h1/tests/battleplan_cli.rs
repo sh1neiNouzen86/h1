@@ -199,7 +199,7 @@ fn make_fake(dir: &Path, list_json: &str, fail_open: &str, fail_stop: &str) -> (
     let log = dir.join("calls.log");
     let bin = dir.join("h1");
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> \"{log}\"\ncase \"$1\" in\nlist) cat \"{fixture}\" ;;\nconsole) echo \"FAKE GRAPH SNAPSHOT\" ;;\nopen) for a in \"$@\"; do if [ \"$a\" = \"{fail_open}\" ]; then echo \"fake open failure\" >&2; exit 3; fi; done; exit 0 ;;\nstop) for a in \"$@\"; do if [ \"$a\" = \"{fail_stop}\" ]; then exit 4; fi; done; exit 0 ;;\nesac\nexit 0\n",
+        "#!/bin/sh\necho \"$@\" >> \"{log}\"\ncase \"$1\" in\nlist) cat \"{fixture}\" ;;\nopen) for a in \"$@\"; do if [ \"$a\" = \"{fail_open}\" ]; then echo \"fake open failure\" >&2; exit 3; fi; done; exit 0 ;;\nstop) for a in \"$@\"; do if [ \"$a\" = \"{fail_stop}\" ]; then exit 4; fi; done; exit 0 ;;\nesac\nexit 0\n",
         log = log.display(),
         fixture = fixture.display()
     );
@@ -521,8 +521,7 @@ fn up_opens_in_order_writes_manifest_and_reports() {
         "{}",
         out.output
     );
-    assert!(out.output.contains("FAKE GRAPH SNAPSHOT"), "{}", out.output);
-    assert!(out.output.contains("h1 console"), "{}", out.output);
+    assert!(out.output.contains("close it: h1 down --run"), "{}", out.output);
     assert!(
         out.output.contains(&format!("h1 down --run {RUN}")),
         "{}",

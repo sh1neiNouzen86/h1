@@ -111,7 +111,7 @@ fn assess(inputs: &Inputs) -> Report {
     if inputs.old_temp_sessions > 0 {
         attention = true;
         lines.push(format!(
-            "old registry {} still holds {} sessions: those labs do not show in h1 console/GUI",
+            "old registry {} still holds {} sessions: those labs do not show in h1 list",
             inputs.old_temp_registry_dir.display(),
             inputs.old_temp_sessions
         ));
@@ -129,7 +129,7 @@ fn assess(inputs: &Inputs) -> Report {
     if inputs.old_sessions > 0 {
         attention = true;
         lines.push(format!(
-            "warning: old registry {} still holds {} session(s) while {} is in use - old labs will not show in TUI/GUI",
+            "warning: old registry {} still holds {} session(s) while {} is in use - old labs will not show in h1 list",
             inputs.old_registry_dir.display(),
             inputs.old_sessions,
             inputs.registry_dir.display()
@@ -340,7 +340,7 @@ fn process_findings(processes: &[String], local_roots: &[PathBuf]) -> Vec<Proces
         if base == OLD_BINARY_NAME {
             let subcommand = tokens.get(1).copied().unwrap_or("");
             let line = if subcommand == "console" {
-                format!("old console pid {pid} cannot see h1 labs: close it and run h1 console")
+                format!("old console pid {pid} cannot see h1 labs: close it and use h1 list")
             } else {
                 format!(
                     "old process pid {pid} ({subcommand}) runs the pre-rename binary: restart it as h1"
@@ -848,7 +848,7 @@ mod tests {
             .collect();
         assert_eq!(warnings.len(), 1, "lines: {:?}", report.lines);
         assert!(
-            warnings[0].contains("will not show in TUI/GUI"),
+            warnings[0].contains("will not show in h1 list"),
             "warning: {}",
             warnings[0]
         );
@@ -880,7 +880,7 @@ mod tests {
         );
         assert!(report.attention, "lines: {:?}", report.lines);
         let expected = format!(
-            "old registry {} still holds 2 sessions: those labs do not show in h1 console/GUI",
+            "old registry {} still holds 2 sessions: those labs do not show in h1 list",
             old_temp.display()
         );
         assert!(
@@ -1197,10 +1197,10 @@ mod tests {
         let samples = [
             "registry dir: /tmp/h1 (exists)",
             "registry dir: /tmp/h1 (not created yet)",
-            "old registry /tmp/agent-cli-lab still holds 2 sessions: those labs do not show in h1 console/GUI",
+            "old registry /tmp/agent-cli-lab still holds 2 sessions: those labs do not show in h1 list",
             "old registry dir: /tmp/agent-cli-lab (present, 0 sessions)",
             "old registry dir: /tmp/agent-cli-lab (not present)",
-            "warning: old registry /Users/x/.agent-cli-lab still holds 1 session(s) while /tmp/h1 is in use - old labs will not show in TUI/GUI",
+            "warning: old registry /Users/x/.agent-cli-lab still holds 1 session(s) while /tmp/h1 is in use - old labs will not show in h1 list",
             "old registry dir: /Users/x/.agent-cli-lab (exists, no sessions)",
             "old registry dir: /Users/x/.agent-cli-lab (not present)",
             "h1 on PATH: /Users/x/.local/bin/h1",
@@ -1220,7 +1220,7 @@ mod tests {
             "system-one sample pick: claude-haiku-5-5 (via system-one: test-rule test reason)",
             "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one chose unknown model claude-unknown-0)",
             "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one unavailable: boom)",
-            "old console pid 1234 cannot see h1 labs: close it and run h1 console",
+            "old console pid 1234 cannot see h1 labs: close it and use h1 list",
             "old process pid 1235 (host) runs the pre-rename binary: restart it as h1",
             "lab-gui on port 4317 started from /Users/x/checkout/packages/lab-gui/server.mjs: current (this repo)",
             "lab-gui on port 4317 started from /other/checkout/packages/lab-gui/server.mjs: restart it if it shows no labs",
@@ -1254,7 +1254,7 @@ mod tests {
         let report = report_in(&root, &processes, &[root.join("repo")]);
         assert!(report.attention, "lines: {:?}", report.lines);
         for expected in [
-            "old console pid 81921 cannot see h1 labs: close it and run h1 console",
+            "old console pid 81921 cannot see h1 labs: close it and use h1 list",
             "old process pid 4242 (host) runs the pre-rename binary: restart it as h1",
             "lab-gui on port 4317 started from /Users/x/Downloads/agent-toolkit/skills/lab-commander/bin/../../../packages/lab-gui/server.mjs: restart it if it shows no labs",
             "lab-gui on port 4320 started from /Users/x/Downloads/agent-toolkit/packages/lab-gui/server.mjs: restart it if it shows no labs",

@@ -323,7 +323,6 @@ pub trait LabRunner {
         log_path: &Path,
     ) -> Result<(), String>;
     fn stop(&self, name: &str) -> Result<(), String>;
-    fn console_snapshot(&self) -> Result<String, String>;
     /// Free every resource recorded against `run` (`h1 release --run RUN`) and return what it
     /// printed. Idempotent: a run with nothing left frees nothing. Runners that own no resources
     /// keep the default.
@@ -419,18 +418,6 @@ impl LabRunner for ProcessRunner {
     }
     fn h1(&self, args: &[&str]) -> Result<String, String> {
         self.run_capture(args)
-    }
-    fn console_snapshot(&self) -> Result<String, String> {
-        self.run_capture(&[
-            "console",
-            "--snapshot",
-            "--view",
-            "graph",
-            "--width",
-            "140",
-            "--height",
-            "34",
-        ])
     }
 }
 
@@ -800,15 +787,8 @@ pub fn up_core_with_hooks(
     std::fs::copy(&manifest_path, &run_json)
         .map_err(|e| format!("copy manifest to {}: {e}", run_json.display()))?;
     let mut output = format!("up: {} ({} labs)\n", req.run, req.plan.steps.len());
-    if let Ok(snap) = runner.console_snapshot() {
-        let snap = snap.trim_end();
-        if !snap.is_empty() {
-            output.push_str(snap);
-            output.push('\n');
-        }
-    }
     output.push_str(&format!(
-        "watch it live: h1 console\nclose it: h1 down --run {}\n",
+        "close it: h1 down --run {}\n",
         req.run
     ));
     Ok(UpOutcome {

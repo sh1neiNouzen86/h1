@@ -89,13 +89,9 @@ const EXPECTED: &[&str] = &[
     "h1 relation list -n consumer --json",
     "h1 relation graph",
     "h1 relation remove consumer depends_on producer",
-    "h1 console",
-    "h1 console --here",
-    "h1 console --snapshot --view graph --width 130 --height 30",
     "h1 agents",
     "h1 agents --json",
     "h1 agents --publish --watch 5",
-    "h1 console --view agents",
     "h1 open -n worker --detached --auto-rearm --brief /abs/brief.md --resume-log /abs/status.log -- pi",
     "h1 doctor",
 ];
@@ -203,18 +199,6 @@ const SKIPPED: &[(&str, &str)] = &[
         "needs the running producer and consumer sessions and the edge added above; the relation remove form is exercised by the signals integration tests on disposable cat labs",
     ),
     (
-        "h1 console",
-        "opens the interactive console TUI in a new terminal window",
-    ),
-    (
-        "h1 console --here",
-        "takes over the current terminal with the interactive console TUI",
-    ),
-    (
-        "h1 console --snapshot --view graph --width 130 --height 30",
-        "console family is outside this test's safe set (the other console forms are interactive); the snapshot form was verified manually, exit 0, on 2026-11-08",
-    ),
-    (
         "h1 agents",
         "scans every process on the machine, outside the private-H1_DIR safe set",
     ),
@@ -227,10 +211,6 @@ const SKIPPED: &[(&str, &str)] = &[
         "writes agents.json into the real ~/.h1 session directory and then watches forever; both are forbidden here",
     ),
     (
-        "h1 console --view agents",
-        "opens the interactive console TUI in a new terminal window",
-    ),
-    (
         "h1 doctor",
         "its exit code depends on the real machine state it diagnoses (real HOME, PATH binaries, skill links, lab-gui port probe), so it cannot be asserted successful verbatim; its checks are exercised by the doctor unit tests against temp dirs",
     ),
@@ -239,7 +219,7 @@ const SKIPPED: &[(&str, &str)] = &[
 /// Subcommands named by the extracted commands; each one's `--help` is run.
 const HELP_SUBCOMMANDS: &[&str] = &[
     "run", "host", "send", "screen", "attach", "open", "list", "key", "wait", "watch", "status",
-    "stop", "console", "agents", "doctor",
+    "stop", "agents", "doctor",
 ];
 
 fn run_in(dir: &Path, args: &[&str]) -> Output {

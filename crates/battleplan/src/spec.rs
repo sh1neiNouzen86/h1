@@ -412,7 +412,7 @@ pub struct Team {
     pub name: String,
     pub root: String,
     pub members: Vec<String>,
-    /// Draw the graph in the console and lab-gui (default true).
+    /// Draw the graph in external UIs (default true).
     pub graph: bool,
     pub line: u32,
 }

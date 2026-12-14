@@ -1,6 +1,6 @@
 //! Terraform-style diagnostics with `file:line` (docs/battleplan.md, "Error format").
 //!
-//! The types are a stable interface that the other stages and the console rely on.
+//! The types are a stable interface that the other stages and UI readers rely on.
 
 use serde::Serialize;
 

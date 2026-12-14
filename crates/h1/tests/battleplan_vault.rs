@@ -218,7 +218,7 @@ fn fake_h1(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let env_log = dir.join("env.log");
     let bin = dir.join("h1");
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> \"{argv}\"\ncase \"$1\" in\nlist) echo '[]' ;;\nconsole) echo SNAPSHOT ;;\nopen) printenv FLEET_TOKEN >> \"{env}\" || echo MISSING >> \"{env}\" ;;\nesac\nexit 0\n",
+        "#!/bin/sh\necho \"$@\" >> \"{argv}\"\ncase \"$1\" in\nlist) echo '[]' ;;\nopen) printenv FLEET_TOKEN >> \"{env}\" || echo MISSING >> \"{env}\" ;;\nesac\nexit 0\n",
         argv = argv_log.display(),
         env = env_log.display()
     );

@@ -33,13 +33,13 @@ pub struct Entry {
     pub cols: u16,
     pub rows: u16,
     pub started_ms: u64,
-    /// Place in the lab hierarchy (`manager`, `worker`, ...). Left out, the console infers it from `parent`.
+    /// Place in the lab hierarchy (`manager`, `worker`, ...). Optional metadata for readers.
     #[serde(default)]
     pub role: Option<String>,
-    /// Name of the session that opened this one; the console draws the lab graph from it.
+    /// Name of the session that opened this one; readers can build the lab graph from it.
     #[serde(default)]
     pub parent: Option<String>,
-    /// Model the program runs, as `provider/id`. Left out, the console reads it from `command`.
+    /// Model the program runs, as `provider/id`. Optional metadata for readers.
     #[serde(default)]
     pub model: Option<String>,
     /// Brief file for renew-with-context (absolute path only; contents are never stored).
@@ -61,27 +61,6 @@ pub struct Entry {
     /// `recover` takes each value from the current environment instead.
     #[serde(default)]
     pub env_names: Vec<String>,
-}
-
-impl Entry {
-    /// The model: the recorded one, else `--provider P --model M` / `--model P/M` from the command line.
-    pub fn model_label(&self) -> Option<String> {
-        if let Some(model) = self.model.as_ref().filter(|model| !model.is_empty()) {
-            return Some(model.clone());
-        }
-        let value_after = |flag: &str| {
-            self.command
-                .iter()
-                .position(|word| word == flag)
-                .and_then(|at| self.command.get(at + 1))
-                .cloned()
-        };
-        let model = value_after("--model").or_else(|| value_after("-m"))?;
-        match value_after("--provider") {
-            Some(provider) if !model.contains('/') => Some(format!("{provider}/{model}")),
-            _ => Some(model),
-        }
-    }
 }
 
 /// A name is a file name and a socket name, so it stays to plain characters.
@@ -338,25 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_serialization_and_model_label() {
-        let mut item = entry("m", 1);
-        assert_eq!(item.model_label(), None);
-        item.command = ["pi", "--provider", "muse", "--model", "muse"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(item.model_label().as_deref(), Some("muse/muse"));
-        item.command = ["pi", "--model", "opencode-cli/opencode/gpt-6-luna"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(
-            item.model_label().as_deref(),
-            Some("opencode-cli/opencode/gpt-6-luna")
-        );
-        item.model = Some("claude-cli/claude-haiku-5-5".into());
-        assert_eq!(
-            item.model_label().as_deref(),
-            Some("claude-cli/claude-haiku-5-5")
-        );
+    fn entry_serialization() {
         let old = r#"{"name":"o","pid":1,"socket":"/s/o.sock","command":["pi"],"cols":80,"rows":24,"started_ms":1}"#;
         let old_item: Entry = serde_json::from_str(old).unwrap();
         assert!(old_item.role.is_none() && old_item.parent.is_none() && old_item.model.is_none());

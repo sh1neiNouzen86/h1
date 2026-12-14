@@ -25,7 +25,6 @@ const SUBCOMMANDS: &[&str] = &[
     "list",
     "status",
     "agents",
-    "console",
     "doctor",
     "stop",
     "key",

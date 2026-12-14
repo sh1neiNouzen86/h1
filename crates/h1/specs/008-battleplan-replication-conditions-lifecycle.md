@@ -33,7 +33,7 @@ The names follow Vue's component lifecycle on purpose: `setup` before it exists,
 
 ## Design rule: expand early, keep the runtime unchanged
 
-Like `prototype` and `group`, these are **extensions to version 1** (no new header version; a file that does not use them is unchanged). Replication and static conditions are resolved when the file is loaded and become plain `harness` blocks, so `check`, `plan`, `preview`, the run manifest and the console need no new concepts. Hooks become steps attached to each expanded harness.
+Like `prototype` and `group`, these are **extensions to version 1** (no new header version; a file that does not use them is unchanged). Replication and static conditions are resolved when the file is loaded and become plain `harness` blocks, so `check`, `plan`, `preview`, the run manifest and UI readers need no new concepts. Hooks become steps attached to each expanded harness.
 
 ## Control flow: loops, never recursion
 

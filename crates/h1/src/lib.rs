@@ -2,11 +2,9 @@ mod adopt;
 mod agent_start;
 mod agents;
 mod audit;
-mod bp_manifest;
 mod commander;
 mod commands;
 mod conpty;
-mod console;
 mod control;
 mod doctor;
 mod hub;
@@ -15,7 +13,6 @@ mod keys;
 mod lifecycle;
 mod observe;
 mod portcmd;
-mod preview;
 mod relations;
 mod resources;
 mod secretcmd;
@@ -106,8 +103,6 @@ enum Commands {
     Status(StatusArgs),
     /// Find every agent instance on this machine (labs, Claude Code sessions including this one, Pi, opencode, codex, ...).
     Agents(agents::AgentsArgs),
-    /// k9s-style console of every lab: table, lab graph, live screens. Opens a new terminal window unless run in one.
-    Console(console::ConsoleArgs),
     /// Diagnose rename/migration problems: print the registry dir in use, whether the pre-rename registries (home dir and temp dir) still hold sessions, which h1 and old-named binaries and a retired labctl are on PATH, whether the h1-orchestrator skill links resolve, whether retired lab-commander links remain, whether the lab-gui port is reachable, and whether old-named or outside-repo lab-gui processes are still running. Exit 1 if anything needs attention.
     Doctor(DoctorArgs),
     /// End a session: stop its program and its host.
@@ -205,17 +200,17 @@ struct HostArgs {
     command: Vec<OsString>,
 }
 
-/// Where a session sits in the lab graph that `console` draws.
+/// Session hierarchy and model metadata.
 #[derive(Debug, Args, Clone, Default)]
 struct GraphArgs {
-    /// Role in the lab hierarchy, for example `manager` or `worker`. Left out, `console` infers it.
+    /// Role in the lab hierarchy, for example `manager` or `worker`. Optional metadata for readers.
     #[arg(long, value_name = "ROLE")]
     role: Option<String>,
     /// Session that opened this one. Defaults to $H1_SELF, which every hosted program
     /// gets, so a worker opened from inside a manager lab is attached to it automatically.
     #[arg(long, value_name = "NAME")]
     parent: Option<String>,
-    /// Model shown by `console` (`provider/id`). Left out, it is read from `--model` in the command.
+    /// Model metadata (`provider/id`).
     #[arg(long = "model", value_name = "PROVIDER/ID")]
     model: Option<String>,
 }
@@ -767,7 +762,6 @@ pub fn execute(cli: Cli) -> Result<i32> {
             None => commands::status(args),
         },
         Commands::Stop(args) => commands::stop(args),
-        Commands::Console(args) => console::run(args),
         Commands::Doctor(args) => doctor::run(args.fix_hints, args.set_system_one.as_deref()),
         Commands::Agents(args) => agents::run(args),
         Commands::Key(args) => commands::key(args),
@@ -1492,9 +1486,9 @@ fn open_terminal_impl(exe: &Path, argv: &[String], terminal: Option<&str>) -> Re
                         words,
                         80 + offset,
                         80 + offset,
-                        if argv.first().is_some_and(|word| word == "console") { 170 } else { 120 },
-                        if argv.first().is_some_and(|word| word == "console") { 48 } else { 36 },
-                        if argv.first().is_some_and(|word| word == "console") { "h1 console" } else { "h1" },
+                        120,
+                        36,
+                        "h1",
                     ),
                 )
                 .with_context(|| format!("failed to write {}", config.display()))?;
