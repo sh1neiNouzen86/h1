@@ -25,6 +25,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -730,7 +731,7 @@ mod tests {
         let tmp = root.join("tmp");
         let old_temp = tmp.join(OLD_TEMP_REGISTRY_DIR_NAME);
         fs::create_dir_all(&old_temp).expect("old temp registry");
-        let report = report_in(&root, &[], &[]);
+        let report = report_in(&root, &[]);
         assert!(!report.attention, "lines: {:?}", report.lines);
         let expected = format!(
             "old registry dir: {} (present, 0 sessions)",
