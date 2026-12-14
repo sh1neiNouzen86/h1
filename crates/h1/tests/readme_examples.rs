@@ -212,7 +212,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ),
     (
         "h1 doctor",
-        "its exit code depends on the real machine state it diagnoses (real HOME, PATH binaries, skill links, lab-gui port probe), so it cannot be asserted successful verbatim; its checks are exercised by the doctor unit tests against temp dirs",
+        "its exit code depends on the real machine state it diagnoses (real HOME, PATH binaries, skill links), so it cannot be asserted successful verbatim; its checks are exercised by the doctor unit tests against temp dirs",
     ),
 ];
 
