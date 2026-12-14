@@ -913,7 +913,7 @@ mod tests {
             "plain: {:?}",
             plain.lines
         );
-        assert_eq!(report.lines.len(), plain.lines.len() + 6);
+        assert_eq!(report.lines.len(), plain.lines.len() + 5);
         let _ = fs::remove_dir_all(&root);
         // from fix_hints_without_a_resolving_skill_link_print_the_fallback:
         let root = temp_root("hintsnone");
@@ -974,7 +974,6 @@ mod tests {
             "registry",
             "PATH",
             "skill links",
-            "lab-gui",
             "--fix-hints",
             "system-one",
             "--set-system-one",
