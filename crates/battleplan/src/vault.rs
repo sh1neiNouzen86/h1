@@ -277,12 +277,13 @@ pub fn parse_dotenv(text: &str) -> HashMap<String, String> {
 }
 
 /// Kill the child's whole process group (Unix): the child was spawned with `process_group(0)`,
-/// so its pid is the group id and `kill -KILL -<pid>` takes down children it spawned too.
+/// so its pid is the group id and `kill -KILL -- -<pid>` takes down children it spawned too.
 /// A no-op elsewhere, where the caller also kills the child directly.
 #[cfg(unix)]
 fn kill_process_group(child: &Child) {
     let _ = Command::new("kill")
         .arg("-KILL")
+        .arg("--")
         .arg(format!("-{}", child.id()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
