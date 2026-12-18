@@ -150,6 +150,24 @@ pub(crate) fn reap(args: ReapArgs) -> Result<i32> {
     )
 }
 
+/// Reap exactly these sessions with the default finished-idle ttl.
+/// Used by `produce` to close finished workers before advancing its queue.
+pub(crate) fn reap_names(names: Vec<String>) -> Result<i32> {
+    if names.is_empty() {
+        return Ok(0);
+    }
+    reap(ReapArgs {
+        scope: ScopeArgs {
+            run: None,
+            names,
+            all: false,
+            dry_run: false,
+            log: None,
+        },
+        ttl: Duration::from_secs(600),
+    })
+}
+
 pub(crate) fn guard(args: GuardArgs) -> Result<i32> {
     // If daemon-native guard parameters are provided, attach the guard directly inside each
     // targeted session/daemon so it evaluates continuously in milliseconds without CLI polling!

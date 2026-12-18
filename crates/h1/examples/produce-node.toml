@@ -1,0 +1,36 @@
+# Example `h1 produce` node: three workers, one per provider.
+# Copy this file, point brief at a real brief file, then:
+#   h1 produce produce-node.toml --dry-run   # print the plan, start nothing
+#   h1 produce produce-node.toml             # launch, queue overflow, reap finished
+# Default --count is one per enabled provider, so this stamps 3 workers.
+
+[node]
+name = "worker"
+role = "worker"
+brief = "briefs/produce-worker.md"
+cmd = "pi --model {provider}/{model}"
+
+[limits]
+max_workers = 3
+per_provider_default = 1
+
+[[providers]]
+name = "llama-swap"
+kind = "pi"
+health_url = "http://127.0.0.1:8600/v1"
+models = ["qwen4-35b-a3b-64k"]
+cap = 1
+
+[[providers]]
+name = "free-llm"
+kind = "pi"
+health_url = "http://127.0.0.1:4000/v1"
+models = ["nemotron-3-ultra-550b"]
+cap = 1
+
+[[providers]]
+name = "muse"
+kind = "muse"
+probe = "command -v pi"
+models = ["muse"]
+cap = 1

@@ -426,9 +426,13 @@ pub(crate) fn run(args: ProduceArgs) -> Result<i32> {
         );
         return Ok(0);
     }
+    reconcile(&spec)?;
+    promote(&spec, &answering, max_workers)?;
     let state = enqueue(&spec, &answering, count, max_workers)?;
+    let failures = launch_ready(&spec, &args)?;
+    let state = read_state(&spec.node.name).unwrap_or(state);
     print_state(&state);
-    Ok(0)
+    Ok(if failures > 0 { 1 } else { 0 })
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -479,9 +483,14 @@ fn write_state(state: &RunState) -> Result<()> {
     Ok(())
 }
 
-fn running_counts(state: &RunState) -> HashMap<String, usize> {
+/// Units holding a cap slot: ready to launch, launching, or running.
+fn active_counts(state: &RunState) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
-    for unit in state.units.iter().filter(|u| u.status == "running") {
+    for unit in state
+        .units
+        .iter()
+        .filter(|u| matches!(u.status.as_str(), "ready" | "launching" | "running"))
+    {
         *counts.entry(unit.provider.clone()).or_insert(0) += 1;
     }
     counts
@@ -511,7 +520,7 @@ fn enqueue(
         updated_unix: 0,
     });
     let start_index = state.units.iter().map(|u| u.index + 1).max().unwrap_or(0);
-    let running = running_counts(&state);
+    let running = active_counts(&state);
     let units = plan_units(spec, answering, count, max_workers, &running, start_index);
     state.units.extend(units);
     state.updated_unix = resources::now_unix();
@@ -526,6 +535,188 @@ fn enqueue(
         ))
     })?;
     Ok(state)
+}
+
+fn update_state(node: &str, mutate: impl FnOnce(&mut RunState)) -> Result<Option<RunState>> {
+    let _lock = StateLock::acquire(
+        state_lock_path(node),
+        &format!("h1-produce-{node}"),
+        Duration::from_secs(10),
+    )?;
+    let Some(mut state) = read_state(node) else {
+        return Ok(None);
+    };
+    mutate(&mut state);
+    state.updated_unix = resources::now_unix();
+    write_state(&state)?;
+    Ok(Some(state))
+}
+
+fn session_alive(name: &str) -> bool {
+    session::socket_for(name)
+        .map(|socket| {
+            commands::request_with_timeout(
+                &socket,
+                json!({ "op": "screen" }),
+                Duration::from_millis(500),
+            )
+            .is_ok()
+        })
+        .unwrap_or(false)
+}
+
+/// Close finished workers through `lifecycle::reap`, then free their
+/// slots: running units whose session is gone are done, and a unit
+/// left `launching` by a crashed produce is running if its session
+/// answers, else ready to launch again.
+fn reconcile(spec: &NodeFile) -> Result<()> {
+    let Some(state) = read_state(&spec.node.name) else {
+        return Ok(());
+    };
+    let names: Vec<String> = state
+        .units
+        .iter()
+        .filter(|u| matches!(u.status.as_str(), "running" | "launching"))
+        .map(|u| u.name.clone())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let _ = lifecycle::reap_names(names.clone());
+    let alive: HashMap<String, bool> = names
+        .iter()
+        .map(|name| (name.clone(), session_alive(name)))
+        .collect();
+    update_state(&spec.node.name, move |state| {
+        for unit in &mut state.units {
+            let is_alive = alive.get(&unit.name).copied().unwrap_or(false);
+            match unit.status.as_str() {
+                "running" if !is_alive => unit.status = "done".to_owned(),
+                "launching" => {
+                    unit.status = if is_alive { "running" } else { "ready" }.to_owned();
+                }
+                _ => {}
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Advance queued units to ready while provider and global caps allow.
+/// Only providers answering on this run can take new units.
+fn promote(spec: &NodeFile, answering: &[ProviderSpec], max_workers: usize) -> Result<()> {
+    let caps: HashMap<String, usize> = answering
+        .iter()
+        .map(|p| (p.name.clone(), provider_cap(spec, p)))
+        .collect();
+    update_state(&spec.node.name, move |state| {
+        let mut counts = active_counts(state);
+        let mut total: usize = counts.values().sum();
+        for unit in &mut state.units {
+            if unit.status != "queued" {
+                continue;
+            }
+            let Some(cap) = caps.get(&unit.provider) else {
+                continue;
+            };
+            let used = counts.get(&unit.provider).copied().unwrap_or(0);
+            if used < *cap && total < max_workers {
+                unit.status = "ready".to_owned();
+                *counts.entry(unit.provider.clone()).or_insert(0) += 1;
+                total += 1;
+            }
+        }
+    })?;
+    Ok(())
+}
+
+fn brief_path(spec: &NodeFile, args: &ProduceArgs) -> Option<String> {
+    let brief = spec.node.brief.as_ref()?;
+    let path = Path::new(brief);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(parent) = args.file.parent().filter(|p| !p.as_os_str().is_empty()) {
+        parent.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let absolute = if joined.is_absolute() {
+        joined
+    } else {
+        env::current_dir().ok()?.join(joined)
+    };
+    Some(absolute.display().to_string())
+}
+
+fn launch_unit(spec: &NodeFile, args: &ProduceArgs, unit: &PlanUnit) -> Result<i32> {
+    commands::open(OpenArgs {
+        name: Some(unit.name.clone()),
+        title: Some(format!("h1: {}", unit.name)),
+        cols: 150,
+        rows: 40,
+        cwd: spec.node.cwd.as_ref().map(PathBuf::from),
+        env: vec![
+            ("H1_PRODUCE_NODE".to_owned(), spec.node.name.clone()),
+            ("H1_PRODUCE_PROVIDER".to_owned(), unit.provider.clone()),
+            ("H1_PRODUCE_MODEL".to_owned(), unit.model.clone()),
+            ("H1_PRODUCE_UNIT".to_owned(), unit.name.clone()),
+        ],
+        record: None,
+        detached: true,
+        quick_edit: false,
+        terminal: None,
+        timeout: 20,
+        json: false,
+        graph: GraphArgs {
+            role: Some(
+                spec.node
+                    .role
+                    .clone()
+                    .unwrap_or_else(|| "worker".to_owned()),
+            ),
+            parent: None,
+            model: Some(format!("{}/{}", unit.provider, unit.model)),
+        },
+        renew: RenewArgs {
+            brief: brief_path(spec, args),
+            ..RenewArgs::default()
+        },
+        command: unit.cmd.iter().map(OsString::from).collect(),
+    })
+}
+
+/// Launch every ready unit, claiming each under the state lock first
+/// so a second produce cannot launch the same unit twice. Returns
+/// how many launches failed; those units are marked failed.
+fn launch_ready(spec: &NodeFile, args: &ProduceArgs) -> Result<usize> {
+    let mut failures = 0;
+    loop {
+        let mut claimed = None;
+        update_state(&spec.node.name, |state| {
+            if let Some(unit) = state.units.iter_mut().find(|u| u.status == "ready") {
+                unit.status = "launching".to_owned();
+                claimed = Some(unit.clone());
+            }
+        })?;
+        let Some(unit) = claimed else {
+            break;
+        };
+        let status = match launch_unit(spec, args, &unit) {
+            Ok(_) => "running",
+            Err(error) if error.to_string().contains("already running") => "running",
+            Err(error) => {
+                eprintln!("produce: failed to launch {}: {error}", unit.name);
+                failures += 1;
+                "failed"
+            }
+        };
+        update_state(&spec.node.name, |state| {
+            if let Some(unit) = state.units.iter_mut().find(|u| u.name == unit.name) {
+                unit.status = status.to_owned();
+            }
+        })?;
+    }
+    Ok(failures)
 }
 
 fn print_state(state: &RunState) {
