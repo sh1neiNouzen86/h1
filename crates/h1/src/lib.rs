@@ -17,6 +17,7 @@ mod map;
 mod mesh;
 mod observe;
 mod portcmd;
+mod produce;
 mod relations;
 mod resources;
 mod secretcmd;
@@ -177,6 +178,8 @@ enum Commands {
     Drift(fleet::DriftArgs),
     /// Tear down all managed sessions of a declarative fleet in reverse DAG order and release ports/locks.
     Destroy(fleet::DestroyArgs),
+    /// Stamp N workers from one node definition, spread across answering providers.
+    Produce(produce::ProduceArgs),
     /// Battleplan (.bp) team commands, formerly the standalone h1 tool, now retired:
     /// check, fmt, plan, graph, up, down, vault, runs, trace.
     #[command(flatten)]
@@ -890,6 +893,7 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Apply(args) => fleet::apply(args),
         Commands::Drift(args) => fleet::drift(args),
         Commands::Destroy(args) => fleet::destroy(args),
+        Commands::Produce(args) => produce::run(args),
         Commands::Battleplan(crate::battleplan::cli::Cmd::Plan(ref plan_args))
             if fleet::is_fleet_plan(plan_args) =>
         {

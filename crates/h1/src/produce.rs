@@ -1,0 +1,428 @@
+//! `h1 produce`: stamp N workers from one node definition (`node.toml`).
+//!
+//! Probes every provider, spreads units round-robin across the answering
+//! ones under per-provider and global caps, queues the overflow in a run
+//! state file, launches ready units through `commands::open`, and closes
+//! finished workers through `lifecycle::reap` so the queue advances.
+
+use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpStream, ToSocketAddrs as _};
+use std::process::Stdio;
+use std::time::Instant;
+
+use super::*;
+
+#[derive(Debug, Args)]
+pub(crate) struct ProduceArgs {
+    /// Node definition file (TOML): [node], [limits], [[providers]].
+    #[arg(value_name = "NODE_TOML")]
+    pub file: PathBuf,
+    /// Units to produce. Defaults to one per enabled provider.
+    #[arg(long, value_name = "N")]
+    pub count: Option<usize>,
+    /// Print the plan as JSON and start nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Global cap on concurrently running workers (overrides [limits]).
+    #[arg(long, value_name = "N")]
+    pub max_workers: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeFile {
+    node: NodeSpec,
+    #[serde(default)]
+    limits: Limits,
+    providers: Vec<ProviderSpec>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeSpec {
+    name: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    brief: Option<String>,
+    cmd: String,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    #[serde(default)]
+    max_workers: Option<usize>,
+    #[serde(default)]
+    per_provider_default: Option<usize>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderSpec {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    health_url: Option<String>,
+    #[serde(default)]
+    probe: Option<String>,
+    models: Vec<String>,
+    #[serde(default)]
+    cap: Option<usize>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn load_node_file(path: &Path) -> Result<NodeFile> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("read node file {}", path.display()))?;
+    let spec: NodeFile =
+        toml::from_str(&text).with_context(|| format!("parse node file {}", path.display()))?;
+    validate(&spec)?;
+    Ok(spec)
+}
+
+fn validate(spec: &NodeFile) -> Result<()> {
+    let node = &spec.node;
+    if node.name.is_empty()
+        || !node
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        anyhow::bail!("node.name must be non-empty [A-Za-z0-9._-]");
+    }
+    if node.cmd.trim().is_empty() {
+        anyhow::bail!("node.cmd must not be empty");
+    }
+    if node.cmd.to_ascii_lowercase().contains("claude") {
+        anyhow::bail!("node.cmd must not use the Claude Code harness");
+    }
+    for (label, value) in [
+        ("limits.max_workers", spec.limits.max_workers),
+        (
+            "limits.per_provider_default",
+            spec.limits.per_provider_default,
+        ),
+    ] {
+        if value == Some(0) {
+            anyhow::bail!("{label} must be at least 1");
+        }
+    }
+    if spec.providers.is_empty() {
+        anyhow::bail!("at least one [[providers]] entry is required");
+    }
+    if !spec.providers.iter().any(|p| p.enabled) {
+        anyhow::bail!("at least one provider must be enabled");
+    }
+    for p in &spec.providers {
+        validate_provider(p)?;
+    }
+    Ok(())
+}
+
+fn validate_provider(p: &ProviderSpec) -> Result<()> {
+    if p.name.trim().is_empty() {
+        anyhow::bail!("provider name must not be empty");
+    }
+    let lower_name = p.name.to_ascii_lowercase();
+    if lower_name.contains("google") || lower_name.contains("gemini") {
+        anyhow::bail!(
+            "provider {}: Google/Gemini providers are not allowed",
+            p.name
+        );
+    }
+    if p.kind != "pi" && p.kind != "muse" {
+        anyhow::bail!("provider {}: kind must be pi or muse", p.name);
+    }
+    if p.cap == Some(0) {
+        anyhow::bail!("provider {}: cap must be at least 1", p.name);
+    }
+    if p.enabled && p.health_url.is_none() && p.probe.is_none() {
+        anyhow::bail!("provider {}: set health_url or probe", p.name);
+    }
+    if p.models.is_empty() {
+        anyhow::bail!("provider {}: pin at least one model id", p.name);
+    }
+    for model in &p.models {
+        let lower = model.to_ascii_lowercase();
+        if lower.starts_with("auto") {
+            anyhow::bail!("provider {}: model {model} is not a pinned id", p.name);
+        }
+        if lower.contains("google") || lower.contains("gemini") {
+            anyhow::bail!("provider {}: model {model} is not allowed", p.name);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct ProbeResult {
+    provider: String,
+    kind: String,
+    answering: bool,
+    detail: String,
+}
+
+fn probe_provider(p: &ProviderSpec) -> ProbeResult {
+    let result = if !p.enabled {
+        Err("disabled".to_owned())
+    } else if let Some(url) = &p.health_url {
+        http_probe(url)
+    } else if let Some(cmd) = &p.probe {
+        command_probe(cmd)
+    } else {
+        Err("no health_url or probe".to_owned())
+    };
+    match result {
+        Ok(detail) => ProbeResult {
+            provider: p.name.clone(),
+            kind: p.kind.clone(),
+            answering: true,
+            detail,
+        },
+        Err(detail) => ProbeResult {
+            provider: p.name.clone(),
+            kind: p.kind.clone(),
+            answering: false,
+            detail,
+        },
+    }
+}
+
+/// Any HTTP response means the provider is answering; only a refused,
+/// timed-out, or unparseable connection drops it.
+fn http_probe(url: &str) -> std::result::Result<String, String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "health_url must be http:// (use probe for https)".to_owned())?;
+    let (host_port, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, "/"),
+    };
+    let addr = host_port
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or_else(|| format!("cannot resolve {host_port}"))?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {host_port}\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 512];
+    let read = stream.read(&mut buf).map_err(|e| e.to_string())?;
+    if read == 0 {
+        return Err("empty HTTP response".to_owned());
+    }
+    let text = String::from_utf8_lossy(&buf[..read]);
+    let status = text.lines().next().unwrap_or("").trim().to_owned();
+    if status.starts_with("HTTP/") {
+        Ok(status)
+    } else {
+        Err(format!("unexpected response: {status}"))
+    }
+}
+
+fn command_probe(cmd: &str) -> std::result::Result<String, String> {
+    let mut command = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok("probe ok".to_owned()),
+            Ok(Some(status)) => return Err(format!("probe exited {status}")),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("probe timed out".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PlanUnit {
+    index: usize,
+    name: String,
+    provider: String,
+    kind: String,
+    model: String,
+    cmd: Vec<String>,
+    status: String,
+}
+
+fn provider_cap(spec: &NodeFile, p: &ProviderSpec) -> usize {
+    p.cap
+        .or(spec.limits.per_provider_default)
+        .unwrap_or(usize::MAX)
+}
+
+fn render_cmd(
+    spec: &NodeFile,
+    unit_name: &str,
+    index: usize,
+    p: &ProviderSpec,
+    model: &str,
+) -> Vec<String> {
+    let brief = spec.node.brief.clone().unwrap_or_default();
+    let cwd = spec.node.cwd.clone().unwrap_or_default();
+    let role = spec
+        .node
+        .role
+        .clone()
+        .unwrap_or_else(|| "worker".to_owned());
+    spec.node
+        .cmd
+        .replace("{provider}", &p.name)
+        .replace("{model}", model)
+        .replace("{name}", unit_name)
+        .replace("{brief}", &brief)
+        .replace("{cwd}", &cwd)
+        .replace("{role}", &role)
+        .replace("{index}", &index.to_string())
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Round-robin across answering providers. A unit is `ready` when its
+/// provider and the global cap both have a free slot, else `queued`
+/// against the provider the rotation reached.
+fn plan_units(
+    spec: &NodeFile,
+    answering: &[ProviderSpec],
+    count: usize,
+    max_workers: usize,
+    running: &HashMap<String, usize>,
+    start_index: usize,
+) -> Vec<PlanUnit> {
+    let mut assigned: HashMap<String, usize> = HashMap::new();
+    let mut ready_total: usize = running.values().sum();
+    let mut cursor = 0usize;
+    let mut units = Vec::new();
+    for offset in 0..count {
+        let index = start_index + offset;
+        let mut chosen = None;
+        for step in 0..answering.len() {
+            let at = (cursor + step) % answering.len();
+            let p = &answering[at];
+            let used = running.get(&p.name).copied().unwrap_or(0)
+                + assigned.get(&p.name).copied().unwrap_or(0);
+            if used < provider_cap(spec, p) && ready_total < max_workers {
+                chosen = Some(at);
+                break;
+            }
+        }
+        let (at, status) = match chosen {
+            Some(at) => (at, "ready"),
+            None => (cursor % answering.len(), "queued"),
+        };
+        cursor = at + 1;
+        let p = &answering[at];
+        let seen = assigned.entry(p.name.clone()).or_insert(0);
+        let model = p.models[*seen % p.models.len()].clone();
+        if status == "ready" {
+            *seen += 1;
+            ready_total += 1;
+        }
+        let name = format!("{}-{}", spec.node.name, index + 1);
+        units.push(PlanUnit {
+            index,
+            cmd: render_cmd(spec, &name, index, p, &model),
+            name,
+            provider: p.name.clone(),
+            kind: p.kind.clone(),
+            model,
+            status: status.to_owned(),
+        });
+    }
+    units
+}
+
+fn answering_providers(spec: &NodeFile) -> (Vec<ProbeResult>, Vec<ProviderSpec>) {
+    let probes: Vec<ProbeResult> = spec.providers.iter().map(probe_provider).collect();
+    let answering = spec
+        .providers
+        .iter()
+        .zip(&probes)
+        .filter(|(_, probe)| probe.answering)
+        .map(|(p, _)| p.clone())
+        .collect();
+    (probes, answering)
+}
+
+fn effective_count(spec: &NodeFile, args: &ProduceArgs) -> Result<usize> {
+    let count = args
+        .count
+        .unwrap_or_else(|| spec.providers.iter().filter(|p| p.enabled).count());
+    if count == 0 {
+        anyhow::bail!("--count must be at least 1");
+    }
+    Ok(count)
+}
+
+fn effective_max_workers(spec: &NodeFile, args: &ProduceArgs, count: usize) -> Result<usize> {
+    let max = args
+        .max_workers
+        .or(spec.limits.max_workers)
+        .unwrap_or(count);
+    if max == 0 {
+        anyhow::bail!("--max-workers must be at least 1");
+    }
+    Ok(max)
+}
+
+pub(crate) fn run(args: ProduceArgs) -> Result<i32> {
+    let spec = load_node_file(&args.file)?;
+    let count = effective_count(&spec, &args)?;
+    let max_workers = effective_max_workers(&spec, &args, count)?;
+    let (probes, answering) = answering_providers(&spec);
+    if answering.is_empty() {
+        let details: Vec<String> = probes
+            .iter()
+            .map(|p| format!("{}: {}", p.provider, p.detail))
+            .collect();
+        anyhow::bail!("no provider is answering ({})", details.join("; "));
+    }
+    let units = plan_units(&spec, &answering, count, max_workers, &HashMap::new(), 0);
+    if args.dry_run {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "node": spec.node.name,
+                "count": count,
+                "max_workers": max_workers,
+                "providers": probes,
+                "units": units,
+            }))?
+        );
+        return Ok(0);
+    }
+    anyhow::bail!("produce launching is not wired yet; use --dry-run")
+}
