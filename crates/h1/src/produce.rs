@@ -11,6 +11,8 @@ use std::net::{TcpStream, ToSocketAddrs as _};
 use std::process::Stdio;
 use std::time::Instant;
 
+use h1_store::StateLock;
+
 use super::*;
 
 #[derive(Debug, Args)]
@@ -347,8 +349,8 @@ fn plan_units(
         let p = &answering[at];
         let seen = assigned.entry(p.name.clone()).or_insert(0);
         let model = p.models[*seen % p.models.len()].clone();
+        *seen += 1;
         if status == "ready" {
-            *seen += 1;
             ready_total += 1;
         }
         let name = format!("{}-{}", spec.node.name, index + 1);
@@ -424,5 +426,118 @@ pub(crate) fn run(args: ProduceArgs) -> Result<i32> {
         );
         return Ok(0);
     }
-    anyhow::bail!("produce launching is not wired yet; use --dry-run")
+    let state = enqueue(&spec, &answering, count, max_workers)?;
+    print_state(&state);
+    Ok(0)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RunState {
+    node: String,
+    run_id: String,
+    units: Vec<PlanUnit>,
+    updated_unix: u64,
+}
+
+fn safe_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn run_id(node: &str) -> String {
+    format!("produce-{}", safe_name(node))
+}
+
+fn state_path(node: &str) -> PathBuf {
+    session::session_dir().join(format!("produce-{}.state.json", safe_name(node)))
+}
+
+fn state_lock_path(node: &str) -> PathBuf {
+    session::session_dir().join(format!("produce-{}.state.lock", safe_name(node)))
+}
+
+fn read_state(node: &str) -> Option<RunState> {
+    let bytes = fs::read(state_path(node)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_state(state: &RunState) -> Result<()> {
+    let path = state_path(&state.node);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn running_counts(state: &RunState) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for unit in state.units.iter().filter(|u| u.status == "running") {
+        *counts.entry(unit.provider.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Record `count` new units in the run state file under the state lock.
+/// Units within caps are `ready`, the rest stay `queued` until a slot
+/// frees. The state file itself is claimed in the resources registry
+/// under the run id, so `h1 release --run produce-<node>` tears it down.
+fn enqueue(
+    spec: &NodeFile,
+    answering: &[ProviderSpec],
+    count: usize,
+    max_workers: usize,
+) -> Result<RunState> {
+    let dir = session::session_dir();
+    fs::create_dir_all(&dir)?;
+    let _lock = StateLock::acquire(
+        state_lock_path(&spec.node.name),
+        &format!("h1-produce-{}", spec.node.name),
+        Duration::from_secs(10),
+    )?;
+    let mut state = read_state(&spec.node.name).unwrap_or_else(|| RunState {
+        node: spec.node.name.clone(),
+        run_id: run_id(&spec.node.name),
+        units: Vec::new(),
+        updated_unix: 0,
+    });
+    let start_index = state.units.iter().map(|u| u.index + 1).max().unwrap_or(0);
+    let running = running_counts(&state);
+    let units = plan_units(spec, answering, count, max_workers, &running, start_index);
+    state.units.extend(units);
+    state.updated_unix = resources::now_unix();
+    write_state(&state)?;
+    let value = state_path(&state.node).display().to_string();
+    resources::transact(&dir, |items| {
+        Ok(resources::claim(
+            items,
+            resources::Kind::Tmp,
+            &value,
+            &state.run_id,
+        ))
+    })?;
+    Ok(state)
+}
+
+fn print_state(state: &RunState) {
+    for unit in &state.units {
+        println!(
+            "{} {} {} {} {}",
+            unit.status,
+            unit.name,
+            unit.provider,
+            unit.model,
+            unit.cmd.join(" ")
+        );
+    }
+    println!("state {}", state_path(&state.node).display());
 }
