@@ -6,11 +6,15 @@ mod commander;
 mod commands;
 mod conpty;
 mod control;
+mod daemon;
 mod doctor;
+mod fleet;
 mod hub;
 mod ipc;
 mod keys;
 mod lifecycle;
+mod map;
+mod mesh;
 mod observe;
 mod portcmd;
 mod relations;
@@ -20,6 +24,7 @@ mod session;
 mod signals;
 mod state;
 mod tokens;
+mod web;
 #[cfg(windows)]
 mod windows_killer;
 mod wire;
@@ -63,12 +68,17 @@ const END_OF_INPUT: &[u8] = &[0x1a, 0x0d];
     after_help = "EXAMPLES:\n  h1 run -- python3 -i\n  h1 host -r pi.jsonl -- pi\n  h1 send -e 'Hello'\n  h1 screen\n  h1 attach\n\nRecordings contain all input and output and may contain secrets."
 )]
 pub struct Cli {
+    /// Target mesh node (`local`, `omarchy`, `bourbon`, or `all`).
+    #[arg(long, global = true, value_name = "NODE|all")]
+    node: Option<String>,
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Run or manage the persistent per-node h1 daemon (owns hosted PTYs, ring buffers, and event bus).
+    Daemon(daemon::DaemonArgs),
     /// Run a command and proxy this process's input/output.
     Run(RunArgs),
     /// Host a PTY that separate h1 calls can control.
@@ -97,12 +107,18 @@ enum Commands {
     Opencode(AgentStartArgs),
     /// Start Codex hosted in an h1 session, attached to this terminal.
     Codex(AgentStartArgs),
+    /// Start Antigravity (agy) hosted in an h1 session, attached to this terminal.
+    Agy(AgentStartArgs),
+    /// Start Droid hosted in an h1 session, attached to this terminal.
+    Droid(AgentStartArgs),
     /// List the named sessions that are running.
     List(ListArgs),
     /// Show whether a session is working, asking or stalled, and its size and age.
     Status(StatusArgs),
     /// Find every agent instance on this machine (labs, Claude Code sessions including this one, Pi, opencode, codex, ...).
     Agents(agents::AgentsArgs),
+    /// Live SC2-inspired battlefield map showing command center, production houses, units, zones, edges and alerts.
+    Map(map::MapArgs),
     /// Diagnose rename/migration problems: print the registry dir in use, whether the pre-rename registries (home dir and temp dir) still hold sessions, which h1 and old-named binaries and a retired labctl are on PATH, whether the h1-orchestrator skill links resolve, whether retired lab-commander links remain, whether old-named processes are still running. Exit 1 if anything needs attention.
     Doctor(DoctorArgs),
     /// End a session: stop its program and its host.
@@ -155,6 +171,12 @@ enum Commands {
     Gc(RunFilterArgs),
     /// List the resources recorded for runs, with their age.
     Resources(RunFilterArgs),
+    /// Reconcile a declarative fleet (`h1.toml`/`h1.yaml`) to match desired state idempotently.
+    Apply(fleet::ApplyArgs),
+    /// Detect drift between a declarative fleet manifest (`h1.toml`/`h1.yaml`) and live sessions (exits non-zero on drift).
+    Drift(fleet::DriftArgs),
+    /// Tear down all managed sessions of a declarative fleet in reverse DAG order and release ports/locks.
+    Destroy(fleet::DestroyArgs),
     /// Battleplan (.bp) team commands, formerly the standalone h1 tool, now retired:
     /// check, fmt, plan, graph, up, down, vault, runs, trace.
     #[command(flatten)]
@@ -334,6 +356,12 @@ struct AdoptArgs {
     /// Host the resumed session in the background instead of attaching to it.
     #[arg(long)]
     detached: bool,
+    /// Bridge to a standalone desktop window (Hyprland/Wayland or bourbon RPC) without restarting it.
+    #[arg(long)]
+    bridge: bool,
+    /// With `--bridge` (or standalone target), send this message to the window without restarting it.
+    #[arg(long = "send", value_name = "TEXT")]
+    bridge_send: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -431,11 +459,26 @@ struct SendArgs {
     #[command(flatten)]
     connection: SocketArgs,
     /// Text to type. Exact UTF-8 bytes are sent.
-    #[arg(default_value = "", conflicts_with = "file")]
+    #[arg(default_value = "", conflicts_with_all = ["file", "stdin", "from_clipboard"])]
     text: String,
     /// Read the text to type from a file (no shell quoting, any length).
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["stdin", "from_clipboard"])]
     file: Option<PathBuf>,
+    /// Read the text to type from standard input (safe for large multi-line prompts).
+    #[arg(long, conflicts_with_all = ["file", "from_clipboard"])]
+    stdin: bool,
+    /// Read the text to type from the system clipboard (wl-paste / xclip / pbpaste / PowerShell).
+    #[arg(long = "from-clipboard", conflicts_with_all = ["file", "stdin"])]
+    from_clipboard: bool,
+    /// Wrap the payload in bracketed paste (`\x1b[200~...\x1b[201~`) so long prompts never mangle.
+    #[arg(long = "bracketed-paste", conflicts_with = "no_bracketed_paste")]
+    bracketed_paste: bool,
+    /// Disable automatic bracketed paste even when the hosted program enabled DEC mode 2004.
+    #[arg(long = "no-bracketed-paste")]
+    no_bracketed_paste: bool,
+    /// Milliseconds to let the TUI absorb pasted text before pressing Enter (default 100ms for bracketed paste).
+    #[arg(long = "settle-ms", value_name = "MS")]
+    settle_ms: Option<u64>,
     #[command(flatten)]
     typing: TypingArgs,
     /// Named key to press after the text: Enter, Esc, Down, Ctrl-C, Down*3 ... Repeatable, in order.
@@ -449,6 +492,12 @@ struct SendArgs {
     /// Append a terminal Enter key (carriage return).
     #[arg(long, short = 'e')]
     enter: bool,
+    /// Submit the prompt with Enter after settle delay (alias for `-e` with safe settle timing).
+    #[arg(long, conflicts_with = "no_submit")]
+    submit: bool,
+    /// Do not send Enter after typing/pasting, overriding `-e`.
+    #[arg(long = "no-submit")]
+    no_submit: bool,
     /// Append Ctrl-C.
     #[arg(long, short = 'c')]
     ctrl_c: bool,
@@ -595,9 +644,12 @@ struct StatusArgs {
 struct StopArgs {
     #[command(flatten)]
     connection: SocketArgs,
-    /// Seconds to wait for the host to go away.
+    /// Seconds to wait for the host to go away before escalating to force-kill.
     #[arg(long, short = 't', default_value_t = 5)]
     timeout: u64,
+    /// Immediately SIGKILL the process group and reap socket/registry without waiting.
+    #[arg(long, short = 'f')]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -608,6 +660,9 @@ struct DoctorArgs {
     /// Validate DIR as a system-one package directory and store it for later picks, then diagnose.
     #[arg(long, value_name = "DIR")]
     set_system_one: Option<PathBuf>,
+    /// Also probe remote mesh nodes (`omarchy`, `bourbon`, etc.) for reachability and daemon health.
+    #[arg(long)]
+    nodes: bool,
 }
 
 #[derive(Debug, Args)]
@@ -618,6 +673,12 @@ struct ListArgs {
     /// Also show registry entries whose host no longer answers (they are removed otherwise).
     #[arg(long)]
     all: bool,
+    /// Quiet time (ms) after which a session counts as stalled.
+    #[arg(long, default_value_t = 8000, value_name = "MS")]
+    stalled_ms: u64,
+    /// Include role and model columns in the table output.
+    #[arg(long)]
+    wide: bool,
 }
 
 #[derive(Debug, Args)]
@@ -701,8 +762,8 @@ struct OpenArgs {
 }
 
 /// Shared arguments for the builtin agent start commands (`claude`, `pi`,
-/// `opencode`, `codex`): which session name, detached or attached, where the
-/// program starts, and passthrough arguments for the program itself.
+/// `opencode`, `codex`, `agy`): which session name, detached or attached, where the
+/// program starts, optional hierarchy/model metadata, and passthrough arguments.
 #[derive(Debug, Args)]
 struct AgentStartArgs {
     /// Session name: `-n NAME` reaches it afterwards. Defaults to the agent kind (`claude`, `pi`, ...).
@@ -714,6 +775,8 @@ struct AgentStartArgs {
     /// Directory the program starts in. Defaults to this process's current directory.
     #[arg(long, value_name = "DIR")]
     cwd: Option<PathBuf>,
+    #[command(flatten)]
+    graph: GraphArgs,
     /// Arguments for the agent program. Place these after `--`.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<OsString>,
@@ -729,7 +792,25 @@ pub fn prepare_process() {
 }
 
 pub fn execute(cli: Cli) -> Result<i32> {
+    if let Some(node) = cli.node.as_deref() {
+        let local_name = mesh::local_node_name();
+        if node == "all" {
+            let raw_args: Vec<String> = env::args().skip(1).collect();
+            let sub = match &cli.command {
+                Commands::List(_) => "list",
+                Commands::Agents(_) => "agents",
+                Commands::Map(_) => "map",
+                Commands::Doctor(_) => "doctor",
+                _ => "other",
+            };
+            return mesh::run_all_nodes(sub, &raw_args);
+        } else if node != "local" && node != local_name {
+            let raw_args: Vec<String> = env::args().skip(1).collect();
+            return mesh::forward_to_node(node, &raw_args);
+        }
+    }
     match cli.command {
+        Commands::Daemon(args) => daemon::run(args),
         Commands::Run(args) => run(args),
         Commands::Host(args) => host(args),
         Commands::Send(args) => match args.lab_name.clone() {
@@ -745,10 +826,16 @@ pub fn execute(cli: Cli) -> Result<i32> {
             None => commands::screen(args),
         },
         Commands::Attach(args) => match args.agent.clone() {
-            Some(target) => adopt::run(&target, None, false),
+            Some(target) => adopt::run(&target, None, false, false, None),
             None => attach(args),
         },
-        Commands::Adopt(args) => adopt::run(&args.target, args.name.clone(), args.detached),
+        Commands::Adopt(args) => adopt::run(
+            &args.target,
+            args.name.clone(),
+            args.detached,
+            args.bridge,
+            args.bridge_send.as_deref(),
+        ),
         Commands::Foreground(args) => foreground(args),
         Commands::Socket(args) => print_default_socket(args),
         Commands::Open(args) => commands::open(args),
@@ -756,14 +843,19 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Pi(args) => agent_start::run("pi", args),
         Commands::Opencode(args) => agent_start::run("opencode", args),
         Commands::Codex(args) => agent_start::run("codex", args),
+        Commands::Agy(args) => agent_start::run("agy", args),
+        Commands::Droid(args) => agent_start::run("droid", args),
         Commands::List(args) => commands::list(args),
         Commands::Status(args) => match args.lab_name {
             Some(name) => commander::status(&name),
             None => commands::status(args),
         },
         Commands::Stop(args) => commands::stop(args),
-        Commands::Doctor(args) => doctor::run(args.fix_hints, args.set_system_one.as_deref()),
+        Commands::Doctor(args) => {
+            doctor::run(args.fix_hints, args.set_system_one.as_deref(), args.nodes)
+        }
         Commands::Agents(args) => agents::run(args),
+        Commands::Map(args) => map::run(args),
         Commands::Key(args) => commands::key(args),
         Commands::Wait(args) => match args.lab_name {
             Some(name) => commander::wait(&name, args.timeout, args.idle_ms.unwrap_or(1000)),
@@ -795,6 +887,14 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Resources(args) => list_resources(args),
         Commands::Renew(args) => commands::renew(args),
         Commands::Recover(args) => commands::recover(args),
+        Commands::Apply(args) => fleet::apply(args),
+        Commands::Drift(args) => fleet::drift(args),
+        Commands::Destroy(args) => fleet::destroy(args),
+        Commands::Battleplan(crate::battleplan::cli::Cmd::Plan(ref plan_args))
+            if fleet::is_fleet_plan(plan_args) =>
+        {
+            fleet::plan(plan_args)
+        }
         Commands::Battleplan(cmd) => Ok(crate::battleplan::cli::run(cmd)),
     }
 }
@@ -1128,6 +1228,7 @@ fn host(mut args: HostArgs) -> Result<i32> {
     let socket = args.target.path()?;
     let recorder = create_recorder(&args.terminal, &args.command)?;
     let (pty, writer) = open_pty(&args.terminal, &args.command)?;
+    let child_pid = pty.child.process_id();
     let resizer = pty.resizer();
     let killer = pty.killer()?;
     let parser = Arc::new(Mutex::new(vt100::Parser::new(
@@ -1182,6 +1283,8 @@ fn host(mut args: HostArgs) -> Result<i32> {
                 .map(|(name, _value)| name.clone())
                 .filter(|name| name != "H1_SELF")
                 .collect(),
+            child_pid,
+            daemon: false,
         })?),
         None => None,
     };
@@ -1189,7 +1292,16 @@ fn host(mut args: HostArgs) -> Result<i32> {
     let shared = Arc::new(control::HostShared {
         writer: writer.clone(),
         hub: Arc::new(crate::hub::Hub::new()),
+        global_hub: None,
         parser: parser.clone(),
+        ring: control::HostShared::new_ring(),
+        attach_subs: Mutex::new(Vec::new()),
+        output_notify: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
+        guard_config: Mutex::new(None),
+        guard_runtime: Mutex::new(control::GuardRuntime {
+            active_model: args.graph.model.clone(),
+            ..Default::default()
+        }),
         resizer,
         recorder: recorder.clone(),
         stopped: stopped.clone(),
@@ -1199,6 +1311,8 @@ fn host(mut args: HostArgs) -> Result<i32> {
         }),
         exit_code: Mutex::new(None),
         killer: Mutex::new(killer),
+        child_pid,
+        daemon_managed: false,
         info: control::HostInfo {
             name: args.target.name.clone(),
             title: args.title.clone(),
@@ -1278,7 +1392,7 @@ fn host(mut args: HostArgs) -> Result<i32> {
     // A title given with --title is not replaced by the one the hosted program sets.
     let mut title_filter = (args.stdio && args.title.is_some()).then(conpty::TitleFilter::default);
     let code = pty.pump(handshake_input(&writer), |bytes| {
-        shared.note_output(bytes.len());
+        shared.note_output(bytes);
         parser.lock().unwrap().process(bytes);
         if args.stdio {
             match title_filter.as_mut() {
@@ -1295,12 +1409,15 @@ fn host(mut args: HostArgs) -> Result<i32> {
 
     let code = record_exit(recorder, code)?;
     *shared.exit_code.lock().unwrap() = Some(code);
+    shared.notify_state_change();
     observe::finish(&shared, code);
     // Keep answering for a moment so that a `wait` or `status` can read the final screen and the exit code.
-    thread::sleep(Duration::from_millis(300));
+    thread::sleep(Duration::from_millis(120));
     stopped.store(true, Ordering::Release);
+    shared.notify_state_change();
     shared.hub.close();
     let _ = listener_thread.join();
+    let _ = fs::remove_file(&socket);
     Ok(code)
 }
 
@@ -1530,31 +1647,63 @@ fn open_terminal_impl(exe: &Path, argv: &[String], terminal: Option<&str>) -> Re
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+fn linux_terminal_prefix(program: &str) -> &'static [&'static str] {
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    match base {
+        "xdg-terminal-exec" => &[],
+        "gnome-terminal" | "kitty" => &["--"],
+        "wezterm" => &["start", "--"],
+        _ => &["-e"],
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn open_terminal_impl(exe: &Path, argv: &[String], terminal: Option<&str>) -> Result<()> {
     if let Some(terminal) = terminal {
         Command::new(terminal)
-            .arg("-e")
+            .args(linux_terminal_prefix(terminal))
             .arg(exe)
             .args(argv)
             .spawn()
             .with_context(|| format!("failed to open terminal {terminal}"))?;
         return Ok(());
     }
-    let candidates: &[(&str, &[&str])] = &[
-        ("x-terminal-emulator", &["-e"]),
-        ("gnome-terminal", &["--"]),
-        ("konsole", &["-e"]),
-        ("xterm", &["-e"]),
-    ];
-    for (program, prefix) in candidates {
+    let env_terminal = env::var("TERMINAL").ok().filter(|v| !v.trim().is_empty());
+    let mut candidates: Vec<&str> = Vec::with_capacity(11);
+    if let Some(term) = env_terminal.as_deref() {
+        candidates.push(term);
+    }
+    for program in [
+        "xdg-terminal-exec",
+        "ghostty",
+        "kitty",
+        "alacritty",
+        "foot",
+        "wezterm",
+        "x-terminal-emulator",
+        "gnome-terminal",
+        "konsole",
+        "xterm",
+    ] {
+        if !candidates.contains(&program) {
+            candidates.push(program);
+        }
+    }
+    for program in candidates {
         let mut command = Command::new(program);
-        command.args(*prefix).arg(exe).args(argv);
+        command
+            .args(linux_terminal_prefix(program))
+            .arg(exe)
+            .args(argv);
         if command.spawn().is_ok() {
             return Ok(());
         }
     }
     Err(anyhow!(
-        "failed to find a terminal emulator for foreground attach"
+        "failed to find a terminal emulator for foreground attach (checked $TERMINAL and common Linux terminals)"
     ))
 }
 
@@ -1617,7 +1766,12 @@ fn attach(args: AttachArgs) -> Result<i32> {
     let mut stdout = io::stdout().lock();
     let mut last_screen = String::new();
     let mut size = sync_attached_size(&socket, None);
-    render_attached_screen(&socket, &mut stdout, &mut last_screen)?;
+
+    // Prefer zero-latency push `attach_stream` (with instant replay); fall back to `screen_ansi` polling on older hosts.
+    let stream_conn = open_attach_stream(&socket).ok();
+    if stream_conn.is_none() {
+        render_attached_screen(&socket, &mut stdout, &mut last_screen)?;
+    }
 
     let input_thread = thread::spawn(move || -> Result<()> {
         let mut stdin = io::stdin().lock();
@@ -1646,23 +1800,100 @@ fn attach(args: AttachArgs) -> Result<i32> {
         Ok(())
     });
 
-    while !stopped.load(Ordering::Acquire) {
-        size = sync_attached_size(&socket, size);
-        if let Err(error) = render_attached_screen(&socket, &mut stdout, &mut last_screen) {
-            stopped.store(true, Ordering::Release);
-            if !last_screen.is_empty() {
-                writeln!(stdout)?;
-            }
-            eprintln!("detached: {error:#}");
-            break;
+    if let Some((stream, replay)) = stream_conn {
+        use base64::Engine as _;
+        if !replay.is_empty() {
+            write!(stdout, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[2J")?;
+            stdout.write_all(&replay)?;
+            write!(stdout, "\x1b[?2026l")?;
+            stdout.flush()?;
         }
-        thread::sleep(interval);
+        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(&stream);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
+                            continue;
+                        };
+                        if val.get("frame").and_then(Value::as_str) == Some("end") {
+                            break;
+                        }
+                        if let Some(b64) = val.get("data_b64").and_then(Value::as_str)
+                            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+                            && tx.send(Some(bytes)).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(None);
+        });
+        while !stopped.load(Ordering::Acquire) {
+            size = sync_attached_size(&socket, size);
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Some(bytes)) => {
+                    stdout.write_all(&bytes)?;
+                    stdout.flush()?;
+                }
+                Ok(None) => {
+                    stopped.store(true, Ordering::Release);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    stopped.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        }
+    } else {
+        while !stopped.load(Ordering::Acquire) {
+            size = sync_attached_size(&socket, size);
+            if let Err(error) = render_attached_screen(&socket, &mut stdout, &mut last_screen) {
+                stopped.store(true, Ordering::Release);
+                if !last_screen.is_empty() {
+                    writeln!(stdout)?;
+                }
+                eprintln!("detached: {error:#}");
+                break;
+            }
+            thread::sleep(interval);
+        }
     }
     stopped.store(true, Ordering::Release);
     if input_thread.is_finished() {
         input_thread.join().unwrap()?;
     }
     Ok(0)
+}
+
+fn open_attach_stream(socket: &Path) -> Result<(ipc::Stream, Vec<u8>)> {
+    use base64::Engine as _;
+    let stream = ipc::connect(socket)?;
+    let mut msg = serde_json::to_vec(&json!({ "op": "attach_stream" }))?;
+    msg.push(b'\n');
+    (&stream).write_all(&msg)?;
+    (&stream).flush()?;
+    let mut reader = BufReader::new(&stream);
+    let mut handshake = String::new();
+    reader.read_line(&mut handshake)?;
+    let val: Value = serde_json::from_str(handshake.trim())?;
+    if val.get("ok").and_then(Value::as_bool) != Some(true)
+        || val.get("stream").and_then(Value::as_bool) != Some(true)
+    {
+        anyhow::bail!("attach_stream not supported");
+    }
+    let replay = val
+        .get("replay_b64")
+        .and_then(Value::as_str)
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .unwrap_or_default();
+    Ok((stream, replay))
 }
 
 /// Resizes the hosted PTY to this terminal's size when it changed, so the child lays itself out for

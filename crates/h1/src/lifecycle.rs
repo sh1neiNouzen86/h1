@@ -84,6 +84,21 @@ pub(crate) struct GuardArgs {
     /// A session whose log says done and whose screen has no open todo is finished (and left alone) after this much idle time.
     #[arg(long, default_value = "10m", value_name = "TIME", value_parser = parse_duration)]
     ttl: Duration,
+    /// Soft context ceiling percentage (e.g. 60) that triggers a daemon-native write-first nudge when 0 edits are detected.
+    #[arg(long = "soft-ctx-pct", value_name = "PCT")]
+    soft_ctx_pct: Option<f32>,
+    /// Hard context ceiling percentage (e.g. 75) that triggers `--on-breach` inside the daemon.
+    #[arg(long = "max-ctx-pct", value_name = "PCT")]
+    max_ctx_pct: Option<f32>,
+    /// Zero-diff duration (e.g. 5m, 30s) before daemon-native write-first nudge.
+    #[arg(long = "zero-diff-limit", value_name = "TIME", value_parser = parse_duration)]
+    zero_diff_limit: Option<Duration>,
+    /// Fallback model(s) for daemon-native failover (repeatable, in priority order).
+    #[arg(long = "fallback-model", value_name = "MODEL")]
+    fallback_models: Vec<String>,
+    /// Action on hard threshold breach inside the daemon: nudge | renew | failover | stop.
+    #[arg(long = "on-breach", value_name = "ACTION")]
+    on_breach: Option<String>,
 }
 
 /// Parses `10s`, `5m`, `2h` or plain seconds.
@@ -136,6 +151,58 @@ pub(crate) fn reap(args: ReapArgs) -> Result<i32> {
 }
 
 pub(crate) fn guard(args: GuardArgs) -> Result<i32> {
+    // If daemon-native guard parameters are provided, attach the guard directly inside each
+    // targeted session/daemon so it evaluates continuously in milliseconds without CLI polling!
+    if args.soft_ctx_pct.is_some()
+        || args.max_ctx_pct.is_some()
+        || args.zero_diff_limit.is_some()
+        || !args.fallback_models.is_empty()
+        || args.on_breach.is_some()
+    {
+        check_scope(&args.scope)?;
+        let entries = scoped_entries(&args.scope)?;
+        if entries.is_empty() {
+            println!("no sessions in scope");
+            return Ok(0);
+        }
+        let on_breach = args.on_breach.clone().unwrap_or_else(|| {
+            if !args.fallback_models.is_empty() {
+                "failover".to_owned()
+            } else {
+                "renew".to_owned()
+            }
+        });
+        if !matches!(on_breach.as_str(), "nudge" | "renew" | "failover" | "stop") {
+            return Err(anyhow!(
+                "invalid --on-breach {on_breach:?}; choose from nudge, renew, failover, stop"
+            ));
+        }
+        let config = crate::wire::GuardConfig {
+            stall_limit_ms: Some(args.stall_limit.as_millis() as u64),
+            spin_limit_ms: args.spin_limit.map(|d| d.as_millis() as u64),
+            soft_ctx_pct: args.soft_ctx_pct,
+            max_ctx_pct: args.max_ctx_pct,
+            zero_diff_limit_ms: args.zero_diff_limit.map(|d| d.as_millis() as u64),
+            max_restarts: Some(args.max_attempts),
+            fallback_models: args.fallback_models.clone(),
+            on_breach,
+            nudge_text: None,
+        };
+        let req = serde_json::to_value(crate::wire::Request::GuardSet { config })?;
+        for entry in &entries {
+            if args.scope.dry_run {
+                println!("would attach daemon guard to {}", entry.name);
+            } else {
+                request_with_timeout(
+                    Path::new(&entry.socket),
+                    req.clone(),
+                    Duration::from_millis(1500),
+                )?;
+                println!("attached daemon guard to {}", entry.name);
+            }
+        }
+        return Ok(0);
+    }
     let policy = Policy {
         ttl: args.ttl,
         stall_limit: args.stall_limit,

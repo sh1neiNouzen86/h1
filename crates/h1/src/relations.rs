@@ -59,7 +59,25 @@ pub(crate) struct RelationGraphArgs {
 #[derive(Debug, Args)]
 pub(crate) struct EventArgs {
     #[command(subcommand)]
-    pub action: EventAction,
+    pub action: Option<EventAction>,
+    /// Shorthand for `h1 event subscribe --all` (streams NDJSON events over persistent push socket).
+    #[arg(long)]
+    pub stream: bool,
+    /// Session to follow when using `--stream`. Repeatable.
+    #[arg(long, short = 'n', value_name = "APP")]
+    pub names: Vec<String>,
+    /// Only these kinds when using `--stream`, comma separated.
+    #[arg(long, value_name = "K,K", value_delimiter = ',', value_parser = parse_event_kind)]
+    pub kind: Vec<EventKind>,
+    /// Do not replay the last event of each session first (with `--stream`).
+    #[arg(long)]
+    pub no_replay: bool,
+    /// Exit after printing this many events (with `--stream`).
+    #[arg(long, value_name = "N")]
+    pub count: Option<usize>,
+    /// Give up after this many milliseconds (with `--stream`).
+    #[arg(long = "timeout-ms", value_name = "MS")]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -98,7 +116,7 @@ fn parse_kind(text: &str) -> std::result::Result<RelationKind, String> {
 
 fn parse_event_kind(text: &str) -> std::result::Result<EventKind, String> {
     serde_json::from_value(Value::String(text.to_owned())).map_err(|_| {
-        format!("unknown event kind {text:?}; choose from started, asking, stalled, idle, exited, closed, relation_ended")
+        format!("unknown event kind {text:?}; choose from started, working, asking, stalled, idle, ctx_high, done, guard_nudge, guard_failover, exited, closed, relation_ended")
     })
 }
 
@@ -145,20 +163,46 @@ pub(crate) fn run_relation(args: RelationArgs) -> Result<i32> {
 }
 
 pub(crate) fn run_event(args: EventArgs) -> Result<i32> {
-    let EventAction::Subscribe(args) = args.action;
-    let (sockets, strict) = if args.all {
-        let sockets = session::entries()
+    let sub = match args.action {
+        Some(EventAction::Subscribe(sub)) => sub,
+        None if args.stream => EventSubscribeArgs {
+            all: args.names.is_empty(),
+            names: args.names,
+            kind: args.kind,
+            no_replay: args.no_replay,
+            count: args.count,
+            timeout_ms: args.timeout_ms,
+        },
+        None => {
+            return Err(anyhow!(
+                "use `h1 event --stream` or `h1 event subscribe (--all | -n APP)`"
+            ));
+        }
+    };
+    let (sockets, strict) = if sub.all {
+        // When the persistent per-node daemon is running, subscribe directly to daemon.sock
+        // for zero-overhead single-socket push fanout across all sessions (including newly spawned ones).
+        let mut sockets: Vec<PathBuf> = session::entries()
             .into_iter()
+            .filter(|entry| !entry.daemon)
             .map(|entry| PathBuf::from(entry.socket))
             .collect();
+        if daemon::is_running() {
+            sockets.push(session::daemon_socket());
+        } else {
+            sockets = session::entries()
+                .into_iter()
+                .map(|entry| PathBuf::from(entry.socket))
+                .collect();
+        }
         (sockets, false)
-    } else if args.names.is_empty() {
+    } else if sub.names.is_empty() {
         let name = env::var("H1_NAME")
             .or_else(|_| env::var("H1_SELF"))
             .map_err(|_| anyhow!("event subscribe needs -n APP or --all"))?;
         (vec![session::socket_for(&name)?], true)
     } else {
-        let sockets = args
+        let sockets = sub
             .names
             .iter()
             .map(|name| session::socket_for(name))
@@ -166,10 +210,10 @@ pub(crate) fn run_event(args: EventArgs) -> Result<i32> {
         (sockets, true)
     };
     let request = Request::EventSubscribe {
-        kinds: args.kind,
-        replay: !args.no_replay,
+        kinds: sub.kind,
+        replay: !sub.no_replay,
     };
-    crate::signals::stream_many(sockets, request, args.count, args.timeout_ms, strict)?;
+    crate::signals::stream_many(sockets, request, sub.count, sub.timeout_ms, strict)?;
     Ok(0)
 }
 
@@ -204,22 +248,42 @@ fn send_edge(edge: &Edge, add: bool) -> Result<()> {
 }
 
 fn host_edges(socket: &Path) -> Result<Vec<Edge>> {
-    let response = request(socket, serde_json::to_value(Request::RelationList)?)?;
+    let response = commands::request_with_timeout(
+        socket,
+        serde_json::to_value(Request::RelationList)?,
+        Duration::from_millis(1500),
+    )?;
     Ok(serde_json::from_value(
         response.get("edges").cloned().unwrap_or(Value::Null),
     )?)
 }
 
 /// Edges of every running session (deduplicated, sorted) and the session names.
-fn all_edges() -> (Vec<Edge>, Vec<String>) {
+pub(crate) fn all_edges() -> (Vec<Edge>, Vec<String>) {
+    let entries = session::entries();
+    let results: Vec<(String, Result<Vec<Edge>>)> = thread::scope(|scope| {
+        let handles: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                scope.spawn(move || {
+                    let found = host_edges(Path::new(&entry.socket));
+                    (entry.name, found)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
     let mut edges = BTreeSet::new();
     let mut apps = Vec::new();
-    for entry in session::entries() {
-        if let Ok(found) = host_edges(Path::new(&entry.socket)) {
+    for (name, found) in results {
+        if let Ok(found) = found {
             for edge in found {
                 edges.insert((edge.from, kind_name(edge.kind), edge.to, edge.cascade));
             }
-            apps.push(entry.name);
+            apps.push(name);
         }
     }
     let edges = edges

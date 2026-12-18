@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 /// Every subcommand, as listed by `h1 --help` (the `help` pseudo-command
 /// prints the same texts and is not listed separately).
 const SUBCOMMANDS: &[&str] = &[
+    "daemon",
     "run",
     "host",
     "send",
@@ -22,9 +23,12 @@ const SUBCOMMANDS: &[&str] = &[
     "pi",
     "opencode",
     "codex",
+    "agy",
+    "droid",
     "list",
     "status",
     "agents",
+    "map",
     "doctor",
     "stop",
     "key",
@@ -41,6 +45,10 @@ const SUBCOMMANDS: &[&str] = &[
     "release",
     "gc",
     "resources",
+    "plan",
+    "apply",
+    "drift",
+    "destroy",
 ];
 
 fn binary() -> &'static str {

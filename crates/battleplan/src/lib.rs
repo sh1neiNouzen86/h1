@@ -20,6 +20,7 @@ pub mod cli;
 pub mod diag;
 pub mod envfile;
 pub mod expand;
+pub mod fleet;
 pub mod fmt;
 pub mod hooks;
 pub mod journal;

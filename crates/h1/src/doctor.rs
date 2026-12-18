@@ -628,7 +628,7 @@ fn resolved_link_target(link: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn run(fix_hints: bool, set_system_one: Option<&Path>) -> Result<i32> {
+pub fn run(fix_hints: bool, set_system_one: Option<&Path>, check_nodes: bool) -> Result<i32> {
     if let Some(dir) = set_system_one {
         crate::battleplan::pick::store_system_one_dir(dir)?;
         println!("system-one: stored {}", dir.display());
@@ -646,7 +646,7 @@ pub fn run(fix_hints: bool, set_system_one: Option<&Path>) -> Result<i32> {
         .map(|path| env::split_paths(&path).collect())
         .unwrap_or_default();
     let system_one_lines = crate::battleplan::pick::doctor_report(None);
-    let report = diagnose_inner(Sources {
+    let mut report = diagnose_inner(Sources {
         registry_dir: &crate::session::session_dir(),
         home: &home,
         temp_dir: &env::temp_dir(),
@@ -655,9 +655,66 @@ pub fn run(fix_hints: bool, set_system_one: Option<&Path>) -> Result<i32> {
         fix_hints,
         system_one_lines: &system_one_lines,
     });
+
+    // Daemon & socket permission health checks (0600 on Unix).
+    let daemon_sock = crate::session::daemon_socket();
+    let mut extra_lines = Vec::new();
+    match crate::commands::request_with_timeout(
+        &daemon_sock,
+        serde_json::json!({ "op": "daemon_status" }),
+        Duration::from_millis(400),
+    ) {
+        Ok(resp) => {
+            let mode = resp
+                .get("socket_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ok");
+            extra_lines.push(format!(
+                "h1 daemon: running (pid {}, sessions {}, socket {} mode {})",
+                resp["pid"],
+                resp["session_count"],
+                daemon_sock.display(),
+                mode
+            ));
+            #[cfg(unix)]
+            if mode != "0600" && mode != "ok" {
+                report.attention = true;
+                extra_lines.push(format!(
+                    "warning: daemon socket {} has mode {mode} (expected 0600)",
+                    daemon_sock.display()
+                ));
+            }
+        }
+        Err(_) => {
+            extra_lines.push(format!(
+                "h1 daemon: not running (socket {}; optional: run `h1 daemon start`)",
+                daemon_sock.display()
+            ));
+        }
+    }
+    if check_nodes {
+        for (node, ok, detail) in crate::mesh::probe_remote_nodes() {
+            extra_lines.push(format!("remote node {node}: {detail}"));
+            if !ok {
+                report.attention = true;
+            }
+        }
+    }
+
+    // Print base lines (insert extra diagnostics right before the final `doctor: ok|attention` verdict).
+    let last_verdict = report.lines.pop();
     for line in &report.lines {
         println!("{line}");
     }
+    for line in &extra_lines {
+        println!("{line}");
+    }
+    let verdict = if report.attention {
+        "doctor: attention needed"
+    } else {
+        last_verdict.as_deref().unwrap_or("doctor: ok")
+    };
+    println!("{verdict}");
     Ok(if report.attention { 1 } else { 0 })
 }
 

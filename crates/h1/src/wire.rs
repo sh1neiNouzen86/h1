@@ -38,12 +38,22 @@ pub enum EventKind {
     /// The host is up and the program running (emitted once to subscribers present at start, and
     /// to any later subscriber as a first replay of current state).
     Started,
+    /// Active output arrived; the program is working.
+    Working,
     /// The screen shows a dialog waiting for a person (`state::State::Asking`).
     Asking,
     /// No output for the stalled threshold (`state::State::Stalled`).
     Stalled,
     /// Back to quiet, not asking: the program finished a turn.
     Idle,
+    /// Context window utilization crossed soft/hard ceiling threshold.
+    CtxHigh,
+    /// Session reported completion (`LAB-DONE` / `DONE` with no open todos).
+    Done,
+    /// Daemon-native guard injected a write-first nudge.
+    GuardNudge,
+    /// Daemon-native guard triggered renew/failover/stop on hard threshold breach.
+    GuardFailover,
     /// The hosted program ended (detail: `exit_code`).
     Exited,
     /// The host is closing (after `exited`, or by `stop`/`close`); last event of a session.
@@ -80,6 +90,15 @@ pub struct Signal {
     /// Receiving session; set by the receiving host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// Correlation ID for low-latency `request/reply` round-trips (`--corr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corr: Option<String>,
+    /// Optional explicit reply target session name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// When true, the receiving host also injects a compact prompt line into the session PTY.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inject_pty: bool,
     #[serde(default)]
     pub data: Value,
     #[serde(default)]
@@ -88,8 +107,64 @@ pub struct Signal {
     pub seq: u64,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn default_type() -> String {
     "json".to_owned()
+}
+
+/// Daemon-native auto-healing guard configuration attached to a hosted session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardConfig {
+    /// Quiet duration (ms) before stall breach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_limit_ms: Option<u64>,
+    /// Working with zero file edits duration (ms) before hard spin breach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spin_limit_ms: Option<u64>,
+    /// Soft context ceiling (e.g. 60.0%) triggering write-first nudge when 0 edits detected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_ctx_pct: Option<f32>,
+    /// Hard context ceiling (e.g. 75.0%) triggering `on_breach` (`renew` / `failover` / `stop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ctx_pct: Option<f32>,
+    /// Zero-diff duration (ms) triggering write-first soft nudge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_diff_limit_ms: Option<u64>,
+    /// Maximum automatic restarts / failovers before stopping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_restarts: Option<u32>,
+    /// Ordered fallback models for automatic failover (`on_breach = "failover"`).
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
+    /// Action on hard threshold breach: `"nudge" | "renew" | "failover" | "stop"`.
+    #[serde(default = "default_on_breach")]
+    pub on_breach: String,
+    /// Optional custom write-first nudge message injected into the session PTY.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge_text: Option<String>,
+}
+
+fn default_on_breach() -> String {
+    "nudge".to_owned()
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            stall_limit_ms: None,
+            spin_limit_ms: None,
+            soft_ctx_pct: Some(60.0),
+            max_ctx_pct: Some(75.0),
+            zero_diff_limit_ms: None,
+            max_restarts: Some(3),
+            fallback_models: Vec::new(),
+            on_breach: default_on_breach(),
+            nudge_text: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -149,7 +224,13 @@ pub enum Request {
         names: Vec<String>,
         #[serde(default)]
         types: Vec<String>,
+        #[serde(default)]
+        corr: Option<String>,
     },
+    /// Attach or update a daemon-native auto-healing guard on this session.
+    GuardSet { config: GuardConfig },
+    /// Read the active daemon-native guard config and runtime counters.
+    GuardGet,
     /// Stream events about this host (streaming). Empty `kinds` matches all.
     EventSubscribe {
         #[serde(default)]

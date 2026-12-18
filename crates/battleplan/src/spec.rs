@@ -181,6 +181,18 @@ pub struct Pool {
     pub min: u32,
     pub max: Option<u32>,
     pub idle_ttl: Option<String>,
+    /// SC2-inspired production house class (`Barracks`, `Robotics`, `Starport`, `Nexus`, `Supply`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facility: Option<String>,
+    /// Default rally zone / milestone target where spawned units deploy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rally: Option<String>,
+    /// Quota tier (`local`, `managed`, `scarce-gas`, `burst-free`, `unlimited`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<String>,
+    /// Battlefield zone where this production house sits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
     pub constraints: serde_json::Value,
     pub line: u32,
 }

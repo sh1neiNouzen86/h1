@@ -200,6 +200,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -822,6 +823,7 @@ name = "h1"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "battleplan",
  "clap",
  "crossterm",
@@ -830,12 +832,14 @@ dependencies = [
  "h1-store",
  "h1-tokens",
  "interprocess",
+ "libc",
  "portable-pty",
  "regex",
  "rpassword",
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "vt100",
  "widestring",
  "windows-sys",

@@ -7,6 +7,11 @@
 //! Every connection has its own thread, so a `wait` that blocks for minutes never delays a `send`
 //! or a `screen` from another caller.
 
+use std::collections::VecDeque;
+use std::sync::Condvar;
+
+use base64::Engine as _;
+
 use super::*;
 use state::WaitSpec;
 
@@ -14,8 +19,47 @@ use state::WaitSpec;
 /// script from exhausting threads.
 const MAX_HANDLERS: usize = 64;
 
-/// How often a blocked `wait` looks at the screen.
+/// Bounded per-session PTY output ring buffer (256 KiB) for instant re-attach replay.
+const OUTPUT_RING_CAP: usize = 256 * 1024;
+
+/// How often a blocked `wait` wakes to re-check idle deadlines when no output arrives.
 const WAIT_POLL: Duration = Duration::from_millis(20);
+
+pub(crate) struct OutputRing {
+    buf: VecDeque<u8>,
+    cap: usize,
+}
+
+impl OutputRing {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            buf: VecDeque::with_capacity(cap.min(16 * 1024)),
+            cap,
+        }
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        if bytes.len() >= self.cap {
+            self.buf.clear();
+            self.buf
+                .extend(&bytes[bytes.len().saturating_sub(self.cap)..]);
+            return;
+        }
+        let overflow = (self.buf.len() + bytes.len()).saturating_sub(self.cap);
+        if overflow > 0 {
+            self.buf.drain(..overflow);
+        }
+        self.buf.extend(bytes);
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.buf.len());
+        let (a, b) = self.buf.as_slices();
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+        out
+    }
+}
 
 pub(crate) struct Activity {
     pub last_output: Instant,
@@ -31,16 +75,34 @@ pub(crate) struct HostInfo {
     pub pid: u32,
 }
 
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub(crate) struct GuardRuntime {
+    pub soft_nudges: u32,
+    pub failovers: u32,
+    pub last_ctx_pct: Option<f32>,
+    pub active_model: Option<String>,
+    pub last_breach: Option<String>,
+}
+
 pub(crate) struct HostShared {
     pub writer: SharedWriter,
     pub hub: Arc<crate::hub::Hub>,
+    /// Optional daemon-wide hub so events & signals also fan out to daemon subscribers.
+    pub global_hub: Option<Arc<crate::hub::Hub>>,
     pub parser: Arc<Mutex<vt100::Parser>>,
+    pub ring: Mutex<OutputRing>,
+    pub attach_subs: Mutex<Vec<mpsc::Sender<Vec<u8>>>>,
+    pub output_notify: Arc<(Mutex<u64>, Condvar)>,
+    pub guard_config: Mutex<Option<crate::wire::GuardConfig>>,
+    pub guard_runtime: Mutex<GuardRuntime>,
     pub resizer: Resizer,
     pub recorder: Option<Arc<Mutex<Recorder>>>,
     pub stopped: Arc<AtomicBool>,
     pub activity: Mutex<Activity>,
     pub exit_code: Mutex<Option<i32>>,
     pub killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
+    pub child_pid: Option<u32>,
+    pub daemon_managed: bool,
     pub info: HostInfo,
     pub started: Instant,
     pub handlers: AtomicUsize,
@@ -125,11 +187,37 @@ pub(crate) fn watch_input(shared: &Arc<HostShared>, data: &[u8]) {
 }
 
 impl HostShared {
+    pub(crate) fn new_ring() -> Mutex<OutputRing> {
+        Mutex::new(OutputRing::new(OUTPUT_RING_CAP))
+    }
+
     /// Called for every chunk the hosted program writes.
-    pub fn note_output(&self, bytes: usize) {
-        let mut activity = self.activity.lock().unwrap();
-        activity.last_output = Instant::now();
-        activity.bytes += bytes as u64;
+    pub fn note_output(&self, bytes: &[u8]) {
+        {
+            let mut activity = self.activity.lock().unwrap();
+            activity.last_output = Instant::now();
+            activity.bytes += bytes.len() as u64;
+        }
+        self.ring.lock().unwrap().push(bytes);
+        {
+            let mut subs = self.attach_subs.lock().unwrap();
+            if !subs.is_empty() {
+                let chunk = bytes.to_vec();
+                subs.retain(|tx| tx.send(chunk.clone()).is_ok());
+            }
+        }
+        let (lock, cvar) = &*self.output_notify;
+        let mut seq = lock.lock().unwrap();
+        *seq = seq.wrapping_add(1);
+        cvar.notify_all();
+    }
+
+    /// Wake any waiters/observers on exit or stop.
+    pub fn notify_state_change(&self) {
+        let (lock, cvar) = &*self.output_notify;
+        let mut seq = lock.lock().unwrap();
+        *seq = seq.wrapping_add(1);
+        cvar.notify_all();
     }
 
     pub(crate) fn quiet_ms(&self) -> u64 {
@@ -141,9 +229,86 @@ impl HostShared {
             .as_millis() as u64
     }
 
-    fn exit_code(&self) -> Option<i32> {
+    pub(crate) fn exit_code(&self) -> Option<i32> {
         *self.exit_code.lock().unwrap()
     }
+
+    pub(crate) fn emit_event(
+        &self,
+        app: &str,
+        kind: crate::wire::EventKind,
+        detail: Option<Value>,
+    ) {
+        let ev = self.hub.emit_event(app, kind, detail);
+        if let Some(global) = &self.global_hub {
+            global.fanout_event(ev);
+        }
+    }
+}
+
+/// Returns true when `pid` is no longer a live process (missing, or Linux zombie `Z`).
+pub(crate) fn process_is_dead(pid: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat_path = format!("/proc/{pid}/stat");
+        match std::fs::read_to_string(&stat_path) {
+            Ok(stat) => {
+                // Format: `pid (comm) state ...`; find the last `)` to skip spaces in comm.
+                if let Some(after) = stat.rsplit_once(')').map(|(_, r)| r.trim_start())
+                    && let Some(state) = after.chars().next()
+                    && matches!(state, 'Z' | 'X' | 'x')
+                {
+                    return true;
+                }
+                false
+            }
+            Err(_) => true,
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+    #[cfg(windows)]
+    {
+        // Best-effort check via tasklist; if not found, treat as dead.
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|out| !String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
+            .unwrap_or(true)
+    }
+}
+
+/// Send signal to a process group (and direct PID) on Unix.
+#[cfg(unix)]
+pub(crate) fn signal_process_group(pid: u32, sig: i32) {
+    if pid == 0 {
+        return;
+    }
+    let pid_t = pid as libc::pid_t;
+    unsafe {
+        let pgid = libc::getpgid(pid_t);
+        if pgid > 1 && pgid != libc::getpgrp() {
+            let _ = libc::kill(-pgid, sig);
+        }
+        let _ = libc::kill(pid_t, sig);
+    }
+}
+
+/// Kill process tree for a PID on Windows.
+#[cfg(windows)]
+pub(crate) fn kill_pid_tree_force(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output();
 }
 
 fn ok() -> Value {
@@ -193,11 +358,22 @@ fn handle_control(stream: ipc::Stream, shared: &Arc<HostShared>) -> Result<()> {
         Ok(value) => value,
         Err(error) => return reply(&stream, &failure(format!("invalid request: {error}"))),
     };
+    handle_control_value(stream, shared, value)
+}
+
+pub(crate) fn handle_control_value(
+    stream: ipc::Stream,
+    shared: &Arc<HostShared>,
+    value: Value,
+) -> Result<()> {
     let op = value
         .get("op")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    if op == "attach_stream" {
+        return handle_attach_stream(stream, shared);
+    }
     // Wire ops (signals/events/relations) are tried through `wire::Request` before
     // `dispatch` answers "unknown operation" (see the wire contract header).
     if matches!(
@@ -205,6 +381,8 @@ fn handle_control(stream: ipc::Stream, shared: &Arc<HostShared>) -> Result<()> {
         "signal_emit"
             | "signal_listen"
             | "event_subscribe"
+            | "guard_set"
+            | "guard_get"
             | "relation_add"
             | "relation_remove"
             | "relation_list"
@@ -219,6 +397,43 @@ fn handle_control(stream: ipc::Stream, shared: &Arc<HostShared>) -> Result<()> {
         return handle_wire(stream, shared, request);
     }
     reply(&stream, &dispatch(&value, shared))
+}
+
+/// Push-based attach stream: replays the current formatted screen immediately, then streams every
+/// raw PTY output chunk in base64 as it arrives (zero polling, instant re-attach).
+fn handle_attach_stream(stream: ipc::Stream, shared: &Arc<HostShared>) -> Result<()> {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    shared.attach_subs.lock().unwrap().push(tx);
+    let replay_ansi = op_screen_ansi(shared)
+        .get("screen")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .as_bytes()
+        .to_vec();
+    let replay_b64 = base64::engine::general_purpose::STANDARD.encode(&replay_ansi);
+    reply(
+        &stream,
+        &json!({ "ok": true, "stream": true, "replay_b64": replay_b64 }),
+    )?;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(chunk) => {
+                let data_b64 = base64::engine::general_purpose::STANDARD.encode(&chunk);
+                let frame = json!({ "frame": "output", "data_b64": data_b64 });
+                if reply(&stream, &frame).is_err() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if shared.stopped.load(Ordering::Acquire) || shared.exit_code().is_some() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let _ = reply(&stream, &json!({ "frame": "end" }));
+    Ok(())
 }
 
 pub(crate) fn response_value(response: crate::wire::Response) -> Value {
@@ -257,7 +472,36 @@ fn handle_wire(
             signal.to = shared.info.name.clone();
             signal.ts_ms = crate::hub::now_ms();
             signal.seq = shared.hub.next_seq();
-            let delivered = shared.hub.deliver_signal(&signal);
+            let mut delivered = shared.hub.deliver_signal(&signal);
+            if let Some(global) = &shared.global_hub {
+                delivered += global.deliver_signal(&signal);
+            }
+            // Optional direct PTY delivery so agent recipients wake up immediately.
+            if signal.inject_pty {
+                let from = signal.from.as_deref().unwrap_or("h1");
+                let corr = signal
+                    .corr
+                    .as_deref()
+                    .map(|c| format!(" corr={c}"))
+                    .unwrap_or_default();
+                let payload = match &signal.data {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+                let line = if payload.is_empty() {
+                    format!("[h1 signal from={from} name={}{corr}]\r", signal.name)
+                } else {
+                    format!(
+                        "[h1 signal from={from} name={}{corr}] {payload}\r",
+                        signal.name
+                    )
+                };
+                if let Ok(mut w) = shared.writer.lock() {
+                    let _ = w.write_all(line.as_bytes());
+                    let _ = w.flush();
+                }
+            }
             reply(
                 &stream,
                 &response_value(Response::Delivered {
@@ -266,12 +510,25 @@ fn handle_wire(
                 }),
             )
         }
-        Request::SignalListen { names, types } => handle_stream(
+        Request::SignalListen { names, types, corr } => handle_stream(
             stream,
             shared,
-            move |hub, tx| hub.add_signal_sub(names, types, tx),
+            move |hub, tx| hub.add_signal_sub(names, types, corr, tx),
             None,
         ),
+        Request::GuardSet { config } => {
+            *shared.guard_config.lock().unwrap() = Some(config.clone());
+            shared.notify_state_change();
+            reply(&stream, &json!({ "ok": true, "config": config }))
+        }
+        Request::GuardGet => {
+            let config = shared.guard_config.lock().unwrap().clone();
+            let runtime = shared.guard_runtime.lock().unwrap().clone();
+            reply(
+                &stream,
+                &json!({ "ok": true, "config": config, "runtime": runtime }),
+            )
+        }
         Request::EventSubscribe { kinds, replay } => {
             let replay_frame = if replay {
                 shared
@@ -340,10 +597,11 @@ fn dispatch(request: &Value, shared: &Arc<HostShared>) -> Value {
         }
         "screen_ansi" => op_screen_ansi(shared),
         "screen_json" => op_screen_json(request, shared),
+        "ring" => op_ring(shared),
         "resize" => op_resize(request, shared),
         "status" => op_status(shared),
         "wait" => op_wait(request, shared),
-        "stop" => op_stop(shared),
+        "stop" => op_stop(request, shared),
         other => failure(format!("unknown operation: {other}")),
     }
 }
@@ -509,19 +767,33 @@ fn op_screen_json(request: &Value, shared: &HostShared) -> Value {
     value
 }
 
+fn op_ring(shared: &HostShared) -> Value {
+    let bytes = shared.ring.lock().unwrap().snapshot();
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    json!({
+        "ok": true,
+        "bytes": bytes.len(),
+        "data_b64": data_b64,
+        "text": String::from_utf8_lossy(&bytes),
+    })
+}
+
 fn op_status(shared: &HostShared) -> Value {
-    let (rows, cols, cursor, hide, application, title) = {
+    let (rows, cols, cursor, hide, application, bracketed_paste, title, ctx_pct) = {
         let parser = shared.parser.lock().unwrap();
         let screen = parser.screen();
         let (rows, cols) = screen.size();
         let (row, col) = screen.cursor_position();
+        let contents = screen.contents();
         (
             rows,
             cols,
             [row, col],
             screen.hide_cursor(),
             screen.application_cursor(),
+            screen.bracketed_paste(),
             screen.title().to_owned(),
+            state::extract_ctx_pct(&contents),
         )
     };
     let (quiet_ms, bytes) = {
@@ -533,19 +805,20 @@ fn op_status(shared: &HostShared) -> Value {
     };
     let exit_code = shared.exit_code();
     json!({
-        "ok": true, "version": env!("CARGO_PKG_VERSION"), "pid": shared.info.pid, "name": shared.info.name,
+        "ok": true, "version": env!("CARGO_PKG_VERSION"), "pid": shared.info.pid, "child_pid": shared.child_pid,
+        "daemon": shared.daemon_managed, "name": shared.info.name,
         "title": shared.info.title, "command": shared.info.command, "cwd": shared.info.cwd,
         "started_ms": shared.info.started_ms, "uptime_ms": shared.started.elapsed().as_millis() as u64,
         "rows": rows, "cols": cols, "cursor": cursor, "hide_cursor": hide, "application_cursor": application,
+        "bracketed_paste": bracketed_paste, "ctx_pct": ctx_pct,
         "window_title": title, "quiet_ms": quiet_ms, "bytes_out": bytes,
         "running": exit_code.is_none(), "exit_code": exit_code,
     })
 }
 
 /// Blocks until the conditions of `spec` hold, the program exits, or `timeout_ms` passes.
-/// `min_wait_ms` keeps a wait from ending before the program has had time to react to input that was
-/// sent just before it (`ask` uses it so that an old quiet screen does not count as the answer).
-fn op_wait(request: &Value, shared: &HostShared) -> Value {
+/// Wakes immediately on PTY output via `output_notify` condvar.
+fn op_wait(request: &Value, shared: &Arc<HostShared>) -> Value {
     let spec: WaitSpec = match request.get("spec").cloned().map(serde_json::from_value) {
         Some(Ok(spec)) => spec,
         Some(Err(error)) => return failure(format!("invalid wait: {error}")),
@@ -568,6 +841,8 @@ fn op_wait(request: &Value, shared: &HostShared) -> Value {
             .unwrap_or(0),
     );
     let begun = Instant::now();
+    let (lock, cvar) = &*shared.output_notify;
+    let mut seq = *lock.lock().unwrap();
     loop {
         let screen = shared.parser.lock().unwrap().screen().contents();
         let elapsed = begun.elapsed();
@@ -580,16 +855,86 @@ fn op_wait(request: &Value, shared: &HostShared) -> Value {
         if elapsed >= timeout {
             return json!({ "ok": true, "met": false, "timed_out": true, "screen": screen });
         }
-        thread::sleep(WAIT_POLL);
+        let guard = lock.lock().unwrap();
+        if *guard == seq {
+            let (guard, _) = cvar.wait_timeout(guard, WAIT_POLL).unwrap();
+            seq = *guard;
+        } else {
+            seq = *guard;
+        }
     }
 }
 
-fn op_stop(shared: &HostShared) -> Value {
-    // The host ends when its program does; killing the program is all that is needed.
-    match shared.killer.lock().unwrap().kill() {
-        Ok(()) => ok(),
-        // Already gone is what the caller wanted.
-        Err(_) if shared.exit_code().is_some() => ok(),
-        Err(error) => failure(format!("failed to stop the program: {error}")),
+/// Zero-orphan process-group teardown: graceful interrupt/SIGTERM (unless `force`),
+/// escalating cleanly to process-group `SIGKILL` (`taskkill /T /F` on Windows) and verifying exit.
+pub(crate) fn terminate_session(shared: &Arc<HostShared>, force: bool, grace_ms: u64) -> Value {
+    if shared.exit_code().is_some() {
+        return json!({ "ok": true, "forced": force, "child_pid": shared.child_pid });
     }
+    #[cfg(unix)]
+    {
+        if !force {
+            // Send Ctrl-C to PTY + SIGTERM to child process group.
+            if let Ok(mut w) = shared.writer.lock() {
+                let _ = w.write_all(&[0x03]);
+                let _ = w.flush();
+            }
+            if let Some(pid) = shared.child_pid {
+                signal_process_group(pid, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + Duration::from_millis(grace_ms.min(5000));
+            while Instant::now() < deadline {
+                if shared.exit_code().is_some() || shared.child_pid.is_some_and(process_is_dead) {
+                    return json!({ "ok": true, "forced": false, "child_pid": shared.child_pid });
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+        // Escalate to SIGKILL on entire process group + child killer.
+        if let Some(pid) = shared.child_pid {
+            signal_process_group(pid, libc::SIGKILL);
+        }
+        let _ = shared.killer.lock().unwrap().kill();
+        let kill_deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < kill_deadline {
+            if shared.exit_code().is_some() || shared.child_pid.is_some_and(process_is_dead) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        json!({ "ok": true, "forced": true, "child_pid": shared.child_pid })
+    }
+    #[cfg(windows)]
+    {
+        if !force {
+            if let Ok(mut w) = shared.writer.lock() {
+                let _ = w.write_all(&[0x03]);
+                let _ = w.flush();
+            }
+            let deadline = Instant::now() + Duration::from_millis(grace_ms.min(2000));
+            while Instant::now() < deadline {
+                if shared.exit_code().is_some() {
+                    return json!({ "ok": true, "forced": false, "child_pid": shared.child_pid });
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let _ = shared.killer.lock().unwrap().kill();
+        if let Some(pid) = shared.child_pid {
+            kill_pid_tree_force(pid);
+        }
+        json!({ "ok": true, "forced": true, "child_pid": shared.child_pid })
+    }
+}
+
+fn op_stop(request: &Value, shared: &Arc<HostShared>) -> Value {
+    let force = request
+        .get("force")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let grace_ms = request
+        .get("grace_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(600);
+    terminate_session(shared, force, grace_ms)
 }

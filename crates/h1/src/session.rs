@@ -61,6 +61,12 @@ pub struct Entry {
     /// `recover` takes each value from the current environment instead.
     #[serde(default)]
     pub env_names: Vec<String>,
+    /// Process id of the hosted child program (for process-group teardown verification).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_pid: Option<u32>,
+    /// True when this session is hosted inside the shared per-node `h1 daemon`.
+    #[serde(default)]
+    pub daemon: bool,
 }
 
 /// A name is a file name and a socket name, so it stays to plain characters.
@@ -118,6 +124,16 @@ fn session_dir_from(
 pub fn socket_for(name: &str) -> Result<PathBuf> {
     validate_name(name)?;
     Ok(session_dir().join(format!("{name}.sock")))
+}
+
+/// The persistent per-node daemon control socket (`<session_dir>/daemon.sock`).
+pub fn daemon_socket() -> PathBuf {
+    session_dir().join("daemon.sock")
+}
+
+/// The persistent per-node daemon PID/metadata file (`<session_dir>/daemon.pid`).
+pub fn daemon_pid_file() -> PathBuf {
+    session_dir().join("daemon.pid")
 }
 
 fn entry_path(directory: &Path, name: &str) -> PathBuf {
@@ -206,6 +222,8 @@ mod tests {
             ready_regex: None,
             auto_rearm: false,
             env_names: Vec::new(),
+            child_pid: None,
+            daemon: false,
         }
     }
 

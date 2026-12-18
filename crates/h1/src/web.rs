@@ -1,0 +1,430 @@
+//! Optional loopback HTTP + RFC 6455 WebSocket status & push event endpoint for `h1 daemon`.
+//!
+//! Security:
+//! - Defaults strictly to `127.0.0.1` loopback (publishable over Tailscale/Gatehouse).
+//! - Refuses non-loopback bind addresses unless a non-empty bearer token is configured via `--token-env`.
+//! - When a bearer token is configured, every `/v1/*` API & WebSocket request requires
+//!   `Authorization: Bearer <token>` (or `?token=<token>` for browser WebSocket upgrades).
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use base64::Engine as _;
+use serde_json::json;
+
+use crate::daemon::DaemonState;
+
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Validate bind address & token policy before opening the socket.
+pub(crate) fn validate_bind(addr: SocketAddr, token: Option<&str>) -> Result<()> {
+    let has_token = token.is_some_and(|t| !t.trim().is_empty());
+    if !addr.ip().is_loopback() && !has_token {
+        return Err(anyhow!(
+            "refusing to bind HTTP endpoint on non-loopback address {addr} without a bearer token (use 127.0.0.1:<port> or pass --token-env VAR)"
+        ));
+    }
+    Ok(())
+}
+
+/// Spawn the background HTTP + WebSocket listener thread owned by `h1 daemon`.
+pub(crate) fn start(
+    bind_addr: &str,
+    token: Option<String>,
+    state: Arc<DaemonState>,
+) -> Result<SocketAddr> {
+    let addr: SocketAddr = bind_addr.parse().with_context(|| {
+        format!("invalid --http address {bind_addr:?} (expected IP:PORT, e.g. 127.0.0.1:7431)")
+    })?;
+    validate_bind(addr, token.as_deref())?;
+    let listener = TcpListener::bind(addr)
+        .with_context(|| format!("failed to bind HTTP endpoint on {addr}"))?;
+    let bound = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
+
+    thread::spawn(move || {
+        while !state.is_stopped() {
+            match listener.accept() {
+                Ok((stream, _peer)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let state = state.clone();
+                    let token = token.clone();
+                    thread::spawn(move || {
+                        let _ = handle_http(stream, &state, token.as_deref());
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(bound)
+}
+
+fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&str>) -> Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line)? == 0 {
+        return Ok(());
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return write_http(&mut stream, "400 Bad Request", "text/plain", b"bad request");
+    }
+    let method = parts[0];
+    let raw_target = parts[1];
+    let (path, query) = raw_target
+        .split_once('?')
+        .map(|(p, q)| (p, Some(q)))
+        .unwrap_or((raw_target, None));
+
+    let mut headers = std::collections::BTreeMap::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        }
+    }
+
+    if path == "/health" {
+        let body = serde_json::to_vec(&json!({
+            "ok": true,
+            "node": crate::mesh::local_node_name(),
+            "sessions": state.session_count(),
+        }))?;
+        return write_http(&mut stream, "200 OK", "application/json", &body);
+    }
+
+    // Auth check for protected routes whenever a bearer token is configured.
+    if let Some(expected) = token.filter(|t| !t.is_empty())
+        && path.starts_with("/v1/")
+        && !check_auth(&headers, query, expected)
+    {
+        return write_http(
+            &mut stream,
+            "401 Unauthorized",
+            "application/json",
+            br#"{"ok":false,"error":"unauthorized"}"#,
+        );
+    }
+
+    if method != "GET" {
+        return write_http(
+            &mut stream,
+            "405 Method Not Allowed",
+            "application/json",
+            br#"{"ok":false,"error":"method not allowed"}"#,
+        );
+    }
+
+    match path {
+        "/" => write_http(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            DASHBOARD_HTML.as_bytes(),
+        ),
+        "/v1/sessions" => {
+            let body = serde_json::to_vec(&state.sessions_json())?;
+            write_http(&mut stream, "200 OK", "application/json", &body)
+        }
+        "/v1/map" => {
+            let options = crate::agents::ScanOptions {
+                probe: true,
+                stalled_ms: 30_000,
+            };
+            let agents = crate::agents::scan(&options);
+            let entries = crate::session::entries();
+            let (edges, _) = crate::relations::all_edges();
+            let generated_at = crate::agents::registry_now(Vec::new())
+                .generated_at
+                .unwrap_or_default();
+            let map = crate::map::build_map(&agents, &entries, &edges, None, generated_at);
+            let body = serde_json::to_vec(&map)?;
+            write_http(&mut stream, "200 OK", "application/json", &body)
+        }
+        "/v1/events" => serve_sse(&mut stream, state),
+        "/v1/ws" => serve_websocket(&mut stream, &headers, state),
+        _ => write_http(
+            &mut stream,
+            "404 Not Found",
+            "application/json",
+            br#"{"ok":false,"error":"not found"}"#,
+        ),
+    }
+}
+
+fn check_auth(
+    headers: &std::collections::BTreeMap<String, String>,
+    query: Option<&str>,
+    expected: &str,
+) -> bool {
+    if let Some(auth) = headers.get("authorization")
+        && let Some(bearer) = auth.strip_prefix("Bearer ")
+        && constant_time_eq(bearer.trim().as_bytes(), expected.as_bytes())
+    {
+        return true;
+    }
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "token"
+                && constant_time_eq(v.as_bytes(), expected.as_bytes())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn write_http(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn serve_sse(stream: &mut TcpStream, state: &Arc<DaemonState>) -> Result<()> {
+    let _ = stream.set_read_timeout(None);
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let (tx, rx) = mpsc::channel();
+    state.hub().add_event_sub(Vec::new(), tx);
+    while !state.is_stopped() {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(frame) => {
+                let payload = serde_json::to_string(&frame)?;
+                if write!(stream, "data: {payload}\n\n").is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Ok(())
+}
+
+fn serve_websocket(
+    stream: &mut TcpStream,
+    headers: &std::collections::BTreeMap<String, String>,
+    state: &Arc<DaemonState>,
+) -> Result<()> {
+    let Some(ws_key) = headers.get("sec-websocket-key") else {
+        return write_http(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"missing Sec-WebSocket-Key",
+        );
+    };
+    let accept = ws_accept_key(ws_key);
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+
+    let (tx, rx) = mpsc::channel();
+    state.hub().add_event_sub(Vec::new(), tx.clone());
+    state.hub().add_signal_sub(Vec::new(), Vec::new(), None, tx);
+
+    let mut scratch = [0u8; 64];
+    while !state.is_stopped() {
+        // Detect client close frames / disconnects without blocking push delivery.
+        if let Ok(0) = stream.read(&mut scratch) {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(frame) => {
+                let text = serde_json::to_string(&frame)?;
+                if write_ws_text_frame(stream, text.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if state.stopped_flag().load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Ok(())
+}
+
+fn write_ws_text_frame(stream: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+    let mut header = Vec::with_capacity(10);
+    header.push(0x81); // FIN + text opcode
+    let len = payload.len();
+    if len < 126 {
+        header.push(len as u8);
+    } else if len <= u16::MAX as usize {
+        header.push(126);
+        header.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        header.push(127);
+        header.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    stream.write_all(&header)?;
+    stream.write_all(payload)?;
+    stream.flush()
+}
+
+/// RFC 6455 Sec-WebSocket-Accept = base64(SHA1(key + WS_GUID)).
+fn ws_accept_key(client_key: &str) -> String {
+    let mut input = Vec::with_capacity(client_key.len() + WS_GUID.len());
+    input.extend_from_slice(client_key.trim().as_bytes());
+    input.extend_from_slice(WS_GUID.as_bytes());
+    let digest = sha1_digest(&input);
+    base64::engine::general_purpose::STANDARD.encode(digest)
+}
+
+/// Minimal pure-Rust SHA-1 (RFC 3174) used solely for RFC 6455 WebSocket handshake.
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xefcd_ab89;
+    let mut h2: u32 = 0x98ba_dcfe;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xc3d2_e1f0;
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ed9_eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
+                _ => (b ^ c ^ d, 0xca62_c1d6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (idx, h) in [h0, h1, h2, h3, h4].iter().enumerate() {
+        out[idx * 4..(idx + 1) * 4].copy_from_slice(&h.to_be_bytes());
+    }
+    out
+}
+
+const DASHBOARD_HTML: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>h1 Fleet Status</title>
+<style>
+body{background:#0b0e14;color:#e6edf3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin:1.5rem}
+h1{font-size:1.1rem;color:#7ee787;letter-spacing:.04em}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:.8rem;margin:1rem 0}
+.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:.8rem}
+.tag{display:inline-block;padding:2px 6px;border-radius:4px;font-size:.75rem;background:#21262d;color:#79c0ff}
+pre{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:.8rem;max-height:260px;overflow:auto;font-size:.8rem}
+</style></head><body>
+<h1>H1 BATTLEFIELD · LIVE PUSH STREAM</h1>
+<div id="supply">loading...</div>
+<div class="grid" id="units"></div>
+<pre id="events"></pre>
+<script>
+const tok=new URLSearchParams(location.search).get('token');
+const q=tok?('?token='+encodeURIComponent(tok)):'';
+const hdr=tok?{'Authorization':'Bearer '+tok}:{};
+async function refresh(){
+  const r=await fetch('/v1/map'+q,{headers:hdr});
+  if(!r.ok){document.getElementById('supply').textContent='HTTP '+r.status;return;}
+  const m=await r.json();
+  document.getElementById('supply').textContent=`Supply ${m.supply.used} (${m.supply.working} working · ${m.supply.asking} asking · ${m.supply.stalled} stalled · ${m.alerts.length} alerts)`;
+  const all=[...m.commandCenters,...m.units];
+  document.getElementById('units').innerHTML=all.map(u=>`<div class="card"><b>${u.glyph} ${u.name}</b> <span class="tag">${u.status}</span><div>${u.kind} · ${u.model||'-'}</div><div>zone: ${u.zone} · ctx: ${u.context||'-'}</div></div>`).join('');
+}
+refresh();
+const proto=location.protocol==='https:'?'wss:':'ws:';
+const ws=new WebSocket(`${proto}//${location.host}/v1/ws${q}`);
+ws.onmessage=e=>{const el=document.getElementById('events');el.textContent=(e.data+'\n'+el.textContent).slice(0,8000);refresh();};
+setInterval(refresh,5000);
+</script></body></html>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc6455_websocket_accept_vector_and_loopback_policy() {
+        // Official RFC 6455 Section 1.3 test vector.
+        assert_eq!(
+            ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+        assert!(validate_bind("127.0.0.1:7431".parse().unwrap(), None).is_ok());
+        assert!(validate_bind("0.0.0.0:7431".parse().unwrap(), None).is_err());
+        assert!(validate_bind("0.0.0.0:7431".parse().unwrap(), Some("secret-tok")).is_ok());
+    }
+}

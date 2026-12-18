@@ -36,9 +36,48 @@ pub fn tail_lines(screen: &str, count: usize) -> String {
     lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
+/// Whether a line is Antigravity CLI's permanent status footer (`esc to cancel ... auto · ...`),
+/// which appears during normal working/idle states and is not a confirmation dialog.
+fn is_agy_status_footer(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("esc to cancel") && (trimmed.contains(" · ") || trimmed == "esc to cancel")
+}
+
 /// Whether the bottom of `screen` shows a question or confirmation dialog.
 pub fn is_asking(screen: &str) -> bool {
-    asking_regex().is_match(&tail_lines(screen, ASKING_WINDOW))
+    let filtered: String = tail_lines(screen, ASKING_WINDOW)
+        .lines()
+        .filter(|line| !is_agy_status_footer(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    asking_regex().is_match(&filtered)
+}
+
+/// Extract context window usage percentage (0.0..=100.0) from agent status bars / footers
+/// (e.g. `18K (53.7%)`, `ctx: 72%`, `context 64%`, `ctx 81.2%`). Scans the last 12 non-empty lines.
+pub fn extract_ctx_pct(screen: &str) -> Option<f32> {
+    static CTX_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    let regexes = CTX_PATTERNS.get_or_init(|| {
+        vec![
+            Regex::new(r"(?i)\b(?:ctx|context)\s*[:=]?\s*(\d{1,3}(?:\.\d+)?)\s*%").unwrap(),
+            Regex::new(r"(?i)(\d{1,3}(?:\.\d+)?)\s*%\s*(?:ctx|context|used)").unwrap(),
+            Regex::new(r"(?i)\b\d+(?:\.\d+)?\s*[km]\s*\(\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)").unwrap(),
+            Regex::new(r"(?i)\b\d+(?:\.\d+)?\s*[km]\s*/\s*\d+(?:\.\d+)?\s*[km]\s*\(\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)").unwrap(),
+        ]
+    });
+    let tail = tail_lines(screen, 12);
+    for line in tail.lines().rev() {
+        for re in regexes {
+            if let Some(caps) = re.captures(line)
+                && let Some(m) = caps.get(1)
+                && let Ok(pct) = m.as_str().parse::<f32>()
+                && (0.0..=100.0).contains(&pct)
+            {
+                return Some(pct);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -157,6 +196,10 @@ mod tests {
                 true,
             ),
             ("compiling...\nfinished in 3s", false),
+            (
+                "● Running command...\n> Auto mode: edits & safe commands auto-approved\nesc to cancel                                  auto · Gemini 4 Neon · high",
+                false,
+            ),
         ] {
             assert_eq!(is_asking(screen), expected, "case: {screen:?}");
         }
@@ -199,6 +242,10 @@ mod tests {
             );
         }
         assert_eq!(State::Stalled.name(), "stalled");
+        assert_eq!(extract_ctx_pct("footer 18K (53.7%)"), Some(53.7));
+        assert_eq!(extract_ctx_pct("status ctx: 72% ready"), Some(72.0));
+        assert_eq!(extract_ctx_pct("68.5% context left"), Some(68.5));
+        assert_eq!(extract_ctx_pct("no percent here"), None);
     }
 
     #[test]

@@ -1586,6 +1586,48 @@ pub struct FileArgs {
     max_tokens: Option<u64>,
 }
 
+#[derive(Args, Debug, Clone)]
+pub struct PlanArgs {
+    /// Path to a .bp file or declarative fleet manifest (h1.toml / h1.yaml).
+    #[arg(value_name = "FILE")]
+    pub file: Option<PathBuf>,
+    /// Declarative fleet manifest path (`h1.toml` / `h1.yaml`).
+    #[arg(
+        short = 'f',
+        long = "file",
+        value_name = "PATH",
+        conflicts_with = "file"
+    )]
+    pub manifest: Option<PathBuf>,
+    /// Team to use (for .bp files; default: the only team in the file)
+    #[arg(long)]
+    pub team: Option<String>,
+    /// Prefix every session name with PREFIX- (for .bp files)
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Override a variable, NAME=VALUE (repeatable, for .bp files)
+    #[arg(long = "var", value_name = "NAME=VALUE")]
+    pub var: Vec<String>,
+    /// Open every lab detached (for .bp files)
+    #[arg(long)]
+    pub detached: bool,
+    /// Load extra env values from PATH (repeatable, for .bp files)
+    #[arg(long = "env-file", value_name = "PATH")]
+    pub env_file: Vec<PathBuf>,
+    /// Do not load the implicit `.env` beside the .bp file
+    #[arg(long)]
+    pub no_env_file: bool,
+    /// Refuse a team that would leave more than N sessions live
+    #[arg(long, value_name = "N")]
+    pub max_sessions: Option<usize>,
+    /// Record N as the run's token limit for `h1 guard --run`
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_tokens: Option<u64>,
+    /// Emit one JSON document instead of text
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     /// Validate a .bp file
@@ -1604,14 +1646,8 @@ pub enum Cmd {
         #[arg(long)]
         write: bool,
     },
-    /// Print the h1 open commands for a team
-    Plan {
-        #[command(flatten)]
-        args: FileArgs,
-        /// Emit one JSON document instead of text
-        #[arg(long)]
-        json: bool,
-    },
+    /// Diff desired declarative fleet (`h1.toml`/`h1.yaml`) vs live state, or print `.bp` open commands
+    Plan(PlanArgs),
     /// Print a dry-run preview of a team as JSON: open nothing, pick nothing, fetch nothing
     Preview {
         #[command(flatten)]
@@ -1696,7 +1732,22 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
             ))
         }
         Cmd::Fmt { file, check, write } => fmt_file(&file, check, write),
-        Cmd::Plan { args, json } => {
+        Cmd::Plan(plan_args) => {
+            let file = plan_args
+                .file
+                .or(plan_args.manifest)
+                .ok_or_else(|| err("missing .bp file path"))?;
+            let args = FileArgs {
+                file,
+                team: plan_args.team,
+                prefix: plan_args.prefix,
+                var: plan_args.var,
+                detached: plan_args.detached,
+                env_file: plan_args.env_file,
+                no_env_file: plan_args.no_env_file,
+                max_sessions: plan_args.max_sessions,
+                max_tokens: plan_args.max_tokens,
+            };
             let (spec, team, resolved) = load_and_resolve(&args)?;
             let opts = PlanOpts {
                 prefix: args.prefix.clone(),
@@ -1707,7 +1758,7 @@ pub fn dispatch(command: Cmd) -> Result<String, String> {
             load_env_files(&args)?;
             let plan = build_plan(&spec, &team, &resolved, opts)?;
             check_budget(&spec, &args, 0, plan.steps.len())?;
-            if json {
+            if plan_args.json {
                 serde_json::to_string_pretty(&plan_json(&plan, &resolved))
                     .map(|s| s + "\n")
                     .map_err(|e| err(&e.to_string()))

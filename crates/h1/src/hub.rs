@@ -30,6 +30,7 @@ pub(crate) fn valid_signal_name(name: &str) -> bool {
 struct SignalSub {
     names: Vec<String>,
     types: Vec<String>,
+    corr: Option<String>,
     tx: mpsc::Sender<Frame>,
 }
 
@@ -75,13 +76,15 @@ impl Hub {
         &self,
         names: Vec<String>,
         types: Vec<String>,
+        corr: Option<String>,
         tx: mpsc::Sender<Frame>,
     ) {
-        self.inner
-            .lock()
-            .unwrap()
-            .signal_subs
-            .push(SignalSub { names, types, tx });
+        self.inner.lock().unwrap().signal_subs.push(SignalSub {
+            names,
+            types,
+            corr,
+            tx,
+        });
     }
 
     /// Deliver to matching live listeners; dead listeners are pruned. Returns the
@@ -91,7 +94,8 @@ impl Hub {
         let mut delivered = 0;
         inner.signal_subs.retain(|sub| {
             let matches = (sub.names.is_empty() || sub.names.iter().any(|n| n == &signal.name))
-                && (sub.types.is_empty() || sub.types.iter().any(|t| t == &signal.kind));
+                && (sub.types.is_empty() || sub.types.iter().any(|t| t == &signal.kind))
+                && (sub.corr.is_none() || sub.corr.as_deref() == signal.corr.as_deref());
             if !matches {
                 return true;
             }
@@ -126,6 +130,13 @@ impl Hub {
             seq: self.next_seq(),
             detail,
         };
+        self.fanout_event(event.clone());
+        event
+    }
+
+    /// Fan out an already-constructed event (used by daemon global hub to mirror session events).
+    pub(crate) fn fanout_event(&self, event: Event) {
+        let kind = event.kind;
         let mut inner = self.inner.lock().unwrap();
         inner.last_event = Some(event.clone());
         inner.event_subs.retain(|sub| {
@@ -134,7 +145,12 @@ impl Hub {
             }
             sub.tx.send(Frame::Event(event.clone())).is_ok()
         });
-        event
+    }
+
+    /// Number of active event + signal subscribers on this hub.
+    pub(crate) fn subscriber_count(&self) -> usize {
+        let inner = self.inner.lock().unwrap();
+        inner.signal_subs.len() + inner.event_subs.len()
     }
 
     /// The most recent event, for `event_subscribe` replay.
@@ -212,6 +228,9 @@ mod tests {
             kind: kind.into(),
             from: Some("a".into()),
             to: Some("b".into()),
+            corr: None,
+            reply_to: None,
+            inject_pty: false,
             data: Value::Null,
             ts_ms: 0,
             seq: 0,
@@ -247,9 +266,14 @@ mod tests {
         let (tx_named, rx_named) = mpsc::channel();
         let (tx_dead, _rx_dead) = mpsc::channel();
         drop(_rx_dead);
-        hub.add_signal_sub(vec![], vec![], tx_all);
-        hub.add_signal_sub(vec!["build.done".into()], vec!["json".into()], tx_named);
-        hub.add_signal_sub(vec![], vec![], tx_dead);
+        hub.add_signal_sub(vec![], vec![], None, tx_all);
+        hub.add_signal_sub(
+            vec!["build.done".into()],
+            vec!["json".into()],
+            None,
+            tx_named,
+        );
+        hub.add_signal_sub(vec![], vec![], None, tx_dead);
         assert_eq!(hub.deliver_signal(&signal("build.done", "json")), 2);
         assert_eq!(hub.deliver_signal(&signal("other", "text")), 1);
         assert!(matches!(rx_all.try_recv(), Ok(Frame::Signal(_))));
@@ -283,7 +307,7 @@ mod tests {
 
         let hub = Hub::new();
         let (tx, rx) = mpsc::channel();
-        hub.add_signal_sub(vec![], vec![], tx);
+        hub.add_signal_sub(vec![], vec![], None, tx);
         hub.close();
         assert!(hub.is_closed());
         assert_eq!(hub.deliver_signal(&signal("x", "json")), 0);

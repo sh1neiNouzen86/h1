@@ -2547,6 +2547,10 @@ fn parse_pool(cx: &mut Cx, block: &crate::ast::Block) -> Option<(Pool, PoolRefs)
             "min",
             "max",
             "idle_ttl",
+            "facility",
+            "rally",
+            "quota",
+            "zone",
             "constraints",
         ],
         &[],
@@ -2580,6 +2584,16 @@ fn parse_pool(cx: &mut Cx, block: &crate::ast::Block) -> Option<(Pool, PoolRefs)
     let idle_ttl = assigns
         .get("idle_ttl")
         .and_then(|a| static_string(cx, a, &ctx));
+    let facility = assigns
+        .get("facility")
+        .and_then(|a| static_string(cx, a, &ctx));
+    let rally = assigns
+        .get("rally")
+        .and_then(|a| static_string(cx, a, &ctx));
+    let quota = assigns
+        .get("quota")
+        .and_then(|a| static_string(cx, a, &ctx));
+    let zone = assigns.get("zone").and_then(|a| static_string(cx, a, &ctx));
     let constraints = assigns
         .get("constraints")
         .and_then(|a| json_value(cx, &a.value, "constraints", &ctx))
@@ -2591,6 +2605,10 @@ fn parse_pool(cx: &mut Cx, block: &crate::ast::Block) -> Option<(Pool, PoolRefs)
         min,
         max,
         idle_ttl,
+        facility,
+        rally,
+        quota,
+        zone,
         constraints,
         line: block.span.line,
     };

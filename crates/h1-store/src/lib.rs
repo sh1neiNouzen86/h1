@@ -29,6 +29,12 @@ pub enum StoreError {
     Corrupt(String),
     /// One or more requested secrets are missing, listed by name only.
     MissingRefs(Vec<String>),
+    /// State lock is currently held by another live process.
+    Locked {
+        path: PathBuf,
+        holder: String,
+        pid: u32,
+    },
     /// An underlying I/O error.
     Io(io::Error),
 }
@@ -42,6 +48,11 @@ impl fmt::Display for StoreError {
             StoreError::BadPassphrase => write!(f, "incorrect passphrase"),
             StoreError::Corrupt(msg) => write!(f, "corrupt store: {msg}"),
             StoreError::MissingRefs(names) => write!(f, "missing secrets: {}", names.join(", ")),
+            StoreError::Locked { path, holder, pid } => write!(
+                f,
+                "state lock {} is held by {holder} (pid {pid})",
+                path.display()
+            ),
             StoreError::Io(e) => write!(f, "I/O error: {e}"),
         }
     }
@@ -285,6 +296,159 @@ impl Store {
     }
 }
 
+/// Exclusive atomic filesystem state lock (`0600` on Unix) used by Terraform-style
+/// `h1 apply` / `h1 destroy` reconciliation so concurrent runs never corrupt fleet state
+/// and zero stray temp files are left behind.
+#[derive(Debug)]
+pub struct StateLock {
+    path: PathBuf,
+}
+
+struct LockRecord {
+    pid: u32,
+    holder: String,
+    acquired_ms: u64,
+}
+
+impl LockRecord {
+    fn to_json_bytes(&self) -> Vec<u8> {
+        serde_json::json!({
+            "pid": self.pid,
+            "holder": self.holder,
+            "acquired_ms": self.acquired_ms,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn from_json_bytes(bytes: &[u8]) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        Some(Self {
+            pid: v.get("pid")?.as_u64()? as u32,
+            holder: v.get("holder")?.as_str()?.to_owned(),
+            acquired_ms: v.get("acquired_ms").and_then(|x| x.as_u64()).unwrap_or(0),
+        })
+    }
+}
+
+fn pid_is_alive_local(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                if let Some(after) = stat.rsplit_once(')').map(|(_, r)| r.trim_start())
+                    && matches!(after.chars().next(), Some('Z' | 'X' | 'x'))
+                {
+                    return false;
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+            .unwrap_or(true)
+    }
+}
+
+impl StateLock {
+    /// Acquire an exclusive lock at `path`, waiting up to `timeout` if held by a live process.
+    /// Automatically reclaims stale locks left by crashed PIDs.
+    pub fn acquire(
+        path: impl Into<PathBuf>,
+        holder: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Self, StoreError> {
+        let path = path.into();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder.recursive(true);
+                builder.create(parent).map_err(StoreError::Io)?;
+            }
+            #[cfg(not(unix))]
+            fs::create_dir_all(parent).map_err(StoreError::Io)?;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let acquired_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let record = LockRecord {
+            pid: std::process::id(),
+            holder: holder.to_owned(),
+            acquired_ms,
+        };
+        let payload = record.to_json_bytes();
+
+        loop {
+            match open_tmp(&path) {
+                Ok(mut file) => {
+                    if let Err(e) = file.write_all(&payload).and_then(|()| file.sync_all()) {
+                        let _ = fs::remove_file(&path);
+                        return Err(StoreError::Io(e));
+                    }
+                    return Ok(StateLock { path });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let existing: Option<LockRecord> = fs::read(&path)
+                        .ok()
+                        .and_then(|b| LockRecord::from_json_bytes(&b));
+                    if let Some(ref rec) = existing
+                        && !pid_is_alive_local(rec.pid)
+                    {
+                        // Stale lock from a dead process: remove and retry immediately.
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        let (h, p) = existing
+                            .map(|r| (r.holder, r.pid))
+                            .unwrap_or_else(|| (String::from("unknown"), 0));
+                        return Err(StoreError::Locked {
+                            path,
+                            holder: h,
+                            pid: p,
+                        });
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(StoreError::Io(e)),
+            }
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,5 +611,35 @@ mod tests {
                 Some("v")
             );
         }
+    }
+
+    #[test]
+    fn state_lock_is_exclusive_reclaims_stale_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("fleet.state.lock");
+        let guard = StateLock::acquire(&lock_path, "apply-1", std::time::Duration::from_millis(50))
+            .expect("first lock");
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let err = StateLock::acquire(&lock_path, "apply-2", std::time::Duration::from_millis(50))
+            .expect_err("second lock must fail while held");
+        assert!(matches!(err, StoreError::Locked { .. }));
+        drop(guard);
+        assert!(!lock_path.exists(), "lock file removed on drop");
+
+        // Plant a stale lock with an unreachable dead PID and verify reclamation.
+        fs::write(
+            &lock_path,
+            r#"{"pid":99999999,"holder":"crashed","acquired_ms":1}"#,
+        )
+        .unwrap();
+        let reclaimed =
+            StateLock::acquire(&lock_path, "apply-3", std::time::Duration::from_millis(50))
+                .expect("stale lock reclaimed");
+        drop(reclaimed);
+        assert!(!lock_path.exists());
     }
 }

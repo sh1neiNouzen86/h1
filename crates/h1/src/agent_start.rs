@@ -33,6 +33,16 @@ pub(crate) const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         program: "codex",
         base_args: &[],
     },
+    BuiltinAgent {
+        kind: "agy",
+        program: "agy",
+        base_args: &[],
+    },
+    BuiltinAgent {
+        kind: "droid",
+        program: "droid",
+        base_args: &[],
+    },
 ];
 
 /// The full command for `agent`: its program, then its base args, then the
@@ -67,7 +77,7 @@ pub(crate) fn run(kind: &str, args: AgentStartArgs) -> Result<i32> {
         terminal: None,
         timeout: 30,
         json: false,
-        graph: GraphArgs::default(),
+        graph: args.graph,
         renew: RenewArgs::default(),
         command,
     })
@@ -78,13 +88,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_has_exactly_the_four_kinds_unique_and_program_matches_kind() {
-        assert_eq!(BUILTIN_AGENTS.len(), 4);
+    fn table_has_exactly_the_six_kinds_unique_and_program_matches_kind() {
+        assert_eq!(BUILTIN_AGENTS.len(), 6);
         let mut kinds: Vec<&str> = BUILTIN_AGENTS.iter().map(|agent| agent.kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 4, "kinds must be unique: {kinds:?}");
-        assert_eq!(kinds, ["claude", "codex", "opencode", "pi"]);
+        assert_eq!(kinds.len(), 6, "kinds must be unique: {kinds:?}");
+        assert_eq!(kinds, ["agy", "claude", "codex", "droid", "opencode", "pi"]);
         for agent in BUILTIN_AGENTS {
             assert_eq!(agent.program, agent.kind);
         }

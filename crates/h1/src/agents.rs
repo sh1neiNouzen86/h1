@@ -157,10 +157,12 @@ pub(crate) enum Program {
     Cline,
     Continue,
     Cody,
+    Agy,
     LabHost,
 }
 
 impl Program {
+    #[allow(dead_code)]
     fn kind(self) -> &'static str {
         match self {
             Program::Claude => "claude",
@@ -180,6 +182,7 @@ impl Program {
             Program::Cline => "cline",
             Program::Continue => "continue",
             Program::Cody => "cody",
+            Program::Agy => "agy",
             Program::LabHost => "lab",
         }
     }
@@ -209,6 +212,7 @@ impl Program {
             "cline" => Program::Cline,
             "continue" => Program::Continue,
             "cody" => Program::Cody,
+            "agy" => Program::Agy,
             "lab" => Program::LabHost,
             _ => return None,
         })
@@ -377,6 +381,13 @@ pub(crate) fn builtin_rules() -> Vec<HarnessRule> {
             &["@sourcegraph/cody", "cody"],
             &["SRC_ENDPOINT"],
             true,
+        ),
+        harness_rule(
+            "agy",
+            &["agy"],
+            &["antigravity-cli", "antigravity"],
+            &["ANTIGRAVITY_SOURCE_METADATA"],
+            false,
         ),
     ]
 }
@@ -637,12 +648,51 @@ fn footer_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(\d+(?:\.\d+)?)%/(\d+(?:\.\d+)?[kKmM])").unwrap())
 }
 
-/// The context figure Pi prints in its footer, for example `12.3%/400k`.
+fn pi_modern_footer_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\d+(?:\.\d+)?[kKmM])\s*\((\d+(?:\.\d+)?)%\)").unwrap())
+}
+
+fn pi_ctx_footer_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\bCTX\s+(\d+(?:\.\d+)?)%").unwrap())
+}
+
+/// The context figure Pi prints in its footer, for example `12.3%/400k`, `5.0K (15.3%)`, or `CTX 15%`.
 pub(crate) fn footer_context(screen: &str) -> Option<String> {
-    footer_regex()
+    if let Some(c) = footer_regex().captures_iter(screen).last() {
+        return Some(format!("{}%/{}", &c[1], &c[2]));
+    }
+    if let Some(c) = pi_modern_footer_regex().captures_iter(screen).last() {
+        return Some(format!("{} ({}%)", &c[1], &c[2]));
+    }
+    pi_ctx_footer_regex()
         .captures_iter(screen)
         .last()
-        .map(|c| format!("{}%/{}", &c[1], &c[2]))
+        .map(|c| format!("CTX {}%", &c[1]))
+}
+
+/// Inspect a wrapped hosted command (`bourbon ... -- pi ...`, `bash -lc '... exec agy ...'`,
+/// `env ... claude ...`) to find the actual agent kind running inside it.
+fn unwrap_hosted_kind(hosted: &str, rules: &[HarnessRule]) -> Option<String> {
+    if let Some(kind) = detect_kind_with(hosted, rules)
+        && kind != "lab"
+    {
+        return Some(kind);
+    }
+    if let Some((_, inner)) = hosted.split_once(" -- ")
+        && let Some(kind) = detect_kind_with(inner.trim(), rules)
+        && kind != "lab"
+    {
+        return Some(kind);
+    }
+    if let Some((_, after_exec)) = hosted.split_once("exec ")
+        && let Some(kind) = detect_kind_with(after_exec.trim(), rules)
+        && kind != "lab"
+    {
+        return Some(kind);
+    }
+    None
 }
 
 // ------------------------------------------------------------------ redaction and snippets
@@ -678,17 +728,25 @@ pub(crate) fn snippet(text: &str, max: usize) -> String {
     }
 }
 
-/// The last line of a lab's screen worth showing: not a border, not the input hint.
+/// The last line of a lab's screen worth showing: not a border, not TUI chrome or input hints.
 pub(crate) fn last_screen_line(screen: &str) -> Option<String> {
     screen
         .lines()
         .map(str::trim)
         .rev()
         .find(|line| {
+            let lower = line.to_lowercase();
             line.chars().filter(|c| c.is_alphanumeric()).count() >= 8
-                && !line.contains("esc to interrupt")
-                && !line.contains("auto mode")
+                && !lower.contains("esc to interrupt")
+                && !lower.contains("esc to cancel")
+                && !lower.contains("auto mode")
+                && !lower.contains("for shortcuts")
+                && !lower.contains("alt+up to edit")
+                && !lower.contains("(llama-swap)")
+                && !lower.contains("(muse)")
+                && !lower.contains("(free-llm)")
                 && !line.starts_with('─')
+                && !line.starts_with('↳')
                 && footer_context(line).is_none()
         })
         .map(|line| snippet(line, 120))
@@ -918,15 +976,18 @@ pub(crate) fn build(
         kids.sort_by_key(|p| p.pid);
         let agent = kids
             .iter()
-            .find(|p| program_of(&p.command).is_some_and(|program| program != Program::LabHost))
+            .find(|p| {
+                detect_kind_with(&p.command, merged_rules()).is_some_and(|kind| kind != "lab")
+            })
             .or_else(|| kids.first())
             .copied();
         if let Some(agent) = agent {
             claimed.insert(agent.pid);
         }
-        let program = agent.and_then(|a| program_of(&a.command));
-        let kind = program
-            .map(|p| p.kind().to_owned())
+        let kind = agent
+            .and_then(|a| detect_kind_with(&a.command, merged_rules()))
+            .filter(|k| k != "lab")
+            .or_else(|| unwrap_hosted_kind(&spec.hosted, merged_rules()))
             .or_else(|| {
                 spec.hosted
                     .split_whitespace()
@@ -1243,7 +1304,116 @@ pub(crate) fn scan(options: &ScanOptions) -> Vec<AgentRec> {
             .ok()
             .filter(|v| !v.is_empty()),
     };
-    build(&procs, &cwds, &sessions, &probes, &read_tail, &me)
+    let mut recs = build(&procs, &cwds, &sessions, &probes, &read_tail, &me);
+
+    // Include live sessions hosted inside the persistent per-node `h1 daemon` (they don't have
+    // separate `h1 host` entries in `ps`, so we discover them from `session::entries()`).
+    let existing_names: HashSet<String> = recs
+        .iter()
+        .filter(|r| r.managed)
+        .filter_map(|r| r.name.clone())
+        .collect();
+    let daemon_entries: Vec<session::Entry> = session::entries()
+        .into_iter()
+        .filter(|e| e.daemon && !existing_names.contains(&e.name))
+        .collect();
+    if !daemon_entries.is_empty() {
+        let stalled_ms = options.stalled_ms;
+        let do_probe = options.probe;
+        let probed: Vec<Option<AgentRec>> = thread::scope(|scope| {
+            let handles: Vec<_> = daemon_entries
+                .into_iter()
+                .map(|entry| {
+                    scope.spawn(move || {
+                        let sock = PathBuf::from(&entry.socket);
+                        let status_val = request_with_timeout(
+                            &sock,
+                            json!({ "op": "status" }),
+                            Duration::from_millis(800),
+                        )
+                        .ok()?;
+                        let running = status_val
+                            .get("running")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let quiet_ms = status_val
+                            .get("quiet_ms")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let uptime_ms = status_val
+                            .get("uptime_ms")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let screen = if do_probe {
+                            request_with_timeout(
+                                &sock,
+                                json!({ "op": "screen" }),
+                                Duration::from_millis(800),
+                            )
+                            .ok()
+                            .and_then(|v| {
+                                v.get("screen").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let status_str = if !running {
+                            "gone".to_owned()
+                        } else if do_probe {
+                            state::classify(&screen, quiet_ms, stalled_ms)
+                                .name()
+                                .to_owned()
+                        } else {
+                            "up".to_owned()
+                        };
+                        let ctx = status_val
+                            .get("ctx_pct")
+                            .and_then(Value::as_f64)
+                            .map(|p| format!("{p:.1}%"))
+                            .or_else(|| {
+                                state::extract_ctx_pct(&screen).map(|p| format!("{p:.1}%"))
+                            });
+                        let joined_cmd = entry.command.join(" ");
+                        let kind = detect_kind_with(&joined_cmd, merged_rules())
+                            .or_else(|| entry.command.first().map(|c| basename(c).to_owned()))
+                            .unwrap_or_else(|| "program".to_owned());
+                        let last = state::tail_lines(&screen, 1)
+                            .lines()
+                            .last()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.chars().take(100).collect());
+                        Some(AgentRec {
+                            kind: Some(kind),
+                            name: Some(entry.name),
+                            role: entry.role,
+                            parent: entry.parent,
+                            pid: entry
+                                .child_pid
+                                .map(u64::from)
+                                .or(Some(u64::from(entry.pid))),
+                            host_pid: Some(u64::from(entry.pid)),
+                            cwd: entry.cwd,
+                            model: entry.model,
+                            status: Some(status_str),
+                            context: ctx,
+                            uptime: Some(human_duration(uptime_ms)),
+                            last,
+                            tty: None,
+                            session_id: None,
+                            source: Some("daemon".to_owned()),
+                            managed: true,
+                            this_session: false,
+                        })
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        recs.extend(probed.into_iter().flatten());
+    }
+    recs
 }
 
 // ------------------------------------------------------------------ the command
@@ -1374,7 +1544,7 @@ pub(crate) fn render_table(registry: &Registry) -> String {
             .join(", ")
     );
     out.push_str(&format!(
-        "{:<9} {:<26} {:<24} {:<9} {:<28} {:<11} {:<8} {:>6}  {}\n",
+        "{:<9} {:<26} {:<24} {:<9} {:<28} {:<13} {:<8} {:>6}  {}\n",
         "KIND", "NAME", "ROLE", "STATUS", "MODEL", "CTX", "UP", "PID", "CWD"
     ));
     for agent in &registry.agents {
@@ -1385,7 +1555,7 @@ pub(crate) fn render_table(registry: &Registry) -> String {
             name
         };
         out.push_str(&format!(
-            "{:<9} {:<26} {:<24} {:<9} {:<28} {:<11} {:<8} {:>6}  {}\n",
+            "{:<9} {:<26} {:<24} {:<9} {:<28} {:<13} {:<8} {:>6}  {}\n",
             agent.kind.clone().unwrap_or_else(|| "-".into()),
             tail_path(&name, 26),
             tail_path(&agent.role.clone().unwrap_or_else(|| "-".into()), 24),
@@ -1654,6 +1824,7 @@ mod tests {
                     "cody",
                     "node /usr/lib/node_modules/@sourcegraph/cody/cli.js",
                 ),
+                ("agy", "/usr/bin/agy --mode auto"),
             ];
             assert_eq!(rules.len(), cases.len(), "one fixture per builtin rule");
             for (kind, command) in cases {
@@ -1691,6 +1862,25 @@ mod tests {
                 assert_eq!(detect_kind_with(command, &rules), None, "{command}");
             }
         }
+        assert_eq!(
+            footer_context("5.0K (15.3%)    (llama-swap) qwen4-35b-a3b\nCTX 0%"),
+            Some("5.0K (15.3%)".into())
+        );
+        assert_eq!(footer_context("CTX 14%"), Some("CTX 14%".into()));
+        assert_eq!(
+            unwrap_hosted_kind(
+                "bourbon --yes vm exec -f --dir /w -- pi -p --provider llama-swap --model qwen4-35b-a3b",
+                &builtin_rules()
+            ),
+            Some("pi".into())
+        );
+        assert_eq!(
+            unwrap_hosted_kind(
+                "bash -lc 'PROMPT=\"$(wl-paste)\"; exec agy --mode auto'",
+                &builtin_rules()
+            ),
+            Some("agy".into())
+        );
     }
 
     #[test]

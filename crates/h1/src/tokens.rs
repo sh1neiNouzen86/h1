@@ -296,6 +296,8 @@ mod tests {
             ready_regex: None,
             auto_rearm: false,
             env_names: Vec::new(),
+            child_pid: None,
+            daemon: false,
         }
     }
 

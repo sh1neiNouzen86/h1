@@ -122,15 +122,90 @@ fn type_text(socket: &Path, text: &str, typing: &Typing) -> Result<()> {
     Ok(())
 }
 
+fn read_clipboard() -> Result<String> {
+    #[cfg(target_os = "macos")]
+    let candidates: &[(&str, &[&str])] = &[("pbpaste", &[])];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-paste", &["--no-newline"]),
+        ("xclip", &["-o", "-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--output"]),
+    ];
+    #[cfg(windows)]
+    let candidates: &[(&str, &[&str])] = &[(
+        "powershell",
+        &["-NoProfile", "-Command", "Get-Clipboard -Raw"],
+    )];
+    for (prog, args) in candidates {
+        if let Ok(output) = Command::new(prog).args(*args).output()
+            && output.status.success()
+        {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            while text.ends_with('\n') || text.ends_with('\r') {
+                text.pop();
+            }
+            return Ok(text);
+        }
+    }
+    Err(anyhow!(
+        "failed to read system clipboard (install wl-paste, xclip, xsel, or pbpaste)"
+    ))
+}
+
+fn read_stdin_text() -> Result<String> {
+    let mut content = String::new();
+    io::stdin()
+        .read_to_string(&mut content)
+        .context("failed to read prompt from stdin")?;
+    while content.ends_with('\n') || content.ends_with('\r') {
+        content.pop();
+    }
+    Ok(content)
+}
+
+fn bracketed_paste_enabled(socket: &Path) -> bool {
+    host_status(socket)
+        .ok()
+        .flatten()
+        .and_then(|status| status.get("bracketed_paste").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Wraps `text` in XTerm bracketed paste delimiters (`\x1b[200~...\x1b[201~`).
+/// Sanitizes any embedded `\x1b[201~` terminator so a 10 KB+ markdown prompt can never
+/// break out of paste mode early.
+pub(crate) fn wrap_bracketed_paste(text: &str) -> Vec<u8> {
+    let safe = text.replace("\x1b[201~", "");
+    let mut out = Vec::with_capacity(safe.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(safe.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
 pub(crate) fn send(args: SendArgs) -> Result<i32> {
     let socket = args.connection.path()?;
-    let text = text_argument(&args.text, &args.file)?;
+    let text = if args.stdin {
+        read_stdin_text()?
+    } else if args.from_clipboard {
+        read_clipboard()?
+    } else {
+        text_argument(&args.text, &args.file)?
+    };
     let typing = args.typing.resolve();
+    let use_bracketed = if args.no_bracketed_paste {
+        false
+    } else if args.bracketed_paste {
+        true
+    } else {
+        !text.is_empty() && bracketed_paste_enabled(&socket)
+    };
     let mut tail = Vec::new();
     if !args.keys.is_empty() {
         tail.extend(keys::encode(&args.keys, application_cursor(&socket))?);
     }
-    if args.enter {
+    let wants_submit = (args.enter || args.submit) && !args.no_submit;
+    if wants_submit {
         tail.push(0x0d);
     }
     if args.ctrl_c {
@@ -139,7 +214,35 @@ pub(crate) fn send(args: SendArgs) -> Result<i32> {
     if args.ctrl_d {
         tail.push(0x04);
     }
-    if typing.chunk == 0 && typing.enter_delay.is_zero() {
+    if use_bracketed && !text.is_empty() {
+        let payload = wrap_bracketed_paste(&text);
+        // Send large payloads in safe 4 KiB chunks so PTY kernel buffers never drop bytes.
+        for chunk in payload.chunks(4096) {
+            send_bytes(&socket, chunk.to_vec())?;
+        }
+        if !tail.is_empty() {
+            let settle = args
+                .settle_ms
+                .map(Duration::from_millis)
+                .unwrap_or_else(|| {
+                    if !typing.enter_delay.is_zero() {
+                        typing.enter_delay
+                    } else {
+                        Duration::from_millis(100)
+                    }
+                });
+            if !settle.is_zero() {
+                thread::sleep(settle);
+            }
+            send_bytes(&socket, tail)?;
+        }
+        return Ok(0);
+    }
+    let settle_delay = args
+        .settle_ms
+        .map(Duration::from_millis)
+        .unwrap_or(typing.enter_delay);
+    if typing.chunk == 0 && settle_delay.is_zero() {
         // Everything in one write, exactly as before spec 007.
         let mut data = text.into_bytes();
         data.extend(tail);
@@ -149,8 +252,8 @@ pub(crate) fn send(args: SendArgs) -> Result<i32> {
     let typed = !text.is_empty();
     type_text(&socket, &text, &typing)?;
     if !tail.is_empty() {
-        if typed {
-            thread::sleep(typing.enter_delay);
+        if typed && !settle_delay.is_zero() {
+            thread::sleep(settle_delay);
         }
         send_bytes(&socket, tail)?;
     }
@@ -786,32 +889,48 @@ fn pad(text: &str, width: usize) -> String {
 
 pub(crate) fn list(args: ListArgs) -> Result<i32> {
     let entries = session::entries();
+    let stalled_ms = args.stalled_ms;
+    let probed: Vec<(session::Entry, &'static str)> = thread::scope(|scope| {
+        let handles: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                scope.spawn(move || {
+                    let socket = PathBuf::from(&entry.socket);
+                    let timeout = Duration::from_millis(1500);
+                    let answer = request_with_timeout(&socket, json!({ "op": "screen" }), timeout);
+                    let state = match &answer {
+                        Ok(response) => {
+                            let screen = response
+                                .get("screen")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let quiet =
+                                request_with_timeout(&socket, json!({ "op": "status" }), timeout)
+                                    .ok()
+                                    .and_then(|status| {
+                                        status.get("quiet_ms").and_then(Value::as_u64)
+                                    });
+                            match quiet {
+                                Some(quiet_ms) => {
+                                    state::classify(screen, quiet_ms, stalled_ms).name()
+                                }
+                                None if state::is_asking(screen) => "asking",
+                                None => "up",
+                            }
+                        }
+                        Err(_) => "dead",
+                    };
+                    (entry, state)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
     let mut rows = Vec::new();
-    for entry in entries {
-        let socket = PathBuf::from(&entry.socket);
-        let answer = request_with_timeout(
-            &socket,
-            json!({ "op": "screen" }),
-            Duration::from_millis(1500),
-        );
-        let state = match &answer {
-            Ok(response) => {
-                let screen = response
-                    .get("screen")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let quiet = host_status(&socket)
-                    .ok()
-                    .flatten()
-                    .and_then(|status| status.get("quiet_ms").and_then(Value::as_u64));
-                match quiet {
-                    Some(quiet_ms) => state::classify(screen, quiet_ms, 8000).name(),
-                    None if state::is_asking(screen) => "asking",
-                    None => "up",
-                }
-            }
-            Err(_) => "dead",
-        };
+    for (entry, state) in probed {
         // A dead host is hidden, never forgotten: its record is what `h1 recover` reopens from.
         if state == "dead" && !args.all {
             continue;
@@ -832,6 +951,30 @@ pub(crate) fn list(args: ListArgs) -> Result<i32> {
     }
     if rows.is_empty() {
         println!("no sessions are running (start one with `h1 open -n NAME -- command`)");
+        return Ok(0);
+    }
+    if args.wide {
+        println!(
+            "{}{}{}{}{}{}PROGRAM",
+            pad("NAME", 18),
+            pad("STATE", 9),
+            pad("ROLE", 12),
+            pad("MODEL", 26),
+            pad("PID", 8),
+            pad("SIZE", 9),
+        );
+        for (entry, state) in rows {
+            println!(
+                "{}{}{}{}{}{}{}",
+                pad(&entry.name, 18),
+                pad(state, 9),
+                pad(entry.role.as_deref().unwrap_or("-"), 12),
+                pad(entry.model.as_deref().unwrap_or("-"), 26),
+                pad(&entry.pid.to_string(), 8),
+                pad(&format!("{}x{}", entry.cols, entry.rows), 9),
+                pad(&entry.command.join(" "), 50),
+            );
+        }
         return Ok(0);
     }
     println!(
@@ -874,45 +1017,125 @@ fn kill_process_tree(pid: u32) -> Result<()> {
 
 pub(crate) fn stop(args: StopArgs) -> Result<i32> {
     let socket = args.connection.path()?;
-    match request(&socket, json!({ "op": "stop" })) {
-        Ok(_) => {}
-        Err(error) if is_unknown_operation(&error) => {
-            // An older host: end it by its process id, which a named session recorded.
-            let pid = session::entries()
-                .into_iter()
-                .find(|entry| Path::new(&entry.socket) == socket)
-                .map(|entry| entry.pid);
-            match pid {
-                Some(pid) => kill_process_tree(pid)?,
-                None => {
-                    return Err(anyhow!(
-                        "this host is older than `stop` and was not started with --name, so it cannot be \
-                         found; close its window or end its process"
-                    ));
+    let entry = session::entries()
+        .into_iter()
+        .find(|entry| Path::new(&entry.socket) == socket);
+
+    // If this session is hosted by the shared daemon, ask the daemon to stop & reap it directly.
+    if entry.as_ref().is_some_and(|e| e.daemon)
+        && let Some(ref e) = entry
+    {
+        let _ = request_with_timeout(
+            &session::daemon_socket(),
+            json!({
+                "op": "session_stop",
+                "name": e.name,
+                "force": args.force,
+                "grace_ms": if args.force { 0 } else { 600 },
+            }),
+            Duration::from_secs(args.timeout.max(2)),
+        );
+    } else {
+        let stop_req = json!({
+            "op": "stop",
+            "force": args.force,
+            "grace_ms": if args.force { 0 } else { 600 },
+        });
+        match request_with_timeout(&socket, stop_req, Duration::from_secs(args.timeout.max(2))) {
+            Ok(_) => {}
+            Err(error) if is_unknown_operation(&error) => {
+                // An older host: end it by its process id, which a named session recorded.
+                let pid = entry.as_ref().map(|e| e.pid);
+                match pid {
+                    Some(pid) => kill_process_tree(pid)?,
+                    None => {
+                        return Err(anyhow!(
+                            "this host is older than `stop` and was not started with --name, so it cannot be \
+                             found; close its window or end its process"
+                        ));
+                    }
                 }
             }
-        }
-        Err(error) => {
-            // A named session whose host is gone still has its record: stopping it drops that record.
-            if let Some(name) = &args.connection.name
-                && session::entries().iter().any(|entry| &entry.name == name)
-            {
-                session::forget(name);
-                println!("forgot {name}: no host was running");
-                return Ok(0);
+            Err(error) => {
+                // A named session whose host is gone still has its record: stopping it drops that record.
+                if let Some(name) = &args.connection.name
+                    && entry.is_some()
+                {
+                    let _ = fs::remove_file(&socket);
+                    session::forget(name);
+                    println!("forgot {name}: no host was running");
+                    return Ok(0);
+                }
+                return Err(error.context(format!("no session answers on {}", socket.display())));
             }
-            return Err(error.context(format!("no session answers on {}", socket.display())));
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(args.timeout);
-    while request(&socket, json!({ "op": "screen" })).is_ok() {
+
+    let wait_window = if args.force {
+        Duration::from_millis(800)
+    } else {
+        Duration::from_secs(args.timeout)
+    };
+    let deadline = Instant::now() + wait_window;
+    while request_with_timeout(
+        &socket,
+        json!({ "op": "screen" }),
+        Duration::from_millis(200),
+    )
+    .is_ok()
+    {
         if Instant::now() >= deadline {
-            return Err(anyhow!(
-                "the session is still answering after {} s",
-                args.timeout
-            ));
+            // Escalate cleanly: never leave `"still answering after 5 s"` orphans!
+            let _ = request_with_timeout(
+                &socket,
+                json!({ "op": "stop", "force": true, "grace_ms": 0 }),
+                Duration::from_millis(500),
+            );
+            if let Some(ref e) = entry {
+                if let Some(cpid) = e.child_pid {
+                    #[cfg(unix)]
+                    control::signal_process_group(cpid, libc::SIGKILL);
+                    #[cfg(windows)]
+                    control::kill_pid_tree_force(cpid);
+                }
+                if !e.daemon && e.pid > 0 {
+                    #[cfg(unix)]
+                    control::signal_process_group(e.pid, libc::SIGKILL);
+                    #[cfg(windows)]
+                    control::kill_pid_tree_force(e.pid);
+                }
+            }
+            let reap_deadline = Instant::now() + Duration::from_millis(1200);
+            while Instant::now() < reap_deadline {
+                let child_dead = entry
+                    .as_ref()
+                    .and_then(|e| e.child_pid)
+                    .is_none_or(control::process_is_dead);
+                let host_dead = entry
+                    .as_ref()
+                    .is_none_or(|e| e.daemon || control::process_is_dead(e.pid));
+                if child_dead && host_dead {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            let _ = fs::remove_file(&socket);
+            break;
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    // Verify child PID/PGID dead (including zombies) and clean stale socket/registry.
+    if let Some(ref e) = entry {
+        if let Some(cpid) = e.child_pid
+            && !control::process_is_dead(cpid)
+        {
+            #[cfg(unix)]
+            control::signal_process_group(cpid, libc::SIGKILL);
+            #[cfg(windows)]
+            control::kill_pid_tree_force(cpid);
+        }
+        let _ = fs::remove_file(&socket);
     }
     if let Some(name) = &args.connection.name {
         session::forget(name);
@@ -1017,6 +1240,36 @@ pub(crate) fn watch(args: WatchArgs) -> Result<i32> {
     let mut previous_state: Option<State> = None;
     // Whether the current stall episode has already been re-armed (`watch --rearm` only).
     let mut rearm_fired = false;
+    // Open a push `event_subscribe` wakeup stream so `watch` reacts in milliseconds on state
+    // changes instead of waiting a full polling interval (falls back cleanly on legacy hosts).
+    let (push_tx, push_rx) = mpsc::channel::<()>();
+    {
+        let push_socket = socket.clone();
+        thread::spawn(move || {
+            let Ok(stream) = ipc::connect(&push_socket) else {
+                return;
+            };
+            let req = crate::wire::Request::EventSubscribe {
+                kinds: Vec::new(),
+                replay: false,
+            };
+            let Ok(mut msg) = serde_json::to_vec(&req) else {
+                return;
+            };
+            msg.push(b'\n');
+            if (&stream).write_all(&msg).is_err() || (&stream).flush().is_err() {
+                return;
+            }
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+                if push_tx.send(()).is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        });
+    }
     loop {
         let (state, look) = match look(&socket, &mut quiet) {
             Ok(look) => (look.state(args.stalled_ms), look),
@@ -1088,7 +1341,10 @@ pub(crate) fn watch(args: WatchArgs) -> Result<i32> {
         if report && args.once {
             return Ok(0);
         }
-        thread::sleep(Duration::from_millis(args.interval_ms.max(50)));
+        // Wake immediately on any push event, or fall back to interval timer for quiet_ms thresholds.
+        let wait_dur = Duration::from_millis(args.interval_ms.max(50));
+        let _ = push_rx.recv_timeout(wait_dur);
+        while push_rx.try_recv().is_ok() {}
     }
 }
 
@@ -1127,6 +1383,80 @@ pub(crate) fn open(args: OpenArgs) -> Result<i32> {
     let exe = env::current_exe().context("failed to resolve h1 executable")?;
     let title = args.title.clone().unwrap_or_else(|| format!("h1: {name}"));
     let window_here = cfg!(windows) && !args.detached;
+
+    // If a persistent per-node `h1 daemon` is running (and we don't need a Windows host console),
+    // host this session directly inside the daemon for Rex-grade persistence and zero extra daemons.
+    if !window_here && env::var_os("H1_NO_DAEMON").is_none() && daemon::is_running() {
+        if let Some(cwd) = &args.cwd
+            && !cwd.is_dir()
+        {
+            anyhow::bail!("working directory {} does not exist", cwd.display());
+        }
+        let parent = args
+            .graph
+            .parent
+            .clone()
+            .or_else(|| env::var("H1_SELF").ok())
+            .filter(|p| !p.is_empty() && p != &name);
+        let req = daemon::OpenSessionRequest {
+            name: name.clone(),
+            command: args
+                .command
+                .iter()
+                .map(|w| w.to_string_lossy().into_owned())
+                .collect(),
+            cwd: args
+                .cwd
+                .clone()
+                .or_else(|| env::current_dir().ok())
+                .map(|p| p.display().to_string()),
+            title: Some(title),
+            cols: args.cols,
+            rows: args.rows,
+            env: args.env.clone(),
+            record: args.record.as_ref().map(|p| p.display().to_string()),
+            role: args.graph.role.clone(),
+            parent,
+            model: args.graph.model.clone(),
+            brief: args.renew.brief.clone(),
+            resume_log: args.renew.resume_log.clone(),
+            new_cmd: args.renew.new_cmd.clone(),
+            ready_regex: args.renew.ready_regex.clone(),
+            auto_rearm: args.renew.auto_rearm,
+            guard: None,
+        };
+        let resp = daemon::open_session_via_daemon(&req)?;
+        #[cfg(not(windows))]
+        if !args.detached
+            && let Err(error) = open_attach_terminal(&socket, args.terminal.as_deref())
+        {
+            let _ = request_with_timeout(
+                &session::daemon_socket(),
+                json!({ "op": "session_stop", "name": name, "force": true }),
+                Duration::from_secs(2),
+            );
+            return Err(error);
+        }
+        if args.json {
+            println!(
+                "{}",
+                json!({
+                    "name": name,
+                    "socket": socket,
+                    "pid": resp["pid"],
+                    "child_pid": resp["child_pid"],
+                    "daemon": true,
+                    "window": !args.detached
+                })
+            );
+        } else {
+            println!(
+                "opened {name} (daemon-hosted, socket {}; reach it with -n {name})",
+                socket.display()
+            );
+        }
+        return Ok(0);
+    }
 
     let mut host: Vec<OsString> = vec![
         "host".into(),
@@ -1221,8 +1551,13 @@ pub(crate) fn open(args: OpenArgs) -> Result<i32> {
         thread::sleep(Duration::from_millis(100));
     }
     #[cfg(not(windows))]
-    if !args.detached {
-        open_attach_terminal(&socket, args.terminal.as_deref())?;
+    if !args.detached
+        && let Err(error) = open_attach_terminal(&socket, args.terminal.as_deref())
+    {
+        let _ = request_with_timeout(&socket, json!({ "op": "stop" }), Duration::from_secs(2));
+        let _ = child.kill();
+        session::forget(&name);
+        return Err(error);
     }
     if args.json {
         println!(
