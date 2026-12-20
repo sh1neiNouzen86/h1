@@ -3,8 +3,9 @@
 //! Security:
 //! - Defaults strictly to `127.0.0.1` loopback (publishable over Tailscale/Gatehouse).
 //! - Refuses non-loopback bind addresses unless a non-empty bearer token is configured via `--token-env`.
-//! - When a bearer token is configured, every `/v1/*` API & WebSocket request requires
-//!   `Authorization: Bearer <token>` (or `?token=<token>` for browser WebSocket upgrades).
+//! - When a bearer token is configured, every `/v1/*` API & WebSocket request and the
+//!   `/battlefield` canvas page require `Authorization: Bearer <token>`
+//!   (or `?token=<token>` for browser navigation and WebSocket upgrades).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -70,6 +71,18 @@ pub(crate) fn start(
     Ok(bound)
 }
 
+fn auth_required(path: &str) -> bool {
+    path.starts_with("/v1/") || path == "/battlefield"
+}
+
+fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
+    match path {
+        "/" => Some(("text/html; charset=utf-8", DASHBOARD_HTML.as_bytes())),
+        "/battlefield" => Some(("text/html; charset=utf-8", BATTLEFIELD_HTML.as_bytes())),
+        _ => None,
+    }
+}
+
 fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&str>) -> Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -113,7 +126,7 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
 
     // Auth check for protected routes whenever a bearer token is configured.
     if let Some(expected) = token.filter(|t| !t.is_empty())
-        && path.starts_with("/v1/")
+        && auth_required(path)
         && !check_auth(&headers, query, expected)
     {
         return write_http(
@@ -134,12 +147,10 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
     }
 
     match path {
-        "/" => write_http(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            DASHBOARD_HTML.as_bytes(),
-        ),
+        "/" | "/battlefield" => {
+            let (content_type, body) = static_route(path).expect("static route");
+            write_http(&mut stream, "200 OK", content_type, body)
+        }
         "/v1/sessions" => {
             let body = serde_json::to_vec(&state.sessions_json())?;
             write_http(&mut stream, "200 OK", "application/json", &body)
@@ -378,6 +389,8 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
+const BATTLEFIELD_HTML: &str = include_str!("battlefield.html");
+
 const DASHBOARD_HTML: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>h1 Fleet Status</title>
@@ -426,5 +439,34 @@ mod tests {
         assert!(validate_bind("127.0.0.1:7431".parse().unwrap(), None).is_ok());
         assert!(validate_bind("0.0.0.0:7431".parse().unwrap(), None).is_err());
         assert!(validate_bind("0.0.0.0:7431".parse().unwrap(), Some("secret-tok")).is_ok());
+    }
+
+    #[test]
+    fn battlefield_route_requires_auth_and_is_self_contained() {
+        assert!(auth_required("/battlefield"));
+        assert!(auth_required("/v1/map"));
+        assert!(!auth_required("/"));
+        let headers = std::collections::BTreeMap::new();
+        assert!(!check_auth(&headers, None, "secret-tok"));
+        assert!(!check_auth(&headers, Some("token=wrong"), "secret-tok"));
+        assert!(check_auth(&headers, Some("token=secret-tok"), "secret-tok"));
+        let (content_type, body) = static_route("/battlefield").expect("battlefield route");
+        assert_eq!(content_type, "text/html; charset=utf-8");
+        let html = std::str::from_utf8(body).expect("utf8 html");
+        for needle in [
+            "perlin2",
+            "fbm",
+            "/v1/map",
+            "/v1/events",
+            "prefers-reduced-motion",
+            "production",
+            "upgrade",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        for banned in ["http://", "https://", "src=", "@import"] {
+            assert!(!html.contains(banned), "external ref {banned}");
+        }
+        assert!(static_route("/nope").is_none());
     }
 }
