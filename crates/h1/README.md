@@ -353,6 +353,18 @@ Move the data directory to its new location:
 mv ~/.agent-cli-lab ~/.h1
 ```
 
+## Battlefield map
+
+`h1 map` prints a terminal HUD of the live battlefield: command centers dispatch units (agent sessions), productions (`.bp` pools / model factories) spawn units, and upgrades (long-running local processes, declared with `upgrade` blocks; `service` is a legacy alias) buff the productions that use them. `h1 map plan.bp` overlays a battleplan, `--watch 2` refreshes, and `--json` prints the version 1 map contract (field names such as `buildings` and the `service` building kind are kept for compatibility).
+
+The daemon serves the same map as a canvas page with procedurally generated terrain (seeded from the battleplan name, so a plan always gets the same map), productions and upgrades placed on buildable ground, and units moving along their edges:
+
+```sh
+$ h1 daemon start --http 127.0.0.1:7431 --token-env H1_MAP_TOKEN
+```
+
+Then open `http://127.0.0.1:7431/battlefield?token=<token>` (the token is the value of the named environment variable; `/battlefield` and `/v1/*` require it, loopback without a token also works). The page is embedded in the binary, needs no external assets, updates live over `/v1/events` with `/v1/map` polling as fallback, and keeps the last frame with a notice if the daemon goes away. Hover or arrow keys inspect a node, click or Enter pins it, and `prefers-reduced-motion` stops unit movement.
+
 ## Build and test
 
 ```sh

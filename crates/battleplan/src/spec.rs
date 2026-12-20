@@ -132,7 +132,7 @@ pub struct Spec {
     /// `pool` blocks: N workers cut from a prototype (already expanded into harnesses).
     pub pools: Vec<Pool>,
     pub decisions: Vec<Decision>,
-    /// `service` blocks: long-running local processes the lab governs.
+    /// `upgrade` blocks (legacy alias `service`): long-running local processes the lab governs.
     pub services: Vec<Service>,
     /// `(harness, decision)` pairs from `can_ask`.
     pub asks: Vec<(String, String)>,
@@ -181,7 +181,7 @@ pub struct Pool {
     pub min: u32,
     pub max: Option<u32>,
     pub idle_ttl: Option<String>,
-    /// SC2-inspired production house class (`Barracks`, `Robotics`, `Starport`, `Nexus`, `Supply`, ...).
+    /// SC2-inspired production class (`Barracks`, `Robotics`, `Starport`, `Nexus`, `Supply`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facility: Option<String>,
     /// Default rally zone / milestone target where spawned units deploy.
@@ -190,7 +190,7 @@ pub struct Pool {
     /// Quota tier (`local`, `managed`, `scarce-gas`, `burst-free`, `unlimited`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<String>,
-    /// Battlefield zone where this production house sits.
+    /// Battlefield zone where this production sits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     pub constraints: serde_json::Value,

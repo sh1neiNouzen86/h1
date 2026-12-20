@@ -118,7 +118,7 @@ enum Commands {
     Status(StatusArgs),
     /// Find every agent instance on this machine (labs, Claude Code sessions including this one, Pi, opencode, codex, ...).
     Agents(agents::AgentsArgs),
-    /// Live SC2-inspired battlefield map showing command center, production houses, units, zones, edges and alerts.
+    /// Live SC2-inspired battlefield map showing command center, productions, upgrades, units, zones, edges and alerts.
     Map(map::MapArgs),
     /// Diagnose rename/migration problems: print the registry dir in use, whether the pre-rename registries (home dir and temp dir) still hold sessions, which h1 and old-named binaries and a retired labctl are on PATH, whether the h1-orchestrator skill links resolve, whether retired lab-commander links remain, whether old-named processes are still running. Exit 1 if anything needs attention.
     Doctor(DoctorArgs),

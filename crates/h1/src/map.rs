@@ -3,7 +3,7 @@
 //! Combines live `h1` sessions, live `h1 relation` edges, and an optional `.bp` battleplan
 //! into a single tactical topology where every node is classified as:
 //! - `command`: root orchestrator / Command Center (dispatches & verifies)
-//! - `building`: Production House (`pool` / model factory) or Infrastructure (`service`)
+//! - `building`: production (`pool` / model factory) or upgrade (`upgrade`, legacy alias `service`)
 //! - `unit`: active specialist agent session (or queued `.bp` harness)
 //!
 //! Supports both a compact terminal HUD (`h1 map`, `h1 map --watch 2`) and a versioned
@@ -19,7 +19,7 @@ use crate::wire::RelationKind;
 
 #[derive(Debug, Args)]
 pub(crate) struct MapArgs {
-    /// Optional `.bp` battleplan file to overlay declared production houses, services and queued units.
+    /// Optional `.bp` battleplan file to overlay declared productions, upgrades and queued units.
     #[arg(value_name = "FILE.bp")]
     pub file: Option<PathBuf>,
     /// Print JSON (`version: 1` live battlefield map contract) instead of the tactical HUD.
@@ -69,7 +69,7 @@ pub(crate) struct BuildingNode {
     pub id: String,
     pub name: String,
     pub node_kind: String,
-    /// `production` (model factory / `.bp` pool) or `service` (infrastructure).
+    /// `production` (model factory / `.bp` pool) or `service` (an upgrade; legacy value kept for the version 1 JSON contract).
     pub building_kind: String,
     /// SC2-inspired facility class: `Nexus`, `Barracks`, `Robotics`, `Starport`, `Supply`, `Infra`.
     pub class: String,
@@ -540,7 +540,7 @@ pub(crate) fn build_map(
 pub(crate) fn render_hud(map: &BattlefieldMap) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "H1 BATTLEFIELD  ·  Supply {} ({}● {}◆ {}◐ {}○ {}◌ {}■)  ·  Buildings {}  ·  Zones {}  ·  Alerts {}\n",
+        "H1 BATTLEFIELD  ·  Supply {} ({}● {}◆ {}◐ {}○ {}◌ {}■)  ·  Structures {}  ·  Zones {}  ·  Alerts {}\n",
         map.supply.used,
         map.supply.working,
         map.supply.asking,
@@ -574,7 +574,7 @@ pub(crate) fn render_hud(map: &BattlefieldMap) -> String {
     }
 
     if !map.buildings.is_empty() {
-        out.push_str("\nPRODUCTION HOUSES & STRUCTURES\n");
+        out.push_str("\nPRODUCTIONS & UPGRADES\n");
         out.push_str(&format!(
             "  {:<10} {:<12} {:<28} {:<8} {:<16} {}\n",
             "CLASS", "QUOTA", "MODEL / TARGET", "ACTIVE", "RALLY", "UNITS"
@@ -843,7 +843,7 @@ mod tests {
         );
         let hud = render_hud(&map);
         assert!(hud.contains("H1 BATTLEFIELD"));
-        assert!(hud.contains("PRODUCTION HOUSES"));
+        assert!(hud.contains("PRODUCTIONS & UPGRADES"));
         assert!(hud.contains("Barracks"));
         assert!(hud.contains("Starport"));
     }

@@ -57,6 +57,7 @@ comment       := "//" .*
 | `team` | 0..n | orchestration teams / graphs |
 | `workflow` | 0..n | higher-level multi-step flows |
 | `output` | 0..n | exported values |
+| `upgrade` | 0..n | long-running local process that buffs the productions using it (`service` is a legacy alias, still accepted) |
 
 ## Canonical example (team.bp)
 
