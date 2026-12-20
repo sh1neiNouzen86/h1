@@ -25,6 +25,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "pool",
     "decision",
     "service",
+    "upgrade",
 ];
 const LABELLED: &[&str] = &[
     "variable",
@@ -40,6 +41,7 @@ const LABELLED: &[&str] = &[
     "pool",
     "decision",
     "service",
+    "upgrade",
 ];
 const SINGLETONS: &[&str] = &["defaults", "system_one", "image"];
 
@@ -754,8 +756,8 @@ pub fn build(file: &crate::ast::File, scope: &crate::scope::Scope) -> Result<Spe
                             spec.decisions.push(d);
                         }
                     }
-                    "service" => {
-                        if let Some(s) = parse_service(&mut cx, block) {
+                    "service" | "upgrade" => {
+                        if let Some(s) = parse_service(&mut cx, block, kind) {
                             spec.services.push(s);
                         }
                     }
@@ -2648,9 +2650,9 @@ fn parse_decision(cx: &mut Cx, block: &crate::ast::Block) -> Option<(Decision, P
     };
     Some((d, (pool, model)))
 }
-fn parse_service(cx: &mut Cx, block: &crate::ast::Block) -> Option<Service> {
+fn parse_service(cx: &mut Cx, block: &crate::ast::Block, kind: &str) -> Option<Service> {
     let label = block.label.clone().unwrap_or_default();
-    let ctx = block_ctx("service", Some(&label));
+    let ctx = block_ctx(kind, Some(&label));
     let (assigns, _) = collect_body(
         cx,
         block,

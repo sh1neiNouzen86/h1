@@ -237,4 +237,17 @@ team "t" { root = "boss" }
         assert_eq!(db.health, None);
         assert_eq!(db.health_interval_ms, None);
     }
+
+    #[test]
+    fn upgrade_is_alias_of_service() {
+        let src = "battleplan 1\nupgrade \"techlab\" { command = \"postgres\" singleton = true }\nservice \"db\" { command = \"postgres\" }\n";
+        let spec = load_str("u.bp", src, &no_overrides()).expect("upgrade alias loads");
+        assert_eq!(spec.services.len(), 2);
+        assert_eq!(spec.services[0].name, "techlab");
+        assert_eq!(spec.services[0].command, vec!["postgres"]);
+        assert!(spec.services[0].singleton);
+        assert_eq!(spec.services[1].name, "db");
+        let bad = "battleplan 1\nupgrade { command = \"postgres\" }\n";
+        assert!(load_str("u.bp", bad, &no_overrides()).is_err());
+    }
 }
