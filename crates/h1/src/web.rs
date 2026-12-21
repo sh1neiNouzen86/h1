@@ -214,7 +214,7 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
         }
         "/v1/events" => serve_sse(&mut stream, state),
         p if p.starts_with("/v1/chat") => serve_panels_chat(&mut stream, query),
-        "/v1/logs" => serve_panels_logs(&mut stream, query),
+        "/v1/logs" => serve_panels_logs(&mut stream, query, state),
         "/v1/trace" => serve_panels_trace(&mut stream, query),
         "/v1/edits" => serve_panels_edits(&mut stream, query),
         "/v1/ws" => serve_websocket(&mut stream, &headers, state),
@@ -328,8 +328,12 @@ fn serve_panels_chat(stream: &mut TcpStream, query: Option<&str>) -> Result<()> 
     }
 }
 
-/// GET /v1/logs?agent= - SSE tail of the agent's transcript, redacted.
-fn serve_panels_logs(stream: &mut TcpStream, query: Option<&str>) -> Result<()> {
+/// GET /v1/logs?agent= - SSE tail of the agent's newest transcript, redacted.
+fn serve_panels_logs(
+    stream: &mut TcpStream,
+    query: Option<&str>,
+    state: &Arc<DaemonState>,
+) -> Result<()> {
     let Some(agent) = panels_agent(query) else {
         return write_http(
             stream,
@@ -338,12 +342,43 @@ fn serve_panels_logs(stream: &mut TcpStream, query: Option<&str>) -> Result<()> 
             br#"{"ok":false,"error":"agent required"}"#,
         );
     };
-    if crate::panels::http::agent_cwd(&agent).is_none() {
+    let Some(cwd) = crate::panels::http::agent_cwd(&agent) else {
         return panels_404(stream);
+    };
+    let files = crate::panels::http::transcript_paths(&cwd);
+    let Some(path) = files.last() else {
+        return write_http(
+            stream,
+            "404 Not Found",
+            "application/json",
+            br#"{"ok":false,"error":"no transcript yet"}"#,
+        );
+    };
+    stream.set_read_timeout(None)?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let mut offset = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut idle = 0u32;
+    while !state.is_stopped() {
+        let (body, next) = crate::panels::sse::tail_sse(path, offset, 200);
+        if next > offset {
+            offset = next;
+            if write!(stream, "{body}").is_err() || stream.flush().is_err() {
+                break;
+            }
+            idle = 0;
+        } else if idle.is_multiple_of(3)
+            && write!(stream, "{}", crate::panels::sse::heartbeat()).is_err()
+        {
+            break;
+        }
+        idle += 1;
+        std::thread::sleep(crate::panels::sse::POLL);
     }
-    let _ = stream;
-    let _ = agent;
-    anyhow::bail!("log tail streaming lands with the UI step")
+    Ok(())
 }
 
 /// GET /v1/trace?agent= - per-tool-call timeline as JSON.
