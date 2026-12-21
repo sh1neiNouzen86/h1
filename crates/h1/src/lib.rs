@@ -14,6 +14,7 @@ pub mod engine_config;
 pub mod engine_houses;
 pub mod engine_log;
 pub mod engine_loop;
+pub mod engine_unit;
 mod fleet;
 mod hub;
 mod ipc;
