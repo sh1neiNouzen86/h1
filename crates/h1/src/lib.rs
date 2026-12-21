@@ -9,6 +9,7 @@ mod control;
 mod daemon;
 mod doctor;
 mod fleet;
+pub mod fold;
 mod hub;
 mod ipc;
 mod keys;
