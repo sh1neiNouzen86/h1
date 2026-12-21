@@ -72,7 +72,10 @@ pub(crate) fn start(
 }
 
 fn auth_required(path: &str) -> bool {
-    path.starts_with("/v1/") || path == "/battlefield" || path == "/terminals"
+    path.starts_with("/v1/")
+        || path == "/battlefield"
+        || path == "/battlefield/classic"
+        || path == "/terminals"
 }
 
 /// Session name from a read-only `/v1/screen/<session>` path, percent-decoded.
@@ -104,7 +107,8 @@ fn percent_decode(raw: &str) -> Option<String> {
 fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
         "/" => Some(("text/html; charset=utf-8", DASHBOARD_HTML.as_bytes())),
-        "/battlefield" => Some(("text/html; charset=utf-8", BATTLEFIELD_HTML.as_bytes())),
+        "/battlefield" => Some(("text/html; charset=utf-8", FIELD_HTML.as_bytes())),
+        "/battlefield/classic" => Some(("text/html; charset=utf-8", BATTLEFIELD_HTML.as_bytes())),
         "/terminals" => Some(("text/html; charset=utf-8", TERMINALS_HTML.as_bytes())),
         _ => None,
     }
@@ -432,6 +436,22 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
 }
 
 const BATTLEFIELD_HTML: &str = include_str!("battlefield.html");
+const FIELD_HTML: &str = concat!(
+    include_str!("field/page.html"),
+    include_str!("field/iso.js"),
+    "\n",
+    include_str!("field/terrain.js"),
+    "\n",
+    include_str!("field/buildings.js"),
+    "\n",
+    include_str!("field/units.js"),
+    "\n",
+    include_str!("field/ui.js"),
+    "\n",
+    include_str!("field/main.js"),
+    "\n",
+    "</script>\n</body>\n</html>\n"
+);
 const TERMINALS_HTML: &str = include_str!("terminals.html");
 
 const DASHBOARD_HTML: &str = r#"<!doctype html>
@@ -487,13 +507,15 @@ mod tests {
     #[test]
     fn battlefield_route_requires_auth_and_is_self_contained() {
         assert!(auth_required("/battlefield"));
+        assert!(auth_required("/battlefield/classic"));
         assert!(auth_required("/v1/map"));
         assert!(!auth_required("/"));
         let headers = std::collections::BTreeMap::new();
         assert!(!check_auth(&headers, None, "secret-tok"));
         assert!(!check_auth(&headers, Some("token=wrong"), "secret-tok"));
         assert!(check_auth(&headers, Some("token=secret-tok"), "secret-tok"));
-        let (content_type, body) = static_route("/battlefield").expect("battlefield route");
+        // the classic canvas page remains the ?view=classic fallback
+        let (content_type, body) = static_route("/battlefield/classic").expect("classic route");
         assert_eq!(content_type, "text/html; charset=utf-8");
         let html = std::str::from_utf8(body).expect("utf8 html");
         for needle in [
@@ -507,6 +529,16 @@ mod tests {
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }
+        for banned in ["http://", "https://", "src=", "@import"] {
+            assert!(!html.contains(banned), "external ref {banned}");
+        }
+        // the default /battlefield route serves the new 2.5D field page
+        let (content_type, body) = static_route("/battlefield").expect("field route");
+        assert_eq!(content_type, "text/html; charset=utf-8");
+        let html = std::str::from_utf8(body).expect("utf8 html");
+        assert!(html.contains("/v1/map"), "field page fetches map");
+        assert!(html.contains("isoPoint"), "field page has iso math");
+        assert!(html.contains("Terrain"), "field page has terrain layer");
         for banned in ["http://", "https://", "src=", "@import"] {
             assert!(!html.contains(banned), "external ref {banned}");
         }
