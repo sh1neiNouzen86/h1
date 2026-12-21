@@ -29,6 +29,24 @@ li{overflow-wrap:anywhere}
 .legend{display:grid;grid-template-columns:16px 1fr;gap:4px 8px;align-items:center;color:var(--muted)}
 .sw{width:16px;height:12px;border:1px solid var(--line)}
 .hint{color:var(--muted);font-size:12px}
+.dock{margin:0 16px 16px;background:var(--panel);border:1px solid var(--line);border-radius:4px;display:flex;flex-direction:column;overflow:hidden;min-height:0}
+.dock .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line)}
+.dock .ptab{color:var(--muted);padding:2px 9px;border:1px solid var(--line);border-radius:4px;cursor:pointer}
+.dock .ptab.on{color:var(--ink);border-color:var(--accent)}
+.dock .bar select,.dock .bar input,.dock .bar button{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:2px 8px;border-radius:4px}
+.dock .rows{overflow-y:auto;max-height:220px;padding:6px 10px;font-size:12.5px}
+.dock.hidden .rows{display:none}
+.dock .block{margin:0 0 6px;padding:4px 8px;border-left:3px solid var(--line)}
+.dock .block .head{display:flex;gap:8px;align-items:baseline;color:var(--muted)}
+.dock .block .head b{color:var(--ink)}
+.dock .k-user{border-color:#2dd4bf}.dock .k-assistant{border-color:#a78bfa}
+.dock .k-thinking{border-color:#f59e0b;opacity:.85}.dock .k-toolcall{border-color:#f97316}
+.dock .k-toolresult{border-color:#84cc16}.dock .k-error{border-color:var(--bad)}
+.dock .row{padding:2px 4px;border-bottom:1px dotted var(--line);cursor:default}
+.dock .row:hover{background:var(--bg)}
+.dock .add{color:var(--accent)}.dock .del{color:var(--bad)}
+.dock .chip{border:1px solid var(--accent);border-radius:10px;padding:0 8px;color:var(--accent);cursor:pointer}
+.dock .empty{color:var(--muted);padding:8px}
 </style>
 </head>
 <body>
@@ -53,6 +71,18 @@ li{overflow-wrap:anywhere}
 <section><h2>Zones</h2><p id='zones'>none</p></section>
 </aside>
 </main>
+<div class='dock' id='dock'>
+<div class='bar'>
+<span class='ptab on' data-tab='chat'>Chat</span><span class='ptab' data-tab='trace'>Trace</span><span class='ptab' data-tab='edits'>Edits</span><span class='ptab' data-tab='logs'>Logs</span>
+<select id='dock-agent' aria-label='agent'></select>
+<input id='dock-filter' placeholder='filter' size='10' aria-label='filter'>
+<button id='dock-pause'>Pause</button>
+<button id='dock-collapse'>Collapse</button>
+<span class='chip' id='dock-pin' hidden></span>
+<span class='hint' id='dock-note'></span>
+</div>
+<div class='rows' id='dock-rows'><div class='empty'>pick an agent</div></div>
+</div>
 <script>
 'use strict';
 /* terrain:start */
