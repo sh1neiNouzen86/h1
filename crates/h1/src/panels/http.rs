@@ -130,8 +130,8 @@ pub fn transcript_paths(cwd: &str) -> Vec<PathBuf> {
 /// Parse every transcript into records (newest last), redaction included.
 pub fn all_records(agent: &str, cwd: &str) -> Vec<ChatRecord> {
     let mut out = Vec::new();
-    for (i, path) in transcript_paths(cwd).iter().enumerate() {
-        let Ok(content) = std::fs::read_to_string(path) else {
+    for path in transcript_paths(cwd) {
+        let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
         for (n, line) in content.lines().enumerate() {
@@ -140,7 +140,6 @@ pub fn all_records(agent: &str, cwd: &str) -> Vec<ChatRecord> {
             let pi = super::parse::pi_records(agent, &base, line);
             out.extend(claude);
             out.extend(pi);
-            let _ = i;
         }
     }
     out
