@@ -2,5 +2,9 @@
 //! Types land here first; the daemon endpoints and UI will consume them next.
 #![allow(dead_code)]
 
+#[cfg(test)]
+mod fixtures;
+
+pub mod parse;
 pub mod record;
 pub mod redact;
