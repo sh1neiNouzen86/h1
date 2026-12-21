@@ -2,6 +2,8 @@ mod adopt;
 mod agent_start;
 mod agents;
 mod audit;
+pub mod canvas_layout;
+pub mod canvas_view;
 mod commander;
 mod commands;
 mod conpty;

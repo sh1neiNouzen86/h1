@@ -170,6 +170,41 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
         );
     }
 
+    if method == "POST" && path == "/v1/canvas/layout" {
+        let len = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(1 << 20);
+        let mut body = vec![0u8; len];
+        if reader.read_exact(&mut body).is_err() {
+            return write_http(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"truncated body"}"#,
+            );
+        }
+        return match serde_json::from_slice::<crate::canvas_layout::Layout>(&body) {
+            Ok(layout) => {
+                let res = layout.save(&crate::canvas_layout::layout_path());
+                let body =
+                    serde_json::to_vec(&json!({ "ok": res.is_ok() })).map_err(std::io::Error::from);
+                write_http(&mut stream, "200 OK", "application/json", &body?)
+            }
+            Err(e) => write_http(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                format!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    serde_json::to_string(&e.to_string()).unwrap_or_default()
+                )
+                .as_bytes(),
+            ),
+        };
+    }
+
     if method != "GET" {
         return write_http(
             &mut stream,
@@ -198,6 +233,11 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
         "/" | "/battlefield" | "/terminals" | "/canvas" | "/canvas.js" => {
             let (content_type, body) = static_route(path).expect("static route");
             write_http(&mut stream, "200 OK", content_type, body)
+        }
+        "/v1/canvas/layout" => {
+            let layout = crate::canvas_layout::Layout::load(&crate::canvas_layout::layout_path());
+            let body = serde_json::to_vec(&layout)?;
+            write_http(&mut stream, "200 OK", "application/json", &body)
         }
         "/v1/sessions" => {
             let body = serde_json::to_vec(&state.sessions_json())?;
