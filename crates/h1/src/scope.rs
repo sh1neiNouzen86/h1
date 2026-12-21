@@ -55,6 +55,13 @@ pub fn scope_dir(base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    /// Env vars are process-global: serialize every test that touches them.
+    pub(crate) fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
 
     #[test]
     fn scope_hash_is_stable_and_differs() {
@@ -80,7 +87,8 @@ mod tests {
 
     #[test]
     fn env_scope_wins_when_set() {
-        // SAFETY: single-threaded test process; env vars are process-global anyway.
+        let _guard = env_lock().lock().unwrap();
+        // SAFETY: serialized by env_lock.
         unsafe { env::set_var("H1_SCOPE", "scope-test-123") };
         assert_eq!(scope_key(), "scope-test-123");
         unsafe { env::remove_var("H1_SCOPE") };
@@ -88,7 +96,8 @@ mod tests {
 
     #[test]
     fn empty_env_scope_falls_back() {
-        // SAFETY: single-threaded test process.
+        let _guard = env_lock().lock().unwrap();
+        // SAFETY: serialized by env_lock.
         unsafe { env::set_var("H1_SCOPE", "   ") };
         assert_ne!(scope_key(), "   ");
         unsafe { env::remove_var("H1_SCOPE") };
@@ -103,9 +112,11 @@ mod dir_isolation {
     /// different dir (separate instance). One sequential test: env vars are global.
     #[test]
     fn session_dir_follows_scope() {
+        let _guard = super::tests::env_lock().lock().unwrap();
         let base = std::env::temp_dir().join(format!("h1-scope-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         // SAFETY: single test, no other lib test touches H1_DIR/H1_SCOPE.
+        // SAFETY: serialized by env_lock.
         unsafe {
             std::env::set_var("H1_DIR", &base);
             std::env::set_var("H1_SCOPE", "scope-a");
