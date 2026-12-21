@@ -8,6 +8,7 @@ mod conpty;
 mod control;
 mod daemon;
 mod doctor;
+pub mod engine;
 mod fleet;
 mod hub;
 mod ipc;
