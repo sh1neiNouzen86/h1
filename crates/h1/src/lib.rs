@@ -9,6 +9,7 @@ mod control;
 mod daemon;
 mod doctor;
 pub mod engine;
+pub mod engine_log;
 mod fleet;
 mod hub;
 mod ipc;
