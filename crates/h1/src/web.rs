@@ -213,6 +213,10 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
             write_http(&mut stream, "200 OK", "application/json", &body)
         }
         "/v1/events" => serve_sse(&mut stream, state),
+        p if p.starts_with("/v1/chat") => serve_panels_chat(&mut stream, query),
+        "/v1/logs" => serve_panels_logs(&mut stream, query),
+        "/v1/trace" => serve_panels_trace(&mut stream, query),
+        "/v1/edits" => serve_panels_edits(&mut stream, query),
         "/v1/ws" => serve_websocket(&mut stream, &headers, state),
         _ => write_http(
             &mut stream,
@@ -291,6 +295,78 @@ fn serve_sse(stream: &mut TcpStream, state: &Arc<DaemonState>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Agent name from a `?agent=` query parameter.
+fn panels_agent(query: Option<&str>) -> Option<String> {
+    query?.split('&').find_map(|pair| {
+        pair.split_once("=")
+            .filter(|(k, _)| *k == "agent")
+            .map(|(_, v)| v.to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+fn panels_404(stream: &mut TcpStream) -> Result<()> {
+    write_http(
+        stream,
+        "404 Not Found",
+        "application/json",
+        br#"{"ok":false,"error":"no such agent"}"#,
+    )
+}
+
+/// GET /v1/chat?agent=&before=&limit= - paged chat history, newest last, redacted.
+fn serve_panels_chat(stream: &mut TcpStream, query: Option<&str>) -> Result<()> {
+    match crate::panels::http::chat_query(query) {
+        Ok(q) => {
+            let json =
+                crate::panels::http::chat_json(&q.agent, &q).map_err(|e| anyhow!("chat: {e}"))?;
+            write_http(stream, "200 OK", "application/json", json.as_bytes())
+        }
+        Err(e) => write_http(stream, e.status(), "application/json", e.body().as_bytes()),
+    }
+}
+
+/// GET /v1/logs?agent= - SSE tail of the agent's transcript, redacted.
+fn serve_panels_logs(stream: &mut TcpStream, query: Option<&str>) -> Result<()> {
+    let Some(agent) = panels_agent(query) else {
+        return write_http(
+            stream,
+            "400 Bad Request",
+            "application/json",
+            br#"{"ok":false,"error":"agent required"}"#,
+        );
+    };
+    if crate::panels::http::agent_cwd(&agent).is_none() {
+        return panels_404(stream);
+    }
+    let _ = stream;
+    let _ = agent;
+    anyhow::bail!("log tail streaming lands with the UI step")
+}
+
+/// GET /v1/trace?agent= - per-tool-call timeline as JSON.
+fn serve_panels_trace(stream: &mut TcpStream, query: Option<&str>) -> Result<()> {
+    let Some(agent) = panels_agent(query) else {
+        return write_http(
+            stream,
+            "400 Bad Request",
+            "application/json",
+            br#"{"ok":false,"error":"agent required"}"#,
+        );
+    };
+    let Some(cwd) = crate::panels::http::agent_cwd(&agent) else {
+        return panels_404(stream);
+    };
+    let body = serde_json::to_string(&crate::panels::trace::trace_json(&agent, &cwd))
+        .map_err(|e| anyhow!("trace: {e}"))?;
+    write_http(stream, "200 OK", "application/json", body.as_bytes())
+}
+
+/// GET /v1/edits?agent= - changed files with diff stats as JSON.
+fn serve_panels_edits(stream: &mut TcpStream, query: Option<&str>) -> Result<()> {
+    serve_panels_trace(stream, query)
 }
 
 fn serve_websocket(

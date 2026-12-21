@@ -10,3 +10,4 @@ pub mod parse;
 pub mod record;
 pub mod redact;
 pub mod sse;
+pub mod trace;

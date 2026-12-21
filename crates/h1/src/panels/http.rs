@@ -17,6 +17,15 @@ pub enum PanelsError {
     BadParam(&'static str),
 }
 
+impl std::fmt::Display for PanelsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PanelsError::NotFound => write!(f, "no such agent"),
+            PanelsError::BadParam(what) => write!(f, "bad param: {what}"),
+        }
+    }
+}
+
 impl PanelsError {
     pub fn status(&self) -> &'static str {
         match self {
