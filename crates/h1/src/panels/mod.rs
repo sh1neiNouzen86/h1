@@ -1,0 +1,6 @@
+//! Panels: Logs / Trace / Edits / Chat data model for the battlefield UI.
+//! Types land here first; the daemon endpoints and UI will consume them next.
+#![allow(dead_code)]
+
+pub mod record;
+pub mod redact;
