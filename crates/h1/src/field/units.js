@@ -6,6 +6,11 @@ const Units = (() => {
   const LOOP = { out: 6, work: 4, back: 6, pause: 3 };
   const RING_R = 2.2; // ring radius so units never stand on the building footprint
 
+  // walkable route from -> to (land only), with a straight-leg fallback
+  function route(state, from, to) {
+    return Walkable.route(state, from, to);
+  }
+
   function buildingCenter(state, homeId) {
     const a = state.anchorFor(homeId) || { x: 6, y: 6 };
     const m = state.map || {};
@@ -21,11 +26,14 @@ const Units = (() => {
       return UnitLogic.ringPlacement(center, slot, count, RING_R); // parked at home
     }
     if (u.role === 'scout') {
-      return UnitLogic.patrolPoint(center, (t + u.seed % 10) / 10, 4.5);
+      // scouts range widely but still on foot: snap the patrol ring to land
+      const raw = UnitLogic.patrolPoint(center, (t + u.seed % 10) / 10, 4.5);
+      const g = Walkable.grid(state);
+      const snap = Pathing.snapWalkable(g, raw);
+      return snap || raw;
     }
     if (u.role === 'warrior') {
-      const path = UnitLogic.walkPath(center, u.target);
-      const total = Math.max(1, UnitLogic.pathLength(path));
+      const path = route(state, center, u.target);
       const p = Math.min(1, t / 8 + (u.seed % 50) / 100);
       return UnitLogic.pointAlongPath(path, p);
     }
@@ -33,11 +41,11 @@ const Units = (() => {
     const cyc = LOOP.out + LOOP.work + LOOP.back + LOOP.pause;
     const p = ((t + u.seed % cyc) % cyc);
     if (p < LOOP.out) {
-      return UnitLogic.pointAlongPath(UnitLogic.walkPath(center, u.target), p / LOOP.out);
+      return UnitLogic.pointAlongPath(route(state, center, u.target), p / LOOP.out);
     }
     if (p < LOOP.out + LOOP.work) return { ...u.target };
     if (p < LOOP.out + LOOP.work + LOOP.back) {
-      return UnitLogic.pointAlongPath(UnitLogic.walkPath(u.target, center),
+      return UnitLogic.pointAlongPath(route(state, u.target, center),
         (p - LOOP.out - LOOP.work) / LOOP.back);
     }
     return UnitLogic.ringPlacement(center, slot, count, RING_R);
@@ -150,7 +158,8 @@ const Units = (() => {
       const center = buildingCenter(state, homeId);
       list.forEach((u, slot) => {
         const pos = positionOf(state, u, center, slot, list.length, t);
-        const p = ISO.toScreen(pos.x, pos.y, 0, state.cam, state.viewW, state.viewH);
+        const z = Walkable.groundZ(state, pos.x, pos.y);
+        const p = ISO.toScreen(pos.x, pos.y, z, state.cam, state.viewW, state.viewH);
         entries.push({ key: ISO.depthKey(pos.x, pos.y), u, p, slot });
       });
     }

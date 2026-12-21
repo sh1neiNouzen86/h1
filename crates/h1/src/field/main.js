@@ -52,7 +52,8 @@ const Field = (() => {
     for (const p of pts) n = Math.max(n, Math.ceil(Math.max(p.x, p.y)) + 6);
     n = Math.min(64, Math.max(12, n));
     state.worldN = n;
-    state.terrain = Terrain.render(0x1412 + n, n);
+    state.terrainSeed = 0x1412 + n;
+    state.terrain = Terrain.render(state.terrainSeed, n);
     if (!state.fittedOnce) fitView();
   }
 

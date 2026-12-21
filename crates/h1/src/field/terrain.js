@@ -66,15 +66,30 @@ const Terrain = (() => {
   }
   // Render terrain to an offscreen canvas covering iso bounds [0..n, 0..n].
   // Returns { canvas, minX, minY, maxX, maxY } in iso pixel space.
-  function render(seed, n) {
+  // deterministic height grid for a world, memoised (pathing and unit
+  // placement need the same numbers the painter used)
+  const HEIGHT_CACHE = new Map();
+  function heights(seed, n) {
+    const k = seed + ':' + n;
+    let h = HEIGHT_CACHE.get(k);
+    if (h) return h;
     const noise = makeNoise(seed);
-    const heights = [];
+    h = [];
+    for (let x = 0; x <= n; x++) {
+      h[x] = [];
+      for (let y = 0; y <= n; y++) h[x][y] = heightAt(noise, x, y);
+    }
+    if (HEIGHT_CACHE.size > 8) HEIGHT_CACHE.clear();
+    HEIGHT_CACHE.set(k, h);
+    return h;
+  }
+
+  function render(seed, n) {
+    const hs = heights(seed, n);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (let x = 0; x <= n; x++) {
-      heights[x] = [];
       for (let y = 0; y <= n; y++) {
-        const h = heightAt(noise, x, y);
-        heights[x][y] = h;
+        const h = hs[x][y];
         const p = ISO.isoPoint(x, y, 0);
         const p2 = ISO.isoPoint(x, y, h);
         minX = Math.min(minX, p2.x - ISO.tileW / 2);
@@ -93,9 +108,9 @@ const Terrain = (() => {
     for (let s = 0; s <= 2 * n; s++) {
       for (let x = Math.max(0, s - n); x <= Math.min(n, s); x++) {
         const y = s - x;
-        const hC = heights[x][y];
-        const hE = x + 1 <= n ? heights[x + 1][y] : hC;
-        const hS = y + 1 <= n ? heights[x][y + 1] : hC;
+        const hC = hs[x][y];
+        const hE = x + 1 <= n ? hs[x + 1][y] : hC;
+        const hS = y + 1 <= n ? hs[x][y + 1] : hC;
         const jit = rnd();
         // east cliff face (toward +x)
         if (hC > hE) {
@@ -141,5 +156,5 @@ const Terrain = (() => {
     const c = PALETTE[Math.min(PALETTE.length - 1, hC)];
     return `rgb(${Math.round(c[0] * k)},${Math.round(c[1] * k)},${Math.round(c[2] * k)})`;
   }
-  return { makeNoise, heightAt, render, tileColor };
+  return { makeNoise, heightAt, heights, render, tileColor };
 })();
