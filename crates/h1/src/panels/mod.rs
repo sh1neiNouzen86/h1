@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod fixtures;
 
+pub mod http;
 pub mod parse;
 pub mod record;
 pub mod redact;
