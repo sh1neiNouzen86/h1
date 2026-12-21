@@ -43,6 +43,7 @@ pub fn action_tag(a: Action) -> &'static str {
         Action::SpawnNext => "SPAWN-NEXT",
         Action::SurfaceOnce => "SURFACE",
         Action::NeedsHelp => "NEEDS",
+        Action::Wait => "WAIT",
     }
 }
 

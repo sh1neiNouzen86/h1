@@ -30,6 +30,8 @@ pub enum UnitEnd {
     Errored,
     /// The unit asked the manager something and is waiting.
     Asking,
+    /// Still working: neither ended nor stalled yet.
+    Working,
 }
 
 /// What the loop should do after a unit ends.
@@ -43,6 +45,8 @@ pub enum Action {
     SurfaceOnce,
     /// Attempts exhausted: record a NEEDS in the ledger, stop spawning.
     NeedsHelp,
+    /// Unit still working: wait for it to end.
+    Wait,
 }
 
 /// Pure decision: given how a unit ended, how many attempts were spent,
@@ -63,6 +67,7 @@ pub fn next_action(end: UnitEnd, attempts: u32, check_ok: bool, max: u32) -> Act
         UnitEnd::Stalled => Action::SpawnNext,
         UnitEnd::Errored => Action::SpawnNext,
         UnitEnd::Asking => Action::SurfaceOnce,
+        UnitEnd::Working => Action::Wait,
     }
 }
 

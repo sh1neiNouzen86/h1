@@ -89,6 +89,7 @@ pub fn on_unit_end(
                 }
             }
         }
+        Action::Wait => Step::Idle,
         Action::SpawnNext => {
             if state.active >= max_units {
                 // Concurrency cap: wait for a slot, try again when one frees.
