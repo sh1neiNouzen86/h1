@@ -32,3 +32,21 @@
 - State enum: `Working, Asking, Stalled, Gone`
 - `classify()` takes (screen, quiet_ms, stalled_ms)
 - `observe()` takes (screen, quiet_ms) uses global STALLED_MS
+## T121 Step B: wrapper-driven lifecycle (implemented)
+
+- The daemon IS the wrapper: it owns the agent PTY, so it records lifecycle first-hand.
+  Events pushed into `crate::track::Track` per session: `Started` (at spawn),
+  `Activity` (throttled PTY output, >=250ms), `Exited`/`Killed` (at pump end).
+- External hooks/wrappers emit over the existing bus: `h1 signal lifecycle.<agent>`
+  with one `LifecycleEvent` as JSON data. The daemon folds these too.
+- `session_list` renders ONLY the folded state (`fold::FoldState::name()`);
+  sessions with no events stay on the screen heuristic and are marked
+  `"lifecycle": false` (inferred). KIA persists a tombstone to
+  `$H1_DIR/tombstones/<name>.json` (`crate::tombstone`).
+- Turn events: pi/claude/codex/opencode hooks are NOT wired yet; PTY activity
+  is the fallback signal for all agents today.
+- Current behaviour (documented, not changed): trackers live in daemon memory;
+  if the H1 daemon dies, folded state resets (tombstones survive). Agent
+  survival across an H1 restart is out of scope per brief.
+- `host-gone` (pid gone + socket closed on 2 polls) is modelled in `fold::fold`
+  but not yet driven by a poller; daemon-death detection is a follow-up.
