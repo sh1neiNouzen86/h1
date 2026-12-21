@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use crate::canvas_links::{Link, dedupe};
 use crate::canvas_view::TileRect;
 use serde::{Deserialize, Serialize};
 
@@ -40,11 +41,13 @@ impl TileLayout {
     }
 }
 
-/// The whole canvas layout: one entry per tile.
+/// The whole canvas layout: one entry per tile plus the links between them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Layout {
     #[serde(default)]
     pub tiles: Vec<TileLayout>,
+    #[serde(default)]
+    pub links: Vec<Link>,
 }
 
 impl Layout {
@@ -68,6 +71,26 @@ impl Layout {
     pub fn put(&mut self, tile: TileLayout) {
         self.tiles.retain(|t| t.name != tile.name);
         self.tiles.push(tile);
+    }
+
+    /// Add a link, ignoring duplicates (same from/to pair).
+    pub fn put_link(&mut self, link: Link) -> bool {
+        if self.links.contains(&link) {
+            return false;
+        }
+        self.links.push(link);
+        true
+    }
+
+    /// Remove a tile and every link touching it (a dead tile takes its links).
+    pub fn remove_tile(&mut self, name: &str) {
+        self.tiles.retain(|t| t.name != name);
+        self.links.retain(|l| !l.touches(name));
+    }
+
+    /// Dedupe the link list in place.
+    pub fn dedupe_links(&mut self) {
+        self.links = dedupe(std::mem::take(&mut self.links));
     }
 }
 
@@ -120,6 +143,51 @@ mod tests {
         let loaded = Layout::load(&path);
         assert_eq!(loaded, layout);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn links_round_trip_and_dedupe_and_die_with_tile() {
+        let mut layout = Layout::default();
+        layout.put(TileLayout::from_rect(
+            "a".into(),
+            TileRect {
+                x: 0.0,
+                y: 0.0,
+                w: 240.0,
+                h: 140.0,
+            },
+        ));
+        layout.put(TileLayout::from_rect(
+            "b".into(),
+            TileRect {
+                x: 300.0,
+                y: 0.0,
+                w: 240.0,
+                h: 140.0,
+            },
+        ));
+        assert!(layout.put_link(Link::new("a", "b")));
+        assert!(!layout.put_link(Link::new("a", "b"))); // dedupe
+        assert!(layout.put_link(Link::new("b", "a")));
+        assert_eq!(layout.links.len(), 2);
+
+        let dir = std::env::temp_dir().join(format!("h1-canvas-links-{}", std::process::id()));
+        let path = dir.join("canvas-layout.json");
+        layout.save(&path).expect("save");
+        let mut loaded = Layout::load(&path);
+        assert_eq!(loaded, layout); // round-trip keeps links
+
+        loaded.remove_tile("b");
+        assert_eq!(
+            loaded
+                .tiles
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"]
+        );
+        assert!(loaded.links.is_empty()); // links die with the tile
         let _ = std::fs::remove_dir_all(&dir);
     }
 
