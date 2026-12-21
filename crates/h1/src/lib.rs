@@ -15,6 +15,7 @@ pub mod engine_houses;
 pub mod engine_log;
 pub mod engine_loop;
 pub mod engine_plan;
+pub mod engine_produce;
 pub mod engine_stalled;
 pub mod engine_unit;
 mod fleet;
@@ -171,6 +172,8 @@ enum Commands {
     Audit(audit::AuditArgs),
     /// Stop sessions that finished their work and have been idle for the ttl.
     Reap(lifecycle::ReapArgs),
+    /// Run the engine loop from a .bp plan file (dry-run by default).
+    ProducePlan(engine_produce::ProduceArgs),
     /// Re-arm sessions that failed: API or proxy error, program exited, host gone, stalled or spinning.
     Guard(lifecycle::GuardArgs),
     /// Show the tokens sessions have used, read from the harness's own transcripts.
@@ -886,6 +889,7 @@ pub fn execute(cli: Cli) -> Result<i32> {
         Commands::Alloc(args) => alloc_resource(args),
         Commands::Audit(args) => audit::run(args),
         Commands::Reap(args) => lifecycle::reap(args),
+        Commands::ProducePlan(args) => engine_produce::run(args),
         Commands::Guard(args) => lifecycle::guard(args),
         Commands::Tokens(args) => tokens::run(args),
         Commands::Ports(args) => portcmd::run(args),
