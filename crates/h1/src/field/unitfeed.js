@@ -13,7 +13,7 @@ const UnitFeed = (() => {
   // crude deterministic 0..1 from two ints
   function rnd(a, b) { return ((hash(String(a)) ^ hash(String(b))) % 1000) / 1000; }
 
-  // one mock unit for building b at slot i
+  // one mock unit for building b at global slot i (roles/states cycle globally)
   function makeUnit(b, i, map) {
     const id = b.id + '/u' + i;
     const role = ROLES[i % ROLES.length];
@@ -22,9 +22,9 @@ const UnitFeed = (() => {
     const target = zones.length
       ? { x: zones[zi].anchor.x, y: zones[zi].anchor.y }
       : { x: b.id.length % 5 + 14, y: (b.id.length * 2 + i) % 5 + 14 };
-    // states: mostly working, one stalled (with countdown), one errored, one KIA
-    const kind = i % 7;
-    const state = kind === 5 ? 'stalled' : kind === 6 ? 'errored' : kind === 4 ? 'kia' : 'working';
+    // states: mostly working, plus one stalled (countdown), one errored, one KIA
+    const kind = i % 5;
+    const state = ['working', 'idle', 'kia', 'stalled', 'errored'][kind];
     const hp = state === 'kia' ? 0 : Math.round(20 + rnd(id, Math.floor(Date.now() / 60000)) * 80);
     return {
       id, role, state, hp,
@@ -38,14 +38,16 @@ const UnitFeed = (() => {
   // feed for the whole map: each working building spawns up to 2 units
   function mockUnits(now, map) {
     const out = [];
+    let k = 0;
     for (const b of (map && map.buildings) || []) {
       if ((b.activeUnits || 0) === 0 && (b.capacity || 0) === 0) continue; // foundation
       const n = Math.min(2, Math.max(1, b.activeUnits || 1));
-      for (let i = 0; i < n; i++) out.push(makeUnit(b, i, map));
+      for (let i = 0; i < n; i++) out.push(makeUnit(b, k++, map));
     }
     return out;
   }
 
   return { mockUnits, makeUnit, ROLES, STATES };
 })();
+if (typeof window !== 'undefined') window.UnitFeed = UnitFeed;
 if (typeof module !== 'undefined') module.exports = UnitFeed;

@@ -69,6 +69,7 @@ const Units = (() => {
     } else if (role === 'warrior') { // armed humanoid: torso, helmet, rifle
       ctx.fillStyle = '#5f6b58'; ctx.fillRect(-4, -11 + step, 8, 8);
       ctx.fillStyle = '#454f40'; ctx.fillRect(-4, -14 + step, 8, 4); // helmet
+      ctx.fillStyle = tint; ctx.fillRect(-4, -14 + step, 8, 1.5);    // role stripe
       ctx.fillStyle = '#20251f'; ctx.fillRect(-1, -13 + step, 4, 2);
       ctx.fillStyle = '#2c3136'; ctx.fillRect(3, -9 + step, 6, 2);   // rifle
       ctx.fillStyle = '#3a4136'; ctx.fillRect(-4, -3, 3, 3 + step);  // legs
@@ -76,6 +77,7 @@ const Units = (() => {
     } else { // scout: slim body, antenna, radar dish
       ctx.fillStyle = '#6f7d8c'; ctx.fillRect(-3, -9 + step, 6, 7);
       ctx.fillStyle = '#39414a'; ctx.fillRect(-3, -12 + step, 6, 3); // head
+      ctx.fillStyle = tint; ctx.fillRect(-3, -12 + step, 6, 1.5);    // role stripe
       ctx.strokeStyle = '#9aa5b0'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(2, -12 + step); ctx.lineTo(5, -18 + step); ctx.stroke();
       ctx.fillStyle = '#c8503c'; ctx.fillRect(4, -19 + step, 2, 2);  // dish tip
@@ -125,6 +127,12 @@ const Units = (() => {
     ctx.beginPath();
     ctx.moveTo(p.x, p.y - 16 * s); ctx.lineTo(p.x + 9 * s, p.y - 13 * s); ctx.lineTo(p.x, p.y - 10 * s);
     ctx.closePath(); ctx.fill();
+    if (z.name) {
+      ctx.font = (10 * Math.max(0.9, s)) + 'px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(220,228,236,0.8)';
+      ctx.fillText(z.name, p.x, p.y + 12 * s);
+    }
     ctx.restore();
   }
 
@@ -148,7 +156,7 @@ const Units = (() => {
     }
     for (const e of UnitLogic.depthSort(entries)) {
       const { u, p } = e;
-      const s = state.cam.zoom;
+      const s = state.cam.zoom * 1.8; // RTS-readable unit size
       if (u.state === 'kia') { drawKia(ctx, p.x, p.y, s, t); continue; }
       const tint = { worker: '#d9a44a', warrior: '#7da05f', scout: '#5f8fa8' }[u.role];
       if (u.state === 'errored') {
