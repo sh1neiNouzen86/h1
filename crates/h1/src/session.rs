@@ -86,8 +86,16 @@ pub fn validate_name(name: &str) -> Result<()> {
     }
 }
 
-/// Directory of the sockets and registry files. `H1_DIR` overrides it.
+/// Directory of the sockets and registry files, per scope: one H1 instance per
+/// scope, all state under `<base>/scopes/<hash(scope_key)>`. `H1_DIR` overrides
+/// the base directory.
 pub fn session_dir() -> PathBuf {
+    crate::scope::scope_dir(&session_dir_base())
+}
+
+/// Unscoped base directory (H1_DIR or the fallback chain); also the parent of the
+/// per-scope directories.
+pub fn session_dir_base() -> PathBuf {
     session_dir_from(
         env::var_os("H1_DIR"),
         env::var_os("LOCALAPPDATA"),
