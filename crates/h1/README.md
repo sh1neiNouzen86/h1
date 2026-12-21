@@ -365,6 +365,8 @@ $ h1 daemon start --http 127.0.0.1:7431 --token-env H1_MAP_TOKEN
 
 Then open `http://127.0.0.1:7431/battlefield?token=<token>` (the token is the value of the named environment variable; `/battlefield` and `/v1/*` require it, loopback without a token also works). The page is embedded in the binary, needs no external assets, updates live over `/v1/events` with `/v1/map` polling as fallback, and keeps the last frame with a notice if the daemon goes away. Hover or arrow keys inspect a node, click or Enter pins it, and `prefers-reduced-motion` stops unit movement.
 
+The same page carries a tab bar: **Battlefield** | **Terminals**. The Terminals tab (`/terminals`, same token policy as `/battlefield`) gathers every running unit onto an infinite canvas, each node a live read-only mirror of that unit's terminal — rendered screen with ANSI colours and cursor, header with name, state (working/asking/stalled) and model. Drag to pan, ctrl+wheel to zoom, drag a header to move a node, and expand a node (button or double-click) for a large view. New units appear and ended ones disappear. Mirrors update from `GET /v1/sessions` plus `GET /v1/screen/<session>` (404 for an unknown session), nudged by `/v1/events`; no keystrokes are sent from the browser.
+
 ## Build and test
 
 ```sh
