@@ -13,6 +13,10 @@ recovery, resource ownership and cleanup. The harness inside each session does t
 only the judgment; never rebuild an h1 feature with a shell loop or a wrapper script, and never script
 setup, mount, unmount, or a git worktree — h1 provisions and cleans those up.
 
+Battlefield vocabulary: a team root is a command center dispatching units
+(agent sessions), a `.bp` pool is a production that spawns units, and an
+`upgrade` block is a long-running local process that buffs productions.
+
 - **h1 owns provisioning, ownership, and cleanup.** The skill does not script setup, mount, unmount, or a git worktree.
 
 1. **Discover.** Read `h1 --help` and `h1 <command> --help` (details: `crates/h1/README.md`)
