@@ -77,6 +77,8 @@ fn auth_required(path: &str) -> bool {
         || path == "/terminals"
         || path == "/canvas"
         || path == "/canvas.js"
+        || path == "/canvas_mirror.js"
+        || path == "/canvas_interact.js"
 }
 
 /// Session name from a read-only `/v1/screen/<session>` path, percent-decoded.
@@ -112,6 +114,14 @@ fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/terminals" => Some(("text/html; charset=utf-8", TERMINALS_HTML.as_bytes())),
         "/canvas" => Some(("text/html; charset=utf-8", CANVAS_HTML.as_bytes())),
         "/canvas.js" => Some(("text/javascript; charset=utf-8", CANVAS_JS.as_bytes())),
+        "/canvas_mirror.js" => Some((
+            "text/javascript; charset=utf-8",
+            CANVAS_MIRROR_JS.as_bytes(),
+        )),
+        "/canvas_interact.js" => Some((
+            "text/javascript; charset=utf-8",
+            CANVAS_INTERACT_JS.as_bytes(),
+        )),
         _ => None,
     }
 }
@@ -481,6 +491,8 @@ const BATTLEFIELD_HTML: &str = include_str!("battlefield.html");
 const TERMINALS_HTML: &str = include_str!("terminals.html");
 const CANVAS_HTML: &str = include_str!("canvas.html");
 const CANVAS_JS: &str = include_str!("canvas.js");
+const CANVAS_MIRROR_JS: &str = include_str!("canvas_mirror.js");
+const CANVAS_INTERACT_JS: &str = include_str!("canvas_interact.js");
 
 const DASHBOARD_HTML: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

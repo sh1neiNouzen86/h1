@@ -21,10 +21,12 @@ function zoomAt(v, sx, sy, factor) {
 
 const view = { tx: 40, ty: 40, k: 1 };
 let mode = "canvas"; // canvas | rts (M4 mounts rts here)
-const tiles = new Map(); // name -> {el, x, y, w, h}
+const tiles = new Map(); // name -> {el, name, x, y, w, h, mirror}
+const savedLayout = new Map(); // name -> {x, y, w, h} from the last session
+const interact = window.createCanvasInteract(() => view, () => tiles);
 
 function tileHtml(name, st) {
-  return `<div class="hd">${name} <span class="st">${st || ""}</span></div><div class="bd"></div>`;
+  return `<div class="hd">${name} <span class="st">${st || ""}</span></div><div class="bd"></div><div class="rs"></div>`;
 }
 
 function addTile(name, st) {
@@ -32,14 +34,18 @@ function addTile(name, st) {
   const n = tiles.size;
   const el = document.createElement("div");
   el.className = "tile";
-  el.style.left = 60 + (n % 5) * 260 + "px";
-  el.style.top = 60 + Math.floor(n / 5) * 160 + "px";
-  el.style.width = "240px";
-  el.style.height = "140px";
   el.innerHTML = tileHtml(name, st);
   el.dataset.name = name;
   document.getElementById("world").appendChild(el);
-  tiles.set(name, { el, x: 60 + (n % 5) * 260, y: 60 + Math.floor(n / 5) * 160, w: 240, h: 140 });
+  const t = { el, name, x: 60 + (n % 5) * 260, y: 60 + Math.floor(n / 5) * 160, w: 240, h: 140 };
+  const saved = savedLayout.get(name);
+  if (saved) window.applyTileRect(t, saved.x, saved.y, saved.w, saved.h);
+  else window.applyTileRect(t, t.x, t.y, t.w, t.h);
+  const mirror = new window.CanvasMirror(el.querySelector(".bd"), name);
+  t.mirror = mirror;
+  window.CanvasMirrorPoller.register(mirror);
+  interact.bind(el, t);
+  tiles.set(name, t);
 }
 
 async function refreshSessions() {
@@ -54,7 +60,13 @@ async function refreshSessions() {
     live.add(s.name);
     addTile(s.name, s.state);
   }
-  for (const [name] of tiles) if (!live.has(name)) { tiles.get(name).el.remove(); tiles.delete(name); }
+  for (const [name, t] of tiles) {
+    if (!live.has(name)) {
+      window.CanvasMirrorPoller.unregister(t.mirror);
+      t.el.remove();
+      tiles.delete(name);
+    }
+  }
 }
 
 // pan with drag, zoom at cursor
@@ -82,6 +94,10 @@ document.getElementById("viewbtn").onclick = () => {
   // M4 seam: mount rts view here; canvas stays in the DOM.
 };
 
-applyView(view);
-refreshSessions();
-setInterval(refreshSessions, 5000);
+// M2 startup: restore the saved layout first so tiles keep their positions.
+fetchCanvasLayout().then((rows) => {
+  for (const r of rows) if (r && r.name) savedLayout.set(r.name, r);
+  window.CanvasMirrorPoller.start();
+  refreshSessions();
+  setInterval(refreshSessions, 5000);
+});
