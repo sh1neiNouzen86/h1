@@ -11,6 +11,9 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
 header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--line)}
 h1{font-size:16px;margin:0;font-weight:600}
+.tabs{display:flex;gap:4px}
+.tab{color:var(--muted);text-decoration:none;padding:3px 10px;border:1px solid var(--line);border-radius:4px}
+.tab.active{color:var(--ink);background:var(--panel);border-color:var(--accent)}
 #supply{color:var(--muted)}
 #notice{color:var(--warn);min-height:20px}
 main{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:12px;padding:12px 16px}
@@ -30,7 +33,8 @@ li{overflow-wrap:anywhere}
 </head>
 <body>
 <header>
-<h1>h1 battlefield</h1>
+<h1>h1</h1>
+<nav class='tabs'><a class='tab active' id='tab-battlefield' href='/battlefield'>Battlefield</a><a class='tab' id='tab-terminals' href='/terminals'>Terminals</a></nav>
 <div id='supply'>loading productions, units and upgrades</div>
 <div id='notice' role='status'></div>
 </header>
@@ -112,6 +116,8 @@ function detailsFor(id){if(!id||!mapData)return 'Hover or use arrow keys. Click 
 function showDetails(id){detailsEl.textContent=detailsFor(id)}
 const token=new URLSearchParams(window.location.search).get('token');
 const tokenQuery=token?'?token='+encodeURIComponent(token):'';
+document.getElementById('tab-battlefield').href='/battlefield'+tokenQuery;
+document.getElementById('tab-terminals').href='/terminals'+tokenQuery;
 const authHeaders=token?{Authorization:'Bearer '+token}:{};
 function updateHud(){if(!mapData)return;const productions=entities.filter(function(e){return e.kind==='production'}).length;const upgrades=entities.filter(function(e){return e.kind==='upgrade'}).length;const s=mapData.supply||{};supplyEl.textContent=productions+' productions · '+upgrades+' upgrades · '+(s.used||0)+' units ('+(s.working||0)+' working · '+(s.asking||0)+' asking · '+(s.stalled||0)+' stalled · '+(s.queued||0)+' queued)';alertsEl.replaceChildren();const alerts=mapData.alerts||[];if(!alerts.length){const li=document.createElement('li');li.textContent='none';alertsEl.appendChild(li)}for(const a of alerts){const li=document.createElement('li');li.textContent=a.level+': '+a.target+' — '+a.reason;alertsEl.appendChild(li)}const zones=mapData.zones||[];zonesEl.textContent=zones.length?zones.map(function(z){return z.name+' ('+z.units+' units, '+z.working+' working, '+z.asking+' asking, '+z.stalled+' stalled)'}).join(' · '):'none'}
 function applyMap(next){mapData=next;const nextSeed=seedSource(next);if(nextSeed!==seedText){seedText=nextSeed;perm=makePermutation(hashSeed(seedText));renderTerrain()}layout();updateHud();showDetails(pinnedId||hoverId);draw(performance.now())}

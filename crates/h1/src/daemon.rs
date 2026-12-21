@@ -147,7 +147,7 @@ pub(crate) struct DaemonState {
 }
 
 impl DaemonState {
-    fn new(socket: PathBuf) -> Self {
+    pub(crate) fn new(socket: PathBuf) -> Self {
         Self {
             socket,
             started: Instant::now(),
@@ -213,6 +213,12 @@ impl DaemonState {
             })
             .collect();
         json!({ "ok": true, "sessions": list })
+    }
+
+    /// Live rendered screen for one session, or None when no such session runs.
+    pub(crate) fn screen_json(&self, name: &str) -> Option<Value> {
+        self.session(name)
+            .map(|managed| control::screen_json(&managed.shared))
     }
 }
 

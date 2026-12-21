@@ -72,13 +72,40 @@ pub(crate) fn start(
 }
 
 fn auth_required(path: &str) -> bool {
-    path.starts_with("/v1/") || path == "/battlefield"
+    path.starts_with("/v1/") || path == "/battlefield" || path == "/terminals"
+}
+
+/// Session name from a read-only `/v1/screen/<session>` path, percent-decoded.
+fn screen_route_name(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/v1/screen/")?;
+    if raw.is_empty() || raw.contains('/') {
+        return None;
+    }
+    percent_decode(raw)
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
         "/" => Some(("text/html; charset=utf-8", DASHBOARD_HTML.as_bytes())),
         "/battlefield" => Some(("text/html; charset=utf-8", BATTLEFIELD_HTML.as_bytes())),
+        "/terminals" => Some(("text/html; charset=utf-8", TERMINALS_HTML.as_bytes())),
         _ => None,
     }
 }
@@ -146,8 +173,23 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
         );
     }
 
+    if path.starts_with("/v1/screen/") {
+        return match screen_route_name(path).and_then(|name| state.screen_json(&name)) {
+            Some(screen) => {
+                let body = serde_json::to_vec(&screen)?;
+                write_http(&mut stream, "200 OK", "application/json", &body)
+            }
+            None => write_http(
+                &mut stream,
+                "404 Not Found",
+                "application/json",
+                br#"{"ok":false,"error":"no such session"}"#,
+            ),
+        };
+    }
+
     match path {
-        "/" | "/battlefield" => {
+        "/" | "/battlefield" | "/terminals" => {
             let (content_type, body) = static_route(path).expect("static route");
             write_http(&mut stream, "200 OK", content_type, body)
         }
@@ -390,6 +432,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
 }
 
 const BATTLEFIELD_HTML: &str = include_str!("battlefield.html");
+const TERMINALS_HTML: &str = include_str!("terminals.html");
 
 const DASHBOARD_HTML: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -468,5 +511,46 @@ mod tests {
             assert!(!html.contains(banned), "external ref {banned}");
         }
         assert!(static_route("/nope").is_none());
+    }
+
+    #[test]
+    fn terminals_route_requires_auth_and_is_self_contained() {
+        assert!(auth_required("/terminals"));
+        assert!(auth_required("/v1/screen/unit-1"));
+        let (content_type, body) = static_route("/terminals").expect("terminals route");
+        assert_eq!(content_type, "text/html; charset=utf-8");
+        let html = std::str::from_utf8(body).expect("utf8 html");
+        for needle in [
+            "Battlefield",
+            "Terminals",
+            "/v1/sessions",
+            "/v1/screen/",
+            "/v1/events",
+            "read-only",
+            "production",
+            "upgrade",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        for banned in ["http://", "https://", "src=", "@import", "/v1/send"] {
+            assert!(!html.contains(banned), "external or input ref {banned}");
+        }
+    }
+
+    #[test]
+    fn screen_route_decodes_name_and_unknown_session_is_none() {
+        assert_eq!(
+            screen_route_name("/v1/screen/unit-1").as_deref(),
+            Some("unit-1")
+        );
+        assert_eq!(
+            screen_route_name("/v1/screen/a%20b").as_deref(),
+            Some("a b")
+        );
+        assert_eq!(screen_route_name("/v1/screen/"), None);
+        assert_eq!(screen_route_name("/v1/screen/a/b"), None);
+        assert_eq!(screen_route_name("/v1/screen/%zz"), None);
+        let state = DaemonState::new(std::path::PathBuf::from("/tmp/h1-screen-test.sock"));
+        assert!(state.screen_json("no-such-unit").is_none());
     }
 }

@@ -746,6 +746,11 @@ fn styled_runs(screen: &vt100::Screen) -> Vec<Value> {
     runs
 }
 
+/// Rendered screen with styled spans, for read-only web mirrors. No input path.
+pub(crate) fn screen_json(shared: &HostShared) -> Value {
+    op_screen_json(&json!({ "spans": true }), shared)
+}
+
 fn op_screen_json(request: &Value, shared: &HostShared) -> Value {
     let parser = shared.parser.lock().unwrap();
     let screen = parser.screen();
