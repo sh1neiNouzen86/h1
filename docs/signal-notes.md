@@ -50,3 +50,14 @@
   survival across an H1 restart is out of scope per brief.
 - `host-gone` (pid gone + socket closed on 2 polls) is modelled in `fold::fold`
   but not yet driven by a poller; daemon-death detection is a follow-up.
+
+## T121 Step C: scope gap (what already works vs missing)
+
+Works today: `h1 open` reuses a running daemon (`daemon::is_running()` +
+`open_session_via_daemon`) and refuses a live duplicate name; sockets/registry
+resolve via `session::session_dir()` (H1_DIR env or fallback chain).
+Missing (the only gap to close):
+1. `scope_key()`: H1_SCOPE env -> git toplevel -> cwd (one small function).
+2. Per-scope session dir: `<base>/scopes/<hash(key)>` so each scope gets its
+   own socket/pidfile/lock -> one H1 instance per scope for free.
+3. No autostart anywhere today (out of scope unless needed; NEEDS logged).

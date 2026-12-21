@@ -21,6 +21,7 @@ mod portcmd;
 mod produce;
 mod relations;
 mod resources;
+mod scope;
 mod secretcmd;
 mod session;
 mod signals;

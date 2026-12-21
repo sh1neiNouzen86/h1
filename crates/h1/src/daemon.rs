@@ -675,6 +675,11 @@ fn open_in_daemon(state: &Arc<DaemonState>, mut req: OpenSessionRequest) -> Resu
     let _ = fs::remove_file(&socket);
 
     req.env.push(("H1_SELF".into(), req.name.clone()));
+    // Inherit the daemon's scope so every agent under it (and everything they
+    // spawn) resolves to the same H1 instance.
+    if !req.env.iter().any(|(k, _)| k == "H1_SCOPE") {
+        req.env.push(("H1_SCOPE".into(), crate::scope::scope_key()));
+    }
     let term_args = TerminalArgs {
         record: req.record.clone().map(PathBuf::from),
         cols: req.cols,
