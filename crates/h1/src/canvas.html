@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>h1 canvas</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; font: 13px monospace; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .tile { position: absolute; border: 1px solid #30363d; border-radius: 6px; background: #161b22;
+          box-shadow: 0 2px 8px #0008; }
+  .tile .hd { cursor: grab; padding: 4px 8px; color: #8b949e; user-select: none; }
+  .links { position: absolute; left: 0; top: 0; pointer-events: none; }
+  #bar { position: fixed; left: 8px; top: 8px; z-index: 5; }
+  #bar button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="bar"><button id="viewbtn">view: canvas</button></div>
+<svg class="links" id="links"></svg>
+<div id="world"></div>
+<script src="/canvas.js"></script>
+</body>
+</html>

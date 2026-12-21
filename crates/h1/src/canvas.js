@@ -1,0 +1,87 @@
+"use strict";
+// h1 canvas view: pan/zoom world, session tiles, view switch seam (M1).
+
+const TOKEN = new URLSearchParams(location.search).get("tok") || "";
+
+// Pure viewport transform helpers (tested server-side in canvas_view.rs too).
+function applyView(v) {
+  const world = document.getElementById("world");
+  const links = document.getElementById("links");
+  world.style.transform = `translate(${v.tx}px,${v.y ? v.ty : v.ty}px) scale(${v.k})`;
+  links.style.transform = world.style.transform;
+}
+function screenToWorld(v, sx, sy) {
+  return { x: (sx - v.tx) / v.k, y: (sy - v.ty) / v.k };
+}
+function zoomAt(v, sx, sy, factor) {
+  const k = Math.min(4, Math.max(0.2, v.k * factor));
+  const w = screenToWorld(v, sx, sy);
+  return { tx: sx - w.x * k, ty: sy - w.y * k, k };
+}
+
+const view = { tx: 40, ty: 40, k: 1 };
+let mode = "canvas"; // canvas | rts (M4 mounts rts here)
+const tiles = new Map(); // name -> {el, x, y, w, h}
+
+function tileHtml(name, st) {
+  return `<div class="hd">${name} <span class="st">${st || ""}</span></div><div class="bd"></div>`;
+}
+
+function addTile(name, st) {
+  if (tiles.has(name)) return;
+  const n = tiles.size;
+  const el = document.createElement("div");
+  el.className = "tile";
+  el.style.left = 60 + (n % 5) * 260 + "px";
+  el.style.top = 60 + Math.floor(n / 5) * 160 + "px";
+  el.style.width = "240px";
+  el.style.height = "140px";
+  el.innerHTML = tileHtml(name, st);
+  el.dataset.name = name;
+  document.getElementById("world").appendChild(el);
+  tiles.set(name, { el, x: 60 + (n % 5) * 260, y: 60 + Math.floor(n / 5) * 160, w: 240, h: 140 });
+}
+
+async function refreshSessions() {
+  const r = await fetch("/v1/sessions" + (TOKEN ? "?tok=" + encodeURIComponent(TOKEN) : ""), {
+    headers: TOKEN ? { Authorization: "Bearer " + TOKEN } : {},
+  });
+  if (!r.ok) return;
+  const list = await r.json();
+  const live = new Set();
+  for (const s of list) {
+    if (!s.name) continue;
+    live.add(s.name);
+    addTile(s.name, s.state);
+  }
+  for (const [name] of tiles) if (!live.has(name)) { tiles.get(name).el.remove(); tiles.delete(name); }
+}
+
+// pan with drag, zoom at cursor
+let panning = null;
+addEventListener("pointerdown", (e) => {
+  if (e.target.closest(".tile") || e.target.closest("#bar")) return;
+  panning = { sx: e.clientX, sy: e.clientY, tx: view.tx, ty: view.ty };
+});
+addEventListener("pointermove", (e) => {
+  if (!panning) return;
+  view.tx = panning.tx + e.clientX - panning.sx;
+  view.ty = panning.ty + e.clientY - panning.sy;
+  applyView(view);
+});
+addEventListener("pointerup", () => { panning = null; });
+addEventListener("wheel", (e) => {
+  e.preventDefault();
+  view = zoomAt(view, e.clientX, e.clientY, e.deltaY < 0 ? 1.1 : 0.9);
+  applyView(view);
+}, { passive: false });
+
+document.getElementById("viewbtn").onclick = () => {
+  mode = mode === "canvas" ? "rts" : "canvas";
+  document.getElementById("viewbtn").textContent = "view: " + mode;
+  // M4 seam: mount rts view here; canvas stays in the DOM.
+};
+
+applyView(view);
+refreshSessions();
+setInterval(refreshSessions, 5000);

@@ -72,7 +72,11 @@ pub(crate) fn start(
 }
 
 fn auth_required(path: &str) -> bool {
-    path.starts_with("/v1/") || path == "/battlefield" || path == "/terminals"
+    path.starts_with("/v1/")
+        || path == "/battlefield"
+        || path == "/terminals"
+        || path == "/canvas"
+        || path == "/canvas.js"
 }
 
 /// Session name from a read-only `/v1/screen/<session>` path, percent-decoded.
@@ -106,6 +110,8 @@ fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/" => Some(("text/html; charset=utf-8", DASHBOARD_HTML.as_bytes())),
         "/battlefield" => Some(("text/html; charset=utf-8", BATTLEFIELD_HTML.as_bytes())),
         "/terminals" => Some(("text/html; charset=utf-8", TERMINALS_HTML.as_bytes())),
+        "/canvas" => Some(("text/html; charset=utf-8", CANVAS_HTML.as_bytes())),
+        "/canvas.js" => Some(("text/javascript; charset=utf-8", CANVAS_JS.as_bytes())),
         _ => None,
     }
 }
@@ -189,7 +195,7 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
     }
 
     match path {
-        "/" | "/battlefield" | "/terminals" => {
+        "/" | "/battlefield" | "/terminals" | "/canvas" | "/canvas.js" => {
             let (content_type, body) = static_route(path).expect("static route");
             write_http(&mut stream, "200 OK", content_type, body)
         }
@@ -433,6 +439,8 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
 
 const BATTLEFIELD_HTML: &str = include_str!("battlefield.html");
 const TERMINALS_HTML: &str = include_str!("terminals.html");
+const CANVAS_HTML: &str = include_str!("canvas.html");
+const CANVAS_JS: &str = include_str!("canvas.js");
 
 const DASHBOARD_HTML: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
