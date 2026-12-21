@@ -1,0 +1,47 @@
+battleplan 1
+// battleplan-fleet.bp - T130: the flat fleet plan, 2026-12-21.
+// A plan node IS a production, not a unit. The command center is the loop.
+// Houses = provider capacity; a unit takes a slot or the production waits.
+
+defaults {
+  model_policy = "system-one"
+  sandbox = "local"
+  max_sessions = 16
+}
+
+// --- Houses: provider capacity, not hierarchy ---
+provider "llama-swap" {
+  type = "llama-swap"
+}
+provider "pi-free" {
+  type = "pi"
+}
+provider "muse" {
+  type = "muse"
+}
+
+// House qwen4: cap 6 slots on llama-swap/qwen4-35b-a3b-64k.
+model "qwen4" {
+  provider = "llama-swap"
+  id = "qwen4-35b-a3b-64k"
+  capabilities = ["chat", "tools"]
+  cap = 6
+}
+// House free-llm: pi on the free provider, cap 0 right now.
+model "free-llm" {
+  provider = "pi-free"
+  id = "pi"
+  capabilities = ["chat", "tools"]
+  cap = 0
+}
+// House muse: down, min 0 (nothing may start here).
+model "muse" {
+  provider = "muse"
+  id = "muse"
+  capabilities = ["chat", "tools"]
+  down = true
+  min = 0
+}
+system_one {
+  fallback = "muse"
+}
