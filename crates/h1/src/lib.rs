@@ -26,6 +26,7 @@ mod session;
 mod signals;
 mod state;
 mod tokens;
+pub mod tombstone;
 pub mod track;
 mod web;
 #[cfg(windows)]

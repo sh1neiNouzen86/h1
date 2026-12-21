@@ -146,7 +146,7 @@ pub(crate) struct DaemonState {
     sessions: Mutex<BTreeMap<String, Arc<ManagedSession>>>,
     /// Per-session lifecycle event stores (see crate::track). Wrapper/hook events
     /// fold into the authoritative state; sessions without events stay inferred.
-    trackers: Mutex<BTreeMap<String, crate::track::Track>>,
+    trackers: Arc<Mutex<BTreeMap<String, crate::track::Track>>>,
 }
 
 impl DaemonState {
@@ -158,8 +158,17 @@ impl DaemonState {
             stopped: Arc::new(AtomicBool::new(false)),
             hub: Arc::new(crate::hub::Hub::new()),
             sessions: Mutex::new(BTreeMap::new()),
-            trackers: Mutex::new(BTreeMap::new()),
+            trackers: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    fn push_lifecycle(&self, name: &str, event: crate::fold::LifecycleEvent) {
+        self.trackers
+            .lock()
+            .unwrap()
+            .entry(name.to_string())
+            .or_default()
+            .push(event);
     }
 
     fn session(&self, name: &str) -> Option<Arc<ManagedSession>> {
@@ -773,6 +782,14 @@ fn open_in_daemon(state: &Arc<DaemonState>, mut req: OpenSessionRequest) -> Resu
         .insert(req.name.clone(), managed);
 
     observe::start(&shared);
+    // The daemon hosts the agent PTY itself: it IS the wrapper. Record lifecycle
+    // first-hand; external hooks/wrappers can add more via `h1 signal lifecycle.<agent>`.
+    state.push_lifecycle(
+        &req.name,
+        crate::fold::LifecycleEvent::Started {
+            ts_ms: crate::hub::now_ms(),
+        },
+    );
     let listener_thread = {
         let shared = shared.clone();
         thread::spawn(move || control::serve_socket(listener, shared))
@@ -782,9 +799,24 @@ fn open_in_daemon(state: &Arc<DaemonState>, mut req: OpenSessionRequest) -> Resu
     let pump_state = state.clone();
     let pump_name = req.name.clone();
     let pump_socket = socket.clone();
+    let trackers = state.trackers.clone();
+    let pump_role = entry.role.clone();
     thread::spawn(move || {
         let _registration = registration;
+        // Fallback turn signal for agents without hooks: throttled PTY activity.
+        let mut last_activity = Instant::now();
         let result = pty.pump(handshake_input(&writer), |bytes| {
+            if last_activity.elapsed().as_millis() >= 250 {
+                last_activity = Instant::now();
+                trackers
+                    .lock()
+                    .unwrap()
+                    .entry(pump_name.clone())
+                    .or_default()
+                    .push(crate::fold::LifecycleEvent::Activity {
+                        ts_ms: crate::hub::now_ms(),
+                    });
+            }
             shared.note_output(bytes);
             parser.lock().unwrap().process(bytes);
             if let Some(rec) = &recorder {
@@ -796,6 +828,31 @@ fn open_in_daemon(state: &Arc<DaemonState>, mut req: OpenSessionRequest) -> Resu
             Ok(c) => record_exit(recorder, c).unwrap_or(c),
             Err(_) => -1,
         };
+        // KIA classification: an externally-requested stop is a kill, anything
+        // else is a plain exit. Persist the tombstone either way.
+        let was_stopped = shared.stopped.load(Ordering::Acquire);
+        let event = if was_stopped {
+            crate::fold::LifecycleEvent::Killed {
+                cause: "stopped".into(),
+                ts_ms: crate::hub::now_ms(),
+            }
+        } else {
+            crate::fold::LifecycleEvent::Exited {
+                code: Some(code),
+                ts_ms: crate::hub::now_ms(),
+            }
+        };
+        let _ = crate::tombstone::write(
+            &session::session_dir(),
+            &crate::fold::Tombstone {
+                name: pump_name.clone(),
+                role: pump_role,
+                time_ms: crate::hub::now_ms(),
+                cause: if was_stopped { "killed" } else { "exited" }.into(),
+                exit_code: Some(code),
+            },
+        );
+        pump_state.push_lifecycle(&pump_name, event);
         *shared.exit_code.lock().unwrap() = Some(code);
         shared.notify_state_change();
         observe::finish(&shared, code);
