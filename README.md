@@ -3,6 +3,8 @@
 h1 hosts interactive agent CLIs (Pi, Claude Code, Codex) in PTYs and orchestrates teams of them.
 **battleplan** (`bp`) is its team description language: a `.bp` file declares the commander, the
 roles, the models and the vault, and `h1` (or `bp`) checks, plans and launches it.
+On the battlefield map, `pool` blocks are productions, agent sessions are units, and
+`upgrade` blocks are upgrades (long-running local processes that buff productions).
 
 ```text
 crates/h1                the PTY harness and orchestration runtime (binary: h1)
@@ -29,7 +31,9 @@ skills/h1-orchestrator   optional agent skill that teaches the judgment around h
 Start with [`crates/h1/README.md`](crates/h1/README.md) and the format reference in
 [`crates/h1/docs/battleplan.md`](crates/h1/docs/battleplan.md). For how that format maps to
 code — lexer, parser, scope, resolve, schema, pick, plan — see
-[`crates/h1/docs/architecture.md`](crates/h1/docs/architecture.md).
+[`crates/h1/docs/architecture.md`](crates/h1/docs/architecture.md). For the battlefield itself —
+`h1 map` in the terminal and the canvas page the daemon serves — see
+[`crates/h1/README.md#battlefield-map`](crates/h1/README.md#battlefield-map).
 
 ## Renamed from yah
 

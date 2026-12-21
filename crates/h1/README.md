@@ -355,9 +355,9 @@ mv ~/.agent-cli-lab ~/.h1
 
 ## Battlefield map
 
-`h1 map` prints a terminal HUD of the live battlefield: command centers dispatch units (agent sessions), productions (`.bp` pools / model factories) spawn units, and upgrades (long-running local processes, declared with `upgrade` blocks; `service` is a legacy alias) buff the productions that use them. `h1 map plan.bp` overlays a battleplan, `--watch 2` refreshes, and `--json` prints the version 1 map contract (field names such as `buildings` and the `service` building kind are kept for compatibility).
+`h1 map` prints a terminal HUD of the live battlefield: command centers dispatch units (agent sessions), productions (`.bp` pools) spawn units, and upgrades (long-running local processes, declared with `upgrade` blocks; `service` is a legacy alias) buff the productions that use them. `h1 map plan.bp` overlays a battleplan, `--watch 2` refreshes, and `--json` prints the version 1 map contract (field names such as `buildings` and the `service` building kind are kept for compatibility).
 
-The daemon serves the same map as a canvas page with procedurally generated terrain (seeded from the battleplan name, so a plan always gets the same map), productions and upgrades placed on buildable ground, and units moving along their edges:
+The daemon serves the same map as a canvas page with Perlin-noise (fbm) terrain (seeded from the battleplan name, so a plan always gets the same map), productions and upgrades placed on buildable ground, and units moving along their edges:
 
 ```sh
 $ h1 daemon start --http 127.0.0.1:7431 --token-env H1_MAP_TOKEN
