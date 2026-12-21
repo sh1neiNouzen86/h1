@@ -79,6 +79,7 @@ fn auth_required(path: &str) -> bool {
         || path == "/canvas.js"
         || path == "/canvas_mirror.js"
         || path == "/canvas_interact.js"
+        || path == "/canvas_links.js"
 }
 
 /// Session name from a read-only `/v1/screen/<session>` path, percent-decoded.
@@ -117,6 +118,10 @@ fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/canvas_mirror.js" => Some((
             "text/javascript; charset=utf-8",
             CANVAS_MIRROR_JS.as_bytes(),
+        )),
+        "/canvas_links.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_str!("canvas_links.js").as_bytes(),
         )),
         "/canvas_interact.js" => Some((
             "text/javascript; charset=utf-8",

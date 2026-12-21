@@ -24,6 +24,8 @@ let mode = "canvas"; // canvas | rts (M4 mounts rts here)
 const tiles = new Map(); // name -> {el, name, x, y, w, h, mirror}
 const savedLayout = new Map(); // name -> {x, y, w, h} from the last session
 const interact = window.createCanvasInteract(() => view, () => tiles);
+const links = window.createCanvasLinks(() => view, () => tiles, () => links.redraw());
+window.canvasLinks = links; // saveLayout reads this for the links payload
 
 function tileHtml(name, st) {
   return `<div class="hd">${name} <span class="st">${st || ""}</span></div><div class="bd"></div><div class="rs"></div>`;
@@ -45,6 +47,7 @@ function addTile(name, st) {
   t.mirror = mirror;
   window.CanvasMirrorPoller.register(mirror);
   interact.bind(el, t);
+  links.attachTile(t);
   tiles.set(name, t);
 }
 
@@ -65,8 +68,10 @@ async function refreshSessions() {
       window.CanvasMirrorPoller.unregister(t.mirror);
       t.el.remove();
       tiles.delete(name);
+      links.prune();
     }
   }
+  links.redraw(); // links to dead tiles are gone
 }
 
 // pan with drag, zoom at cursor
@@ -94,9 +99,18 @@ document.getElementById("viewbtn").onclick = () => {
   // M4 seam: mount rts view here; canvas stays in the DOM.
 };
 
-// M2 startup: restore the saved layout first so tiles keep their positions.
+// M2/M3 startup: restore the saved layout (tiles + links) first.
+async function fetchCanvasPayload() {
+  const { q, headers } = window.layoutAuth ? window.layoutAuth() : {};
+  const r = await fetch("/v1/canvas/layout" + (q || ""), { headers: headers || {}, cache: "no-store" });
+  return r.ok ? r.json() : {};
+}
 fetchCanvasLayout().then((rows) => {
   for (const r of rows) if (r && r.name) savedLayout.set(r.name, r);
+  return fetchCanvasPayload();
+}).then((d) => {
+  links.load(d && d.links);
+  links.redraw();
   window.CanvasMirrorPoller.start();
   refreshSessions();
   setInterval(refreshSessions, 5000);
