@@ -20,8 +20,8 @@ function zoomAt(v, sx, sy, factor) {
 }
 
 const view = { tx: 40, ty: 40, k: 1 };
-let mode = "canvas"; // canvas | rts (M4 mounts rts here)
 const tiles = new Map(); // name -> {el, name, x, y, w, h, mirror}
+window.canvasTiles = tiles; // view switch persist reads this
 const savedLayout = new Map(); // name -> {x, y, w, h} from the last session
 const interact = window.createCanvasInteract(() => view, () => tiles);
 const links = window.createCanvasLinks(() => view, () => tiles, () => links.redraw());
@@ -94,9 +94,8 @@ addEventListener("wheel", (e) => {
 }, { passive: false });
 
 document.getElementById("viewbtn").onclick = () => {
-  mode = mode === "canvas" ? "rts" : "canvas";
-  document.getElementById("viewbtn").textContent = "view: " + mode;
-  // M4 seam: mount rts view here; canvas stays in the DOM.
+  const sw = window.canvasViewSwitch;
+  sw.setMode(sw.getMode() === "canvas" ? "rts" : "canvas");
 };
 
 // M2/M3 startup: restore the saved layout (tiles + links) first.
@@ -111,6 +110,8 @@ fetchCanvasLayout().then((rows) => {
 }).then((d) => {
   links.load(d && d.links);
   links.redraw();
+  // M4: restore the remembered view (canvas | rts) from the layout payload.
+  if (window.canvasViewSwitch) window.canvasViewSwitch.setMode((d && d.view) || "canvas", { skipPersist: true });
   window.CanvasMirrorPoller.start();
   refreshSessions();
   setInterval(refreshSessions, 5000);
