@@ -73,6 +73,7 @@ pub(crate) fn start(
 
 fn auth_required(path: &str) -> bool {
     path.starts_with("/v1/")
+        || path.starts_with("/api/")
         || path == "/battlefield"
         || path == "/terminals"
         || path == "/canvas"
@@ -183,6 +184,71 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
             "application/json",
             br#"{"ok":false,"error":"unauthorized"}"#,
         );
+    }
+
+    if method == "POST" && path == "/api/tiles" {
+        let len = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(1 << 16);
+        let mut body = vec![0u8; len];
+        if reader.read_exact(&mut body).is_err() {
+            return write_http(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false}"#,
+            );
+        }
+        return match serde_json::from_slice::<crate::canvas_spawn::SpawnRequest>(&body) {
+            Ok(req) => match crate::canvas_spawn::validate(&req) {
+                Ok(command) => {
+                    if !crate::daemon::is_running() {
+                        return write_http(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            "application/json",
+                            br#"{"ok":false,"error":"h1 daemon is not running"}"#,
+                        );
+                    }
+                    let open = crate::canvas_spawn::open_request(&req.name, command, req.cwd);
+                    match crate::daemon::open_session_via_daemon(&open) {
+                        Ok(_) => {
+                            let b = serde_json::to_vec(&json!({ "ok": true, "id": req.name }))
+                                .map_err(std::io::Error::from)?;
+                            write_http(&mut stream, "200 OK", "application/json", &b)
+                        }
+                        Err(e) => write_http(
+                            &mut stream,
+                            "400 Bad Request",
+                            "application/json",
+                            format!(
+                                "{{\"ok\":false,\"error\":{}}}",
+                                serde_json::to_string(&e.to_string()).unwrap_or_default()
+                            )
+                            .as_bytes(),
+                        ),
+                    }
+                }
+                Err(e) => write_http(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    format!(
+                        "{{\"ok\":false,\"error\":{}}}",
+                        serde_json::to_string(&e).unwrap_or_default()
+                    )
+                    .as_bytes(),
+                ),
+            },
+            Err(_) => write_http(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"invalid json body"}"#,
+            ),
+        };
     }
 
     if method == "POST" && path == "/v1/canvas/layout" {
