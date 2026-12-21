@@ -362,7 +362,12 @@ fn handle_daemon_conn(stream: ipc::Stream, state: &Arc<DaemonState>) -> Result<(
     if let Some(session_name) = value.get("session").and_then(Value::as_str)
         && !matches!(
             op.as_str(),
-            "session_open" | "session_stop" | "daemon_ping" | "daemon_status" | "daemon_shutdown"
+            "session_open"
+                | "session_stop"
+                | "session_events"
+                | "daemon_ping"
+                | "daemon_status"
+                | "daemon_shutdown"
         )
     {
         return match state.session(session_name) {
@@ -502,6 +507,25 @@ fn handle_daemon_conn(stream: ipc::Stream, state: &Arc<DaemonState>) -> Result<(
                 })
                 .collect();
             reply(&stream, &json!({ "ok": true, "sessions": list }))
+        }
+        "session_events" => {
+            let name = value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let track = state.trackers.lock().unwrap();
+            let events: Vec<Value> = match track.get(name) {
+                Some(t) => t
+                    .events()
+                    .iter()
+                    .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                    .collect(),
+                None => Vec::new(),
+            };
+            reply(
+                &stream,
+                &json!({ "ok": true, "name": name, "events": events }),
+            )
         }
         "signal_emit" => {
             let req: crate::wire::Request = match serde_json::from_value(value) {
