@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn extracts_prototype_command_and_cwd() {
-        let src = "prototype \"u\" {\n  kind = \"h1\"\n  open {\n    command = [\"sleep\", \"60\"]\n    cwd = \"/tmp\"\n  }\n}\n";
+        let src = "battleplan 1\nprototype \"u\" {\n  kind = \"h1\"\n  open {\n    command = [\"sleep\", \"60\"]\n    cwd = \"/tmp\"\n  }\n}\n";
         let map = prototypes(src).unwrap();
         let proto = map.get("u").unwrap();
         assert_eq!(proto.command, vec!["sleep", "60"]);

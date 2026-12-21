@@ -15,6 +15,8 @@ mod ipc;
 mod keys;
 mod lifecycle;
 mod map;
+#[cfg(test)]
+mod map_overlay_tests;
 mod mesh;
 mod observe;
 mod plan_overlay;
