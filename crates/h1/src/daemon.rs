@@ -951,6 +951,10 @@ fn start_background(args: DaemonStartArgs) -> Result<i32> {
     {
         cmd.current_dir(home);
     }
+    // The daemonized child changes cwd to $HOME; pin its scope to the caller's
+    // scope so the daemon and every session it hosts resolve the same
+    // `<base>/scopes/<hash>` directory as the clients that started it.
+    cmd.env("H1_SCOPE", crate::scope::scope_key());
     if let Some(http_addr) = &args.http {
         cmd.args(["--http", http_addr]);
     }

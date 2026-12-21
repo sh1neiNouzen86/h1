@@ -16,6 +16,20 @@ fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_h1")
 }
 
+/// Locate `<name>.sock` under `<dir>/scopes/*/` (one H1 instance per scope).
+fn find_socket(dir: &Path, name: &str) -> std::path::PathBuf {
+    let scopes = dir.join("scopes");
+    if let Ok(entries) = std::fs::read_dir(&scopes) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join(format!("{name}.sock"));
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    dir.join(format!("{name}.sock"))
+}
+
 fn h1(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new(binary())
         .env("H1_DIR", dir)
@@ -66,7 +80,9 @@ fn m2_signal_roundtrip_p95_under_50ms_and_push_event_stream() {
     let responder_thread = thread::spawn(move || {
         use std::io::Write;
         use std::os::unix::net::UnixStream;
-        let caller_sock = root_bg.join("caller.sock");
+        // Session sockets live under <H1_DIR>/scopes/<hash(scope)>; find the
+        // caller socket wherever the scoped session directory put it.
+        let caller_sock = find_socket(&root_bg, "caller");
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
