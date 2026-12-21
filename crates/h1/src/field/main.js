@@ -228,6 +228,7 @@ const Field = (() => {
   }
 
   function start() {
+    state.anchorFor = anchorFor;
     resize();
     bindInput();
     refresh();
