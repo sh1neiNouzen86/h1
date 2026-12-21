@@ -8,7 +8,7 @@ PORT=${2:-8377}
 WAIT=${3:-2500}
 sh tools/fieldshot/build.sh /tmp/field-index.html
 cp /tmp/field-index.html tools/fieldshot/index.html
-python3 tools/fieldshot/server.py "$PORT" &
+(cd tools/fieldshot && python3 server.py "$PORT") &
 SRV=$!
 trap 'kill $SRV 2>/dev/null || true' EXIT INT TERM
 sleep 1

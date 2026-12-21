@@ -1,0 +1,1273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>H1 Battlefield 2.5D</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#101318;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#cdd6df}
+#board{position:fixed;inset:0;display:block;cursor:crosshair}
+#topbar{position:fixed;top:0;left:0;right:0;display:flex;gap:14px;align-items:center;padding:6px 12px;background:rgba(14,17,22,.88);border-bottom:1px solid #2a3038;font-size:12px;z-index:5}
+#topbar .stat b{color:#e8eef4}
+#notice{color:#d9a44a}
+#details{position:fixed;right:10px;top:44px;width:250px;max-height:60vh;overflow:auto;background:rgba(14,17,22,.9);border:1px solid #2a3038;border-radius:6px;padding:8px 10px;font-size:12px;z-index:5;display:none}
+#minimap{position:fixed;left:10px;bottom:10px;border:1px solid #2a3038;border-radius:4px;background:#0c0f13;z-index:5;cursor:pointer}
+#hint{position:fixed;left:10px;top:40px;font-size:11px;color:#6d7885;z-index:4}
+button{background:#1c222b;color:#cdd6df;border:1px solid #333c46;border-radius:4px;font:inherit;font-size:11px;padding:2px 8px;cursor:pointer}
+button:hover{background:#252d37}
+</style>
+</head>
+<body>
+<canvas id="board"></canvas>
+<div id="topbar">
+  <span class="stat">supply <b id="st-supply">n/a</b></span>
+  <span class="stat">tokens/min <b id="st-tokens">n/a</b></span>
+  <span class="stat">units <b id="st-units">0</b></span>
+  <span id="notice"></span>
+  <span style="flex:1"></span>
+  <button id="btn-reset">Reset layout</button>
+  <button id="btn-fit">Fit</button>
+</div>
+<div id="hint">wheel zoom · right/mid drag or space+drag pan · arrows/WASD pan · left-drag box select · dbl-click fit</div>
+<canvas id="minimap" width="180" height="180"></canvas>
+<div id="details"></div>
+<script>
+'use strict';
+// Iso projection + camera math. Pure functions, unit-testable.
+const ISO = {
+  tileW: 64,
+  tileH: 32,
+  zScale: 16, // pixels per elevation step
+  // world tile coords (+ height in steps) -> iso pixel space (pre-camera)
+  isoPoint(wx, wy, wz = 0) {
+    return {
+      x: (wx - wy) * (ISO.tileW / 2),
+      y: (wx + wy) * (ISO.tileH / 2) - wz * ISO.zScale,
+    };
+  },
+  // camera {px,py,zoom}: px/py = screen pixel of world origin before zoom
+  toScreen(wx, wy, wz, cam, viewW, viewH) {
+    const p = ISO.isoPoint(wx, wy, wz);
+    return {
+      x: (p.x - cam.px) * cam.zoom + viewW / 2,
+      y: (p.y - cam.py) * cam.zoom + viewH / 2,
+    };
+  },
+  // screen pixel -> world tile coords on ground plane (z=0)
+  toWorld(sx, sy, cam, viewW, viewH) {
+    const ux = (sx - viewW / 2) / cam.zoom + cam.px;
+    const uy = (sy - viewH / 2) / cam.zoom + cam.py;
+    return {
+      wx: ux / (ISO.tileW / 2) / 2 + uy / (ISO.tileH / 2) / 2,
+      wy: uy / (ISO.tileH / 2) / 2 - ux / (ISO.tileW / 2) / 2,
+    };
+  },
+  // fit all iso points into the viewport, clamped zoom;
+  // centers the iso-space bounding box in the viewport
+  fitCamera(points, viewW, viewH, pad = 48) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of points) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    if (!isFinite(minX)) return { px: viewW / 2, py: viewH / 2, zoom: 1 };
+    const bw = Math.max(1, maxX - minX) + pad * 2;
+    const bh = Math.max(1, maxY - minY) + pad * 2;
+    const zoom = ISO.clampZoom(Math.min(viewW / bw, viewH / bh), 0.4, 3);
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+    // world origin pixel we want centered: mid - (viewW/2)/zoom ... solve px:
+    // screen = (mid - px)*zoom + viewW/2 => px = mid - 0 (mid at center)
+    return { px: midX, py: midY, zoom };
+  },
+  clampZoom(z, lo = 0.4, hi = 3) {
+    return Math.max(lo, Math.min(hi, z));
+  },
+  // zoom keeping screen point fixed: cam.px adjusts so world point under cursor stays
+  zoomAt(cam, sx, sy, factor, viewW, viewH) {
+    const z = ISO.clampZoom(cam.zoom * factor, 0.4, 3);
+    if (z === cam.zoom) return cam;
+    // world-coord under cursor before
+    const wx0 = (sx - viewW / 2) / cam.zoom + cam.px;
+    const wy0 = (sy - viewH / 2) / cam.zoom + cam.py;
+    // after zoom it must map to same screen point
+    return {
+      px: wx0 - (sx - viewW / 2) / z,
+      py: wy0 - (sy - viewH / 2) / z,
+      zoom: z,
+    };
+  },
+  depthKey(wx, wy, wz = 0) {
+    return (wx + wy) * 256 + wz * 8 + wx;
+  },
+};
+if (typeof module !== 'undefined') module.exports = ISO;
+
+'use strict';
+// Seeded Perlin noise + cached isometric terrain layer (offscreen canvas).
+const Terrain = (() => {
+  function mulberry(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function makeNoise(seed) {
+    const rnd = mulberry(seed);
+    const perm = new Uint8Array(512);
+    const p = Array.from({ length: 256 }, (_, i) => i);
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [p[i], p[j]] = [p[j], p[i]];
+    }
+    for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+    const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+    const grad = (h, x, y) => {
+      switch (h & 7) {
+        case 0: return x + y; case 1: return -x + y;
+        case 2: return x - y; case 3: return -x - y;
+        case 4: return x; case 5: return -x;
+        case 6: return y; default: return -y;
+      }
+    };
+    function perlin(x, y) {
+      const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
+      const xf = x - Math.floor(x), yf = y - Math.floor(y);
+      const u = fade(xf), v = fade(yf);
+      const aa = perm[perm[X] + Y], ab = perm[perm[X] + Y + 1];
+      const ba = perm[perm[X + 1] + Y], bb = perm[perm[X + 1] + Y + 1];
+      const l1 = grad(aa, xf, yf) + u * (grad(ba, xf - 1, yf) - grad(aa, xf, yf));
+      const l2 = grad(ab, xf, yf - 1) + u * (grad(bb, xf - 1, yf - 1) - grad(ab, xf, yf - 1));
+      return l1 + v * (l2 - l1);
+    }
+    function fbm(x, y, oct = 4) {
+      let v = 0, amp = 1, f = 1, norm = 0;
+      for (let i = 0; i < oct; i++) {
+        v += perlin(x * f, y * f) * amp;
+        norm += amp; amp *= 0.5; f *= 2;
+      }
+      return v / norm;
+    }
+    return { perlin, fbm };
+  }
+  // height in elevation steps for a world tile
+  function heightAt(noise, wx, wy) {
+    const h = noise.fbm(wx * 0.06, wy * 0.06, 4);
+    return Math.max(0, Math.round((h + 1) * 3)); // 0..6 steps
+  }
+  // muted earth palette by elevation; slope darkens, water below step 0
+  const PALETTE = [
+    [58, 66, 52], [72, 80, 62], [88, 94, 72], [104, 108, 84],
+    [118, 118, 94], [128, 126, 104], [138, 136, 116],
+  ];
+  function tileColor(h, slope, jitter) {
+    const c = PALETTE[Math.min(PALETTE.length - 1, h)];
+    const shade = 1 - Math.min(0.35, slope * 0.12);
+    const j = 1 + jitter * 0.06;
+    return `rgb(${Math.round(c[0] * shade * j)},${Math.round(c[1] * shade * j)},${Math.round(c[2] * shade * j)})`;
+  }
+  // Render terrain to an offscreen canvas covering iso bounds [0..n, 0..n].
+  // Returns { canvas, minX, minY, maxX, maxY } in iso pixel space.
+  // deterministic height grid for a world, memoised (pathing and unit
+  // placement need the same numbers the painter used)
+  const HEIGHT_CACHE = new Map();
+  function heights(seed, n) {
+    const k = seed + ':' + n;
+    let h = HEIGHT_CACHE.get(k);
+    if (h) return h;
+    const noise = makeNoise(seed);
+    h = [];
+    for (let x = 0; x <= n; x++) {
+      h[x] = [];
+      for (let y = 0; y <= n; y++) h[x][y] = heightAt(noise, x, y);
+    }
+    if (HEIGHT_CACHE.size > 8) HEIGHT_CACHE.clear();
+    HEIGHT_CACHE.set(k, h);
+    return h;
+  }
+
+  function render(seed, n) {
+    const hs = heights(seed, n);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let x = 0; x <= n; x++) {
+      for (let y = 0; y <= n; y++) {
+        const h = hs[x][y];
+        const p = ISO.isoPoint(x, y, 0);
+        const p2 = ISO.isoPoint(x, y, h);
+        minX = Math.min(minX, p2.x - ISO.tileW / 2);
+        maxX = Math.max(maxX, p.x + ISO.tileW / 2);
+        minY = Math.min(minY, p2.y);
+        maxY = Math.max(maxY, p.y + ISO.tileH / 2 + 6 * ISO.zScale);
+      }
+    }
+    const w = Math.ceil(maxX - minX) + 4, h = Math.ceil(maxY - minY) + 4;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const g = canvas.getContext('2d');
+    g.translate(-minX, -minY);
+    const rnd = mulberry(seed ^ 0x9e37);
+    // painter: back to front (x+y ascending), cliff sides then top
+    for (let s = 0; s <= 2 * n; s++) {
+      for (let x = Math.max(0, s - n); x <= Math.min(n, s); x++) {
+        const y = s - x;
+        const hC = hs[x][y];
+        const hE = x + 1 <= n ? hs[x + 1][y] : hC;
+        const hS = y + 1 <= n ? hs[x][y + 1] : hC;
+        const jit = rnd();
+        // east cliff face (toward +x)
+        if (hC > hE) {
+          const a = ISO.isoPoint(x + 1, y, hC), b = ISO.isoPoint(x + 1, y + 1, hC),
+                c = ISO.isoPoint(x + 1, y + 1, hE), d = ISO.isoPoint(x + 1, y, hE);
+          g.fillStyle = shadeFace(hC, hE, 0.72);
+          quad(g, [a, b, c, d]);
+        }
+        // south cliff face (toward +y)
+        if (hC > hS) {
+          const a = ISO.isoPoint(x, y + 1, hC), b = ISO.isoPoint(x + 1, y + 1, hC),
+                c = ISO.isoPoint(x + 1, y + 1, hS), d = ISO.isoPoint(x, y + 1, hS);
+          g.fillStyle = shadeFace(hC, hS, 0.55);
+          quad(g, [a, b, c, d]);
+        }
+        // top face
+        const slope = Math.abs(hC - hE) + Math.abs(hC - hS);
+        const p = ISO.isoPoint(x, y, hC);
+        g.fillStyle = tileColor(hC, slope, jit);
+        quad(g, [
+          ISO.isoPoint(x, y, hC), ISO.isoPoint(x + 1, y, hC),
+          ISO.isoPoint(x + 1, y + 1, hC), ISO.isoPoint(x, y + 1, hC),
+        ]);
+        // subtle tile seam
+        g.strokeStyle = 'rgba(0,0,0,0.08)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(p.x + ISO.tileW / 2, p.y + ISO.tileH / 2);
+        g.lineTo(p.x + ISO.tileW, p.y + ISO.tileH);
+        g.stroke();
+      }
+    }
+    return { canvas, minX, minY, maxX, maxY };
+  }
+  function quad(g, pts) {
+    g.beginPath();
+    g.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+    g.closePath();
+    g.fill();
+  }
+  function shadeFace(hC, hE, k) {
+    const c = PALETTE[Math.min(PALETTE.length - 1, hC)];
+    return `rgb(${Math.round(c[0] * k)},${Math.round(c[1] * k)},${Math.round(c[2] * k)})`;
+  }
+  return { makeNoise, heightAt, heights, render, tileColor };
+})();
+
+'use strict';
+// M2: one command center + production houses as iso boxes (roof, vents, lights),
+// build-up / idle / working states, and a queue strip above each building
+// (model name, capacity, used slots). Plan-overlay houses with cap 0 draw as
+// ghost foundations. All coordinates are screen-space via ISO.toScreen.
+const Buildings = (() => {
+  const BUILD_MS = 1400;
+  const seen = new Map(); // id -> first-seen ms (build-up animation)
+
+  const CLASSES = {
+    Command:  { base: '#4e5f52', roof: '#3b4a3f', trim: '#9fc3a8' },
+    Nexus:    { base: '#5a6e5a', roof: '#475847', trim: '#8fae8f' },
+    Barracks: { base: '#6e6252', roof: '#57493c', trim: '#a89a80' },
+    Robotics: { base: '#5c6672', roof: '#454e58', trim: '#93a3b5' },
+    Starport: { base: '#665a6b', roof: '#4f4453', trim: '#a793ab' },
+    Supply:   { base: '#7a6f4e', roof: '#5f553b', trim: '#b3a877' },
+    Infra:    { base: '#5e5e5e', roof: '#484848', trim: '#9c9c9c' },
+  };
+
+  function palette(kind) { return CLASSES[kind] || CLASSES.Infra; }
+
+  function shade(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    const ch = (sh) => Math.min(255, ((n >> sh) & 255) * f) | 0;
+    return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+  }
+
+  function progressOf(id, now) {
+    if (!seen.has(id)) seen.set(id, now);
+    const p = (now - seen.get(id)) / BUILD_MS;
+    return p < 1 ? p : 1;
+  }
+
+  function statusOf(b) {
+    if ((b.activeUnits || 0) > 0) return 'working';
+    if ((b.capacity || 0) === 0) return 'foundation';
+    return 'idle';
+  }
+
+  function poly(ctx, pts, fill, stroke) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+  }
+
+  // Ghost foundation for plan-overlay houses not yet built (cap 0, no units).
+  function drawGhost(ctx, state, a, w, d) {
+    const P = (x, y) => ISO.toScreen(x, y, 0, state.cam, state.viewW, state.viewH);
+    const c = [P(a.x, a.y), P(a.x + w, a.y), P(a.x + w, a.y + d), P(a.x, a.y + d)];
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(160,175,190,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(c[0].x, c[0].y);
+    for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x, c[i].y);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(120,135,150,0.10)';
+    ctx.fill();
+    ctx.restore();
+  }
+  // One building: iso box (top + two visible faces), roof inset, vents,
+  // working lights + steam. prog in (0,1] scales height during build-up.
+  function drawBox(ctx, state, a, w, d, h, pal, prog, now, working) {
+    const S = (x, y, z) => ISO.toScreen(x, y, z, state.cam, state.viewW, state.viewH);
+    const H = h * prog;
+    const cx = a.x + w / 2, cy = a.y + d / 2;
+    const g = [S(a.x, a.y, 0), S(a.x + w, a.y, 0), S(a.x + w, a.y + d, 0), S(a.x, a.y + d, 0)];
+    const t = [S(a.x, a.y, H), S(a.x + w, a.y, H), S(a.x + w, a.y + d, H), S(a.x, a.y + d, H)];
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.65 * Math.min(1, prog * 1.6);
+    poly(ctx, [t[1], t[2], g[2], g[1]], shade(pal.base, 0.72), 'rgba(0,0,0,0.35)'); // front-right
+    poly(ctx, [t[3], t[2], g[2], g[3]], shade(pal.base, 0.90), 'rgba(0,0,0,0.35)'); // front-left
+    poly(ctx, [t[0], t[1], t[2], t[3]], pal.roof, 'rgba(0,0,0,0.4)');               // top
+    // roof inset
+    if (prog > 0.6) {
+      const ix = 0.3, iz = H + 0.5;
+      const r = [S(a.x + ix, a.y + ix, iz), S(a.x + w - ix, a.y + ix, iz),
+                 S(a.x + w - ix, a.y + d - ix, iz), S(a.x + ix, a.y + d - ix, iz)];
+      poly(ctx, r, shade(pal.roof, 1.18), 'rgba(0,0,0,0.3)');
+      // vents: two dark slits on the front-right face
+      const v1 = S(a.x + w, a.y + d * 0.30, H * 0.35), v2 = S(a.x + w, a.y + d * 0.30, H * 0.55);
+      const v3 = S(a.x + w, a.y + d * 0.62, H * 0.35), v4 = S(a.x + w, a.y + d * 0.62, H * 0.55);
+      ctx.strokeStyle = 'rgba(10,12,16,0.7)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(v1.x, v1.y); ctx.lineTo(v2.x, v2.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(v3.x, v3.y); ctx.lineTo(v4.x, v4.y); ctx.stroke();
+    }
+    // working: pulsing light on the roof + steam wisps
+    if (working && prog >= 1) {
+      const c0 = S(cx, cy, H + 0.6);
+      const pulse = 0.5 + 0.5 * Math.sin(now / 450);
+      ctx.fillStyle = `rgba(150,230,160,${0.35 + 0.55 * pulse})`;
+      ctx.beginPath(); ctx.arc(c0.x, c0.y, 3 * state.cam.zoom + 1, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(200,210,220,0.18)';
+      for (let i = 0; i < 3; i++) {
+        const ph = ((now / 2600) + i / 3) % 1;
+        const sp = S(cx + w * 0.3, cy, H + 0.5 + ph * 2.2);
+        ctx.beginPath(); ctx.arc(sp.x, sp.y, (2 + ph * 5) * state.cam.zoom, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Queue strip above the building: capacity slots, used slots filled.
+  function drawQueueStrip(ctx, state, b, topY, pal) {
+    const cap = b.capacity || 0;
+    const used = b.activeUnits || 0;
+    const slots = Math.max(cap, used);
+    const sw = 9, gap = 3, x0 = topY.x - (slots * (sw + gap) - gap) / 2, y0 = topY.y - 26;
+    ctx.save();
+    ctx.font = '9px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < slots; i++) {
+      const x = x0 + i * (sw + gap);
+      ctx.fillStyle = i < used ? pal.trim : 'rgba(70,80,92,0.75)';
+      ctx.fillRect(x, y0, sw, 5);
+      ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+      ctx.strokeRect(x + 0.5, y0 + 0.5, sw - 1, 4);
+    }
+    ctx.fillStyle = 'rgba(210,220,230,0.85)';
+    ctx.fillText((b.model || b.name) + (cap ? ` ${used}/${cap}` : ''), topY.x, y0 - 4);
+    ctx.restore();
+  }
+
+  function entryFor(b) {
+    // footprint and height by class; command center is the largest
+    const big = b.class === 'Command';
+    return { b, w: big ? 3 : 2, d: big ? 3 : 2, h: big ? 5 : 3, kind: b.class };
+  }
+
+  function collect(state) {
+    const m = state.map || {};
+    const out = [];
+    const now = performance.now();
+    const cc = (m.command_centers || [])[0];
+    if (cc) {
+      const a = state.anchorFor('command-center') || { x: state.worldN / 2 - 1.5, y: state.worldN / 2 - 1.5 };
+      out.push({ b: { id: 'command-center', name: cc.name || 'Command Center', class: 'Command',
+                      model: cc.model || null, activeUnits: 1, capacity: 1 },
+                 a, prog: progressOf('command-center', now), working: true });
+    }
+    for (const b of m.buildings || []) {
+      out.push({ b, a: state.anchorFor(b.id), prog: progressOf(b.id, now),
+                 working: statusOf(b) === 'working' });
+    }
+    out.sort((p, q) => (p.a.x + p.a.y) - (q.a.x + q.a.y)); // depth: back to front
+    return out;
+  }
+
+  function draw(ctx, state) {
+    for (const e of collect(state)) {
+      const ent = entryFor(e.b);
+      const pal = palette(e.b.class);
+      if (statusOf(e.b) === 'foundation' && e.prog >= 1) {
+        drawGhost(ctx, state, e.a, ent.w, ent.d);
+      } else {
+        drawBox(ctx, state, e.a, ent.w, ent.d, ent.h, pal, e.prog, performance.now(), e.working);
+      }
+      if (e.prog >= 1) {
+        const topY = ISO.toScreen(e.a.x + ent.w / 2, e.a.y + ent.d / 2, ent.h,
+                                  state.cam, state.viewW, state.viewH);
+        drawQueueStrip(ctx, state, e.b, topY, pal);
+        ctx.save();
+        ctx.font = '10px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(220,228,236,0.75)';
+        ctx.fillText(e.b.name, topY.x, topY.y + 8);
+        ctx.restore();
+      }
+    }
+  }
+
+  return { draw, statusOf, progressOf };
+})();
+
+const Draw = window.Draw || {};
+Draw.buildings = (ctx, state) => Buildings.draw(ctx, state);
+window.Draw = Draw;
+
+'use strict';
+// unitlogic.js — pure M3 logic: walk paths, depth sort, hp colour, ring placement.
+// No DOM access here so node --test can exercise it.
+const UnitLogic = {
+  // Manhattan L-path in tile space: move along x, then along y.
+  walkPath(from, to) {
+    return [
+      { x: from.x, y: from.y },
+      { x: to.x, y: from.y },
+      { x: to.x, y: to.y },
+    ];
+  },
+  // total length of a path in tiles (Manhattan legs)
+  pathLength(path) {
+    let len = 0;
+    for (let i = 1; i < path.length; i++) {
+      len += Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y);
+    }
+    return len;
+  },
+  // position at fraction t (0..1) along a path, clamped
+  pointAlongPath(path, t) {
+    const clamped = Math.max(0, Math.min(1, t));
+    const total = UnitLogic.pathLength(path);
+    if (total === 0) return { ...path[0] };
+    let want = clamped * total;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      const leg = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+      if (want <= leg || i === path.length - 1) {
+        const f = leg === 0 ? 1 : Math.min(1, want / leg);
+        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+      }
+      want -= leg;
+    }
+    return { ...path[path.length - 1] };
+  },
+  // health-bar colour tiers: green >50, amber <=50, red <=10
+  hpTier(hp) {
+    if (hp <= 10) return 'red';
+    if (hp <= 50) return 'amber';
+    return 'green';
+  },
+  hpColor(hp) {
+    return { green: '#5fbf6a', amber: '#d9a44a', red: '#c8503c' }[UnitLogic.hpTier(hp)];
+  },
+  // ring placement around a building so units never stand on its footprint
+  ringPlacement(center, index, count, radius) {
+    const ang = (index / Math.max(1, count)) * Math.PI * 2 + Math.PI / 4;
+    return {
+      x: center.x + Math.cos(ang) * radius,
+      y: center.y + Math.sin(ang) * radius,
+    };
+  },
+  // stable depth sort for mixed unit/building entries
+  depthSort(entries) {
+    return entries.slice().sort((a, b) => a.key - b.key);
+  },
+  // circle patrol for scouts around a home point
+  patrolPoint(home, t, radius) {
+    const a = t * Math.PI * 2;
+    return { x: home.x + Math.cos(a) * radius, y: home.y + Math.sin(a) * radius };
+  },
+};
+if (typeof module !== 'undefined') module.exports = UnitLogic;
+'use strict';
+// unitfeed.js — mock unit feed (role, hp, state) until the engine publishes them.
+// Deterministic: same id+time bucket -> same values, so visuals are testable.
+const UnitFeed = (() => {
+  const ROLES = ['worker', 'warrior', 'scout'];
+  const STATES = ['working', 'idle', 'stalled', 'errored', 'kia'];
+
+  function hash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  // crude deterministic 0..1 from two ints
+  function rnd(a, b) { return ((hash(String(a)) ^ hash(String(b))) % 1000) / 1000; }
+
+  // one mock unit for building b at global slot i (roles/states cycle globally)
+  function makeUnit(b, i, map) {
+    const id = b.id + '/u' + i;
+    const role = ROLES[i % ROLES.length];
+    const zones = (map && map.zones) || [];
+    const zi = i % Math.max(1, zones.length);
+    const target = zones.length
+      ? { x: zones[zi].anchor.x, y: zones[zi].anchor.y }
+      : { x: b.id.length % 5 + 14, y: (b.id.length * 2 + i) % 5 + 14 };
+    // states: mostly working, plus one stalled (countdown), one errored, one KIA
+    const kind = i % 5;
+    const state = ['working', 'idle', 'kia', 'stalled', 'errored'][kind];
+    const hp = state === 'kia' ? 0 : Math.round(20 + rnd(id, Math.floor(Date.now() / 60000)) * 80);
+    return {
+      id, role, state, hp,
+      homeId: b.id, // units.js resolves this to the building anchor
+      target,
+      seed: hash(id) % 997,
+      stallUntil: state === 'stalled' ? Date.now() + 5000 + rnd(id, 1) * 5000 : 0,
+    };
+  }
+
+  // feed for the whole map: each working building spawns up to 2 units
+  function mockUnits(now, map) {
+    const out = [];
+    let k = 0;
+    for (const b of (map && map.buildings) || []) {
+      if ((b.activeUnits || 0) === 0 && (b.capacity || 0) === 0) continue; // foundation
+      const n = Math.min(2, Math.max(1, b.activeUnits || 1));
+      for (let i = 0; i < n; i++) out.push(makeUnit(b, k++, map));
+    }
+    return out;
+  }
+
+  return { mockUnits, makeUnit, ROLES, STATES };
+})();
+if (typeof window !== 'undefined') window.UnitFeed = UnitFeed;
+if (typeof module !== 'undefined') module.exports = UnitFeed;
+'use strict';
+// pathing.js — walkability grid + A*-free BFS pathfinding on tile space.
+// Walkable = land (height > 0) and no cliff step (|dh| < 2) against a neighbor.
+// Pure functions, no DOM: exercised by node --test.
+const Pathing = (() => {
+  // heights[x][y] as produced by Terrain.heightAt
+  function buildGrid(heights, n) {
+    const walk = [];
+    for (let x = 0; x <= n; x++) {
+      walk[x] = [];
+      for (let y = 0; y <= n; y++) walk[x][y] = false;
+    }
+    for (let x = 0; x <= n; x++) {
+      for (let y = 0; y <= n; y++) {
+        if (heights[x][y] <= 0) continue; // water
+        let ok = true;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx > n || ny > n) continue;
+          if (Math.abs(heights[x][y] - heights[nx][ny]) >= 2) { ok = false; break; } // cliff
+        }
+        walk[x][y] = ok;
+      }
+    }
+    return { n, walk };
+  }
+
+  function snapWalkable(grid, p) {
+    // nearest walkable tile to p (spiral search), or null
+    const x0 = Math.round(p.x), y0 = Math.round(p.y);
+    if (x0 >= 0 && y0 >= 0 && x0 <= grid.n && y0 <= grid.n && grid.walk[x0][y0]) {
+      return { x: x0, y: y0 };
+    }
+    for (let r = 1; r <= grid.n + 2; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = x0 + dx, y = y0 + dy;
+          if (x < 0 || y < 0 || x > grid.n || y > grid.n) continue;
+          if (grid.walk[x][y]) return { x, y };
+        }
+      }
+    }
+    return null;
+  }
+
+  // BFS shortest walkable path; deterministic neighbor order; returns
+  // corner-simplified waypoints [from, ..., to] or null if unreachable.
+  function findPath(grid, from, to) {
+    const s = snapWalkable(grid, from), t = snapWalkable(grid, to);
+    if (!s || !t) return null;
+    if (s.x === t.x && s.y === t.y) return [s];
+    const N = grid.n + 1;
+    const prev = new Int32Array(N * N).fill(-1);
+    const key = (x, y) => x * N + y;
+    const queue = [key(s.x, s.y)];
+    prev[key(s.x, s.y)] = key(s.x, s.y); // self marks visited
+    let found = false;
+    while (queue.length && !found) {
+      const k = queue.shift();
+      const x = Math.floor(k / N), y = k % N;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx > grid.n || ny > grid.n || !grid.walk[nx][ny]) continue;
+        const nk = key(nx, ny);
+        if (prev[nk] !== -1) continue;
+        prev[nk] = k;
+        if (nx === t.x && ny === t.y) { found = true; break; }
+        queue.push(nk);
+      }
+    }
+    if (!found) return null;
+    // reconstruct
+    const raw = [];
+    let k = key(t.x, t.y);
+    while (k !== key(s.x, s.y)) {
+      raw.push({ x: Math.floor(k / N), y: k % N });
+      k = prev[k];
+    }
+    raw.push(s);
+    raw.reverse();
+    // corner simplification: drop collinear midpoints
+    const out = [raw[0]];
+    for (let i = 1; i < raw.length - 1; i++) {
+      const a = raw[i - 1], b = raw[i], c = raw[i + 1];
+      const collinear = (a.x === b.x && b.x === c.x) || (a.y === b.y && b.y === c.y);
+      if (!collinear) out.push(b);
+    }
+    out.push(raw[raw.length - 1]);
+    return out;
+  }
+
+  // path as float points: same as Pathing.findPath but starting/ending at exact p
+  function route(state, grid, from, to) {
+    const path = findPath(grid, from, to);
+    if (!path) return null;
+    const first = path[0], last = path[path.length - 1];
+    if (Math.abs(from.x - first.x) + Math.abs(from.y - first.y) > 1e-6) path.unshift({ ...from });
+    if (Math.abs(to.x - last.x) + Math.abs(to.y - last.y) > 1e-6) path.push({ ...to });
+    return path;
+  }
+
+  return { buildGrid, snapWalkable, findPath, route };
+})();
+if (typeof module !== 'undefined') module.exports = Pathing;
+'use strict';
+// walkable.js — bridges terrain heights -> Pathing grid, with caches.
+// Units must cross land only: no water tiles, no cliff steps (|dh| >= 2).
+// Pure-ish (reads Terrain/Pathing globals); memoised so the render loop stays cheap.
+const Walkable = (() => {
+  const MAX_CACHED = 512;
+  const gridCache = new Map();   // "seed:n" -> grid
+  const routeCache = new Map();  // "seed|from>to" -> path array | null
+
+  function seedOf(state) {
+    return state.terrainSeed || (0x1412 + (state.worldN || 12));
+  }
+
+  function keyOf(state) {
+    return seedOf(state) + ':' + (state.worldN || 12);
+  }
+
+  // walk grid for the current world; recomputed only when terrain changes
+  function grid(state) {
+    const k = keyOf(state);
+    let g = gridCache.get(k);
+    if (g) return g;
+    const n = state.worldN || 12;
+    const heights = Terrain.heights(seedOf(state), n);
+    g = Pathing.buildGrid(heights, n);
+    gridCache.clear();
+    gridCache.set(k, g);
+    routeCache.clear();
+    return g;
+  }
+
+  function tileKey(p) {
+    return Math.round(p.x) + ',' + Math.round(p.y);
+  }
+
+  // walkable route in tile space from -> to; falls back to a straight leg
+  // when the two points are on disconnected land (island or deep water).
+  function route(state, from, to) {
+    const rk = keyOf(state) + '|' + tileKey(from) + '>' + tileKey(to);
+    if (routeCache.has(rk)) return routeCache.get(rk);
+    let path = Pathing.route(state, grid(state), from, to);
+    if (!path) path = [{ x: from.x, y: from.y }, { x: to.x, y: to.y }];
+    if (routeCache.size >= MAX_CACHED) routeCache.delete(routeCache.keys().next().value);
+    routeCache.set(rk, path);
+    return path;
+  }
+
+  // is a tile standable at all (used for spawn checks and the minimap)
+  function standable(state, x, y) {
+    const g = grid(state);
+    const ix = Math.round(x), iy = Math.round(y);
+    if (ix < 0 || iy < 0 || ix > g.n || iy > g.n) return false;
+    return g.walk[ix][iy];
+  }
+
+  // ground elevation (iso z) under a world point, so units sit on the hillside
+  function groundZ(state, x, y) {
+    const h = Terrain.heights(seedOf(state), state.worldN || 12);
+    const ix = Math.max(0, Math.min(state.worldN || 12, Math.round(x)));
+    const iy = Math.max(0, Math.min(state.worldN || 12, Math.round(y)));
+    return h[ix][iy];
+  }
+
+  return { grid, route, standable, groundZ, tileKey };
+})();
+if (typeof module !== 'undefined') module.exports = Walkable;
+'use strict';
+// units.js — M3: unit placement, walking loop, role sprites, health bars, state visuals.
+// Reads role/hp/state from UnitFeed (mock) until the engine publishes them.
+const Units = (() => {
+  // walking loop durations in seconds: out, work-at-target, back, pause-at-home
+  const LOOP = { out: 6, work: 4, back: 6, pause: 3 };
+  const RING_R = 2.2; // ring radius so units never stand on the building footprint
+
+  // walkable route from -> to (land only), with a straight-leg fallback
+  function route(state, from, to) {
+    return Walkable.route(state, from, to);
+  }
+
+  function buildingCenter(state, homeId) {
+    const a = state.anchorFor(homeId) || { x: 6, y: 6 };
+    const m = state.map || {};
+    const b = (m.buildings || []).find((x) => x.id === homeId);
+    const big = b && b.class === 'Command';
+    const w = big ? 3 : 2, d = big ? 3 : 2;
+    return { x: a.x + w / 2, y: a.y + d / 2, w, d };
+  }
+
+  // current tile position of a unit at time t (seconds since page load)
+  function positionOf(state, u, center, slot, count, t) {
+    if (u.state === 'stalled' || u.state === 'errored' || u.state === 'kia') {
+      return UnitLogic.ringPlacement(center, slot, count, RING_R); // parked at home
+    }
+    if (u.role === 'scout') {
+      // scouts range widely but still on foot: snap the patrol ring to land
+      const raw = UnitLogic.patrolPoint(center, (t + u.seed % 10) / 10, 4.5);
+      const g = Walkable.grid(state);
+      const snap = Pathing.snapWalkable(g, raw);
+      return snap || raw;
+    }
+    if (u.role === 'warrior') {
+      const path = route(state, center, u.target);
+      const p = Math.min(1, t / 8 + (u.seed % 50) / 100);
+      return UnitLogic.pointAlongPath(path, p);
+    }
+    // worker: home -> objective -> home loop
+    const cyc = LOOP.out + LOOP.work + LOOP.back + LOOP.pause;
+    const p = ((t + u.seed % cyc) % cyc);
+    if (p < LOOP.out) {
+      return UnitLogic.pointAlongPath(route(state, center, u.target), p / LOOP.out);
+    }
+    if (p < LOOP.out + LOOP.work) return { ...u.target };
+    if (p < LOOP.out + LOOP.work + LOOP.back) {
+      return UnitLogic.pointAlongPath(route(state, u.target, center),
+        (p - LOOP.out - LOOP.work) / LOOP.back);
+    }
+    return UnitLogic.ringPlacement(center, slot, count, RING_R);
+  }
+
+  function isMoving(u, t) {
+    if (u.state !== 'working') return false;
+    if (u.role === 'scout') return true;
+    if (u.role === 'warrior') return t < 8;
+    const cyc = LOOP.out + LOOP.work + LOOP.back + LOOP.pause;
+    const p = (t % cyc);
+    return p < LOOP.out || (p > LOOP.out + LOOP.work && p < LOOP.out + LOOP.work + LOOP.back);
+  }
+
+  // ---- sprites (original, procedural, small iso-ish shapes) ----
+  function sprite(ctx, role, x, y, s, tint, t) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    const step = Math.sin(t * 6) > 0 ? 1 : 0; // walk bob
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(0, 2, 7, 3.5, 0, 0, Math.PI * 2); ctx.fill();
+    if (role === 'worker') { // SCV-style hauler: boxy body, visor, haul arm
+      ctx.fillStyle = '#7d8894'; ctx.fillRect(-5, -10 + step, 10, 9);
+      ctx.fillStyle = tint; ctx.fillRect(-5, -10 + step, 10, 3);
+      ctx.fillStyle = '#2b3138'; ctx.fillRect(-3, -8 + step, 6, 2); // visor
+      ctx.fillStyle = '#59616b'; ctx.fillRect(4, -7 + step, 3, 6);  // arm
+      ctx.fillStyle = '#8a939d'; ctx.fillRect(5, -2, 4, 3);         // canister
+    } else if (role === 'warrior') { // armed humanoid: torso, helmet, rifle
+      ctx.fillStyle = '#5f6b58'; ctx.fillRect(-4, -11 + step, 8, 8);
+      ctx.fillStyle = '#454f40'; ctx.fillRect(-4, -14 + step, 8, 4); // helmet
+      ctx.fillStyle = tint; ctx.fillRect(-4, -14 + step, 8, 1.5);    // role stripe
+      ctx.fillStyle = '#20251f'; ctx.fillRect(-1, -13 + step, 4, 2);
+      ctx.fillStyle = '#2c3136'; ctx.fillRect(3, -9 + step, 6, 2);   // rifle
+      ctx.fillStyle = '#3a4136'; ctx.fillRect(-4, -3, 3, 3 + step);  // legs
+      ctx.fillRect(1, -3, 3, 4 - step);
+    } else { // scout: slim body, antenna, radar dish
+      ctx.fillStyle = '#6f7d8c'; ctx.fillRect(-3, -9 + step, 6, 7);
+      ctx.fillStyle = '#39414a'; ctx.fillRect(-3, -12 + step, 6, 3); // head
+      ctx.fillStyle = tint; ctx.fillRect(-3, -12 + step, 6, 1.5);    // role stripe
+      ctx.strokeStyle = '#9aa5b0'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(2, -12 + step); ctx.lineTo(5, -18 + step); ctx.stroke();
+      ctx.fillStyle = '#c8503c'; ctx.fillRect(4, -19 + step, 2, 2);  // dish tip
+      ctx.fillStyle = 'rgba(120,140,160,0.5)';
+      ctx.beginPath(); ctx.arc(5, -18 + step, 3, -0.6, 1.2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function healthBar(ctx, x, y, s, hp) {
+    const w = 16 * s, h = 3 * Math.max(0.6, s);
+    const col = UnitLogic.hpColor(hp);
+    ctx.fillStyle = 'rgba(10,12,15,0.8)';
+    ctx.fillRect(x - w / 2, y, w, h);
+    ctx.fillStyle = col;
+    ctx.fillRect(x - w / 2 + 0.5, y + 0.5, (w - 1) * Math.max(0, Math.min(1, hp / 100)), h - 1);
+  }
+
+  function drawKia(ctx, x, y, s, t) {
+    ctx.save(); ctx.globalAlpha = 0.55;
+    ctx.fillStyle = '#3a3f45';
+    ctx.beginPath(); ctx.ellipse(x, y, 6 * s, 3 * s, 0, 0, Math.PI * 2); ctx.fill(); // wreck mound
+    ctx.strokeStyle = '#8a939d'; ctx.lineWidth = 2 * s;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 10 * s);
+    ctx.moveTo(x - 3 * s, y - 7 * s); ctx.lineTo(x + 3 * s, y - 7 * s); ctx.stroke(); // tombstone cross
+    ctx.restore();
+  }
+
+  function drawSmoke(ctx, x, y, s, t) {
+    ctx.save(); ctx.fillStyle = 'rgba(150,155,160,0.45)';
+    for (let i = 0; i < 3; i++) {
+      const ph = (t * 0.8 + i / 3) % 1;
+      ctx.beginPath();
+      ctx.arc(x + Math.sin(ph * 9 + i) * 2 * s, y - (6 + ph * 14) * s, (1.5 + ph * 2.5) * s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawZoneMark(ctx, state, z) {
+    const p = ISO.toScreen(z.anchor.x, z.anchor.y, 0, state.cam, state.viewW, state.viewH);
+    const s = state.cam.zoom;
+    ctx.save();
+    ctx.strokeStyle = '#9aa5b0'; ctx.lineWidth = 1.5 * s;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x, p.y - 16 * s); ctx.stroke();
+    ctx.fillStyle = '#c8843c';
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - 16 * s); ctx.lineTo(p.x + 9 * s, p.y - 13 * s); ctx.lineTo(p.x, p.y - 10 * s);
+    ctx.closePath(); ctx.fill();
+    if (z.name) {
+      ctx.font = (10 * Math.max(0.9, s)) + 'px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(220,228,236,0.8)';
+      ctx.fillText(z.name, p.x, p.y + 12 * s);
+    }
+    ctx.restore();
+  }
+
+  function draw(ctx, state) {
+    const map = state.map || {};
+    for (const z of map.zones || []) if (z.anchor) drawZoneMark(ctx, state, z);
+    const now = performance.now();
+    const t = now / 1000;
+    const feed = UnitFeed.mockUnits(now, map);
+    const byHome = {};
+    for (const u of feed) (byHome[u.homeId] = byHome[u.homeId] || []).push(u);
+    const entries = [];
+    for (const homeId in byHome) {
+      const list = byHome[homeId];
+      const center = buildingCenter(state, homeId);
+      list.forEach((u, slot) => {
+        const pos = positionOf(state, u, center, slot, list.length, t);
+        const z = Walkable.groundZ(state, pos.x, pos.y);
+        const p = ISO.toScreen(pos.x, pos.y, z, state.cam, state.viewW, state.viewH);
+        entries.push({ key: ISO.depthKey(pos.x, pos.y), u, p, slot });
+      });
+    }
+    for (const e of UnitLogic.depthSort(entries)) {
+      const { u, p } = e;
+      const s = state.cam.zoom * 1.8; // RTS-readable unit size
+      if (u.state === 'kia') { drawKia(ctx, p.x, p.y, s, t); continue; }
+      const tint = { worker: '#d9a44a', warrior: '#7da05f', scout: '#5f8fa8' }[u.role];
+      if (u.state === 'errored') {
+        ctx.save(); ctx.globalAlpha = 0.7;
+        sprite(ctx, u.role, p.x, p.y, s, tint, 0);
+        ctx.restore();
+        drawSmoke(ctx, p.x, p.y - 6 * s, s, t);
+        continue;
+      }
+      sprite(ctx, u.role, p.x, p.y, s, tint, isMoving(u, t) ? t : 0);
+      healthBar(ctx, p.x, p.y - 20 * s, s, u.hp);
+      if (u.state === 'stalled') {
+        const left = Math.max(0, (u.stallUntil - now) / 1000);
+        const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(200,80,60,' + (0.4 + 0.5 * pulse) + ')';
+        ctx.lineWidth = 2 * s;
+        ctx.beginPath(); ctx.ellipse(p.x, p.y, 9 * s, 5 * s, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#e8b0a4'; ctx.font = (9 * Math.max(0.8, s)) + 'px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('stalled ' + left.toFixed(0) + 's', p.x, p.y + 14 * s);
+        ctx.restore();
+      }
+    }
+  }
+
+  return { draw, positionOf, isMoving, buildingCenter };
+})();
+window.Draw = window.Draw || {};
+window.Draw.units = (ctx, state) => Units.draw(ctx, state);
+if (typeof module !== 'undefined') module.exports = Units;
+'use strict';
+// ui.js — topbar stats (supply, tokens/min, unit count) and the minimap (terrain + dots).
+const UIOverlay = (() => {
+  let mmCache = { key: null, canvas: null };
+
+  function setStat(id, txt) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  }
+
+  function updateStats(state) {
+    const m = state.map || {};
+    const feed = window.UnitFeed ? UnitFeed.mockUnits(performance.now(), m) : (m.units || []);
+    const live = feed.length;
+    let cap = 0;
+    for (const b of m.buildings || []) cap += b.capacity || 0;
+    setStat('st-units', String(live));
+    setStat('st-supply', cap ? live + '/' + cap : 'n/a');
+    setStat('st-tokens', m.tokensPerMin != null ? m.tokensPerMin + '/min' : 'n/a');
+  }
+
+  // top-down minimap terrain, cached per world extent
+  function terrainImage(n) {
+    if (mmCache.key === n && mmCache.canvas) return mmCache.canvas;
+    const S = 180, cv = document.createElement('canvas');
+    cv.width = S; cv.height = S;
+    const g = cv.getContext('2d');
+    const noise = Terrain.makeNoise(0x1412 + n);
+    const cell = S / n;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const h = Terrain.heightAt(noise, x, y);
+        g.fillStyle = h === 0 ? '#2c3a4a' : Terrain.tileColor(h, 0, ((x * 7 + y * 13) % 5) / 2 - 1);
+        g.fillRect(x * cell, y * cell, Math.ceil(cell), Math.ceil(cell));
+      }
+    }
+    mmCache = { key: n, canvas: cv };
+    return cv;
+  }
+
+  function drawMinimap(state) {
+    const mm = document.getElementById('minimap');
+    if (!mm || !mm.getContext) return;
+    const g = mm.getContext('2d');
+    const S = mm.width, n = state.worldN || 24;
+    const px = (wx) => (wx / n) * S, py = (wy) => (wy / n) * S;
+    g.clearRect(0, 0, S, S);
+    g.drawImage(terrainImage(n), 0, 0, S, S);
+    const m = state.map || {};
+    // buildings as class-coloured dots
+    const cls = { Command: '#e0c060', Barracks: '#7da05f', Supply: '#c8843c', Robotics: '#5f8fa8', Infra: '#8a939d' };
+    for (const b of m.buildings || []) {
+      const a = state.anchorFor(b.id) || { x: 0, y: 0 };
+      g.fillStyle = cls[b.class] || '#8a939d';
+      g.fillRect(px(a.x) - 2, py(a.y) - 2, 5, 5);
+    }
+    // units as small dots (mock feed positions)
+    const feed = window.UnitFeed ? UnitFeed.mockUnits(performance.now(), m) : [];
+    g.fillStyle = '#e8eef4';
+    for (const u of feed) {
+      if (u.state === 'kia') continue;
+      const a = state.anchorFor(u.homeId) || { x: 0, y: 0 };
+      g.fillRect(px(a.x) + 3, py(a.y) + 3, 2, 2);
+    }
+    // camera box: world coords of the screen corners
+    const c = state.cam;
+    const w0 = ISO.toWorld(0, 0, c, state.viewW, state.viewH);
+    const w1 = ISO.toWorld(state.viewW, 0, c, state.viewW, state.viewH);
+    const w2 = ISO.toWorld(0, state.viewH, c, state.viewW, state.viewH);
+    const w3 = ISO.toWorld(state.viewW, state.viewH, c, state.viewW, state.viewH);
+    const xs = [w0.wx, w1.wx, w2.wx, w3.wx], ys = [w0.wy, w1.wy, w2.wy, w3.wy];
+    const x0 = Math.max(0, Math.min(...xs)), x1 = Math.min(n, Math.max(...xs));
+    const y0 = Math.max(0, Math.min(...ys)), y1 = Math.min(n, Math.max(...ys));
+    g.strokeStyle = 'rgba(232,238,244,0.85)';
+    g.lineWidth = 1;
+    g.strokeRect(px(x0) + 0.5, py(y0) + 0.5, px(x1) - px(x0) - 1, py(y1) - py(y0) - 1);
+  }
+
+  function draw(ctx, state) {
+    updateStats(state);
+    drawMinimap(state);
+  }
+
+  return { draw };
+})();
+window.Draw = window.Draw || {};
+window.Draw.ui = (ctx, state) => UIOverlay.draw(ctx, state);
+if (typeof module !== 'undefined') module.exports = UIOverlay;
+'use strict';
+// main.js — boot, data fetch, camera input, render loop, classic fallback.
+const Field = (() => {
+  const params = new URLSearchParams(location.search);
+  if (params.get('view') === 'classic') {
+    location.replace('/battlefield/classic' + location.search);
+    return { started: false };
+  }
+  const token = params.get('token');
+  const tokenQuery = token ? '?token=' + encodeURIComponent(token) : '';
+  const authHeaders = token ? { Authorization: 'Bearer ' + token } : {};
+
+  const board = document.getElementById('board');
+  const bg = board.getContext('2d');
+  const minimap = document.getElementById('minimap');
+  const mm = minimap.getContext('2d');
+  const noticeEl = document.getElementById('notice');
+  const detailsEl = document.getElementById('details');
+
+  const state = {
+    map: null,
+    cam: { px: 0, py: 0, zoom: 1 },
+    viewW: 0, viewH: 0,
+    terrain: null, // {canvas,minX,minY}
+    worldN: 24,    // terrain extent in tiles
+    sel: new Set(),
+    hover: null,
+    drag: null,
+    keys: new Set(),
+    dirty: true,
+    lastFrame: 0,
+    frameMs: 0,
+  };
+
+  function resize() {
+    state.viewW = window.innerWidth;
+    state.viewH = window.innerHeight;
+    board.width = state.viewW; board.height = state.viewH;
+    state.dirty = true;
+  }
+
+  function applyMap(map) {
+    state.map = map;
+    rebuildTerrain();
+    state.dirty = true;
+  }
+
+  function rebuildTerrain() {
+    // world extent from buildings/zones/units, min 12 tiles
+    let n = 12;
+    const pts = collectAnchorPoints();
+    for (const p of pts) n = Math.max(n, Math.ceil(Math.max(p.x, p.y)) + 6);
+    n = Math.min(64, Math.max(12, n));
+    state.worldN = n;
+    state.terrainSeed = 0x1412 + n;
+    state.terrain = Terrain.render(state.terrainSeed, n);
+    if (!state.fittedOnce) fitView();
+  }
+
+  function collectAnchorPoints() {
+    const pts = [];
+    const m = state.map;
+    if (!m) return pts;
+    for (const b of m.buildings || []) {
+      const a = anchorFor(b.id);
+      pts.push(a);
+    }
+    for (const z of m.zones || []) {
+      if (z.anchor) pts.push(z.anchor);
+    }
+    return pts;
+  }
+
+  function anchorFor(id) {
+    // deterministic hash placement within world; overridden by localStorage drag
+    const saved = loadLayout()[id];
+    if (saved) return saved;
+    let h = 2166136261;
+    for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+    const n = state.worldN - 4;
+    return {
+      x: 2 + ((h >>> 8) % n) + ((h >>> 20) % 2) * 0.5,
+      y: 2 + ((h >>> 16) % n) + ((h >>> 4) % 2) * 0.5,
+    };
+  }
+
+  function fitView() {
+    const pts = isoBoundsPoints();
+    state.cam = ISO.fitCamera(pts, state.viewW, state.viewH);
+    state.fittedOnce = true;
+    state.dirty = true;
+  }
+
+  function isoBoundsPoints() {
+    const pts = [];
+    const n = state.worldN;
+    pts.push(ISO.isoPoint(0, 0, 0), ISO.isoPoint(n, 0, 0), ISO.isoPoint(0, n, 0), ISO.isoPoint(n, n, 0));
+    return pts;
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch('/v1/map' + tokenQuery, { headers: authHeaders, cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      applyMap(await r.json());
+      noticeEl.textContent = '';
+    } catch (e) {
+      noticeEl.textContent = state.map ? 'offline — showing last frame' : 'map unavailable';
+    }
+  }
+  let timer = null;
+  function startPolling() { timer = setInterval(refresh, 5000); }
+
+  // ---- camera input ----
+  function bindInput() {
+    window.addEventListener('resize', resize);
+    board.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.cam = ISO.zoomAt(state.cam, e.clientX, e.clientY, e.deltaY < 0 ? 1.15 : 1 / 1.15, state.viewW, state.viewH);
+      state.dirty = true;
+    }, { passive: false });
+    board.addEventListener('mousedown', (e) => {
+      if (e.button === 1 || e.button === 2 || state.keys.has(' ')) {
+        state.drag = { mode: 'pan', x: e.clientX, y: e.clientY, cam: { ...state.cam } };
+        e.preventDefault();
+      } else if (e.button === 0) {
+        state.drag = { mode: 'select', x: e.clientX, y: e.clientY, moved: false };
+      }
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (state.drag) {
+        if (state.drag.mode === 'pan') {
+          state.cam.px = state.drag.cam.px - (e.clientX - state.drag.x);
+          state.cam.py = state.drag.cam.py - (e.clientY - state.drag.y);
+          state.dirty = true;
+        } else if (state.drag.mode === 'select') {
+          if (Math.abs(e.clientX - state.drag.x) + Math.abs(e.clientY - state.drag.y) > 4) state.drag.moved = true;
+        }
+      } else {
+        state.hover = pickAt(e.clientX, e.clientY);
+        state.dirty = true;
+      }
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (state.drag && state.drag.mode === 'select' && !state.drag.moved) {
+        selectAt(state.drag.x, state.drag.y, e.shiftKey);
+      } else if (state.drag && state.drag.mode === 'select' && state.drag.moved) {
+        boxSelect(state.drag, e.clientX, e.clientY);
+      }
+      state.drag = null;
+      state.dirty = true;
+    });
+    board.addEventListener('dblclick', () => fitView());
+    board.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('keydown', (e) => {
+      if (e.key === ' ') state.keys.add(' ');
+      else state.keys.add(e.key.toLowerCase());
+      if (e.key === 'Escape') { state.sel.clear(); state.dirty = true; }
+    });
+    window.addEventListener('keyup', (e) => state.keys.delete(e.key === ' ' ? ' ' : e.key.toLowerCase()));
+    document.getElementById('btn-fit').addEventListener('click', fitView);
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      localStorage.removeItem(LAYOUT_KEY);
+      rebuildTerrain();
+      fitView();
+    });
+    minimap.addEventListener('mousedown', (e) => minimapMove(e));
+    minimap.addEventListener('mousemove', (e) => { if (state.drag && state.drag.mode === 'mm') minimapMove(e); });
+  }
+
+  const LAYOUT_KEY = 'h1.field.layout.v1';
+  function loadLayout() {
+    try { return JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {}; }
+    catch { return {}; }
+  }
+
+  function minimapMove(e) {
+    const r = minimap.getBoundingClientRect();
+    const n = state.worldN;
+    const wx = ((e.clientX - r.left) / r.width) * n;
+    const wy = ((e.clientY - r.top) / r.height) * n;
+    const p = ISO.isoPoint(wx, wy, 0);
+    state.cam.px = p.x; state.cam.py = p.y;
+    state.dirty = true;
+  }
+
+  function tickKeys(dt) {
+    const sp = 480 * dt / state.cam.zoom;
+    let dx = 0, dy = 0;
+    if (state.keys.has('arrowleft') || state.keys.has('a')) dx += sp;
+    if (state.keys.has('arrowright') || state.keys.has('d')) dx -= sp;
+    if (state.keys.has('arrowup') || state.keys.has('w')) dy += sp;
+    if (state.keys.has('arrowdown') || state.keys.has('s')) dy -= sp;
+    if (dx || dy) {
+      state.cam.px += dx; state.cam.py += dy;
+      state.dirty = true;
+    }
+  }
+
+  function pickAt(sx, sy) { return null; } // implemented by selection step
+  function selectAt(sx, sy, additive) { state.sel.clear(); state.dirty = true; }
+  function boxSelect(drag, ex, ey) { state.sel.clear(); state.dirty = true; }
+
+  function frame(now) {
+    const dt = Math.min(0.1, (now - state.lastFrame) / 1000 || 0.016);
+    state.lastFrame = now;
+    tickKeys(dt);
+    if (state.dirty) { render(); state.dirty = false; }
+    requestAnimationFrame(frame);
+  }
+
+  function render() {
+    bg.fillStyle = '#101318';
+    bg.fillRect(0, 0, state.viewW, state.viewH);
+    if (state.terrain) {
+      const t = state.terrain;
+      const p = ISO.isoPoint(0, 0, 0);
+      // terrain cache drawn with camera transform
+      bg.save();
+      bg.translate((t.minX - state.cam.px) * state.cam.zoom + state.viewW / 2,
+                  (t.minY - state.cam.py) * state.cam.zoom + state.viewH / 2);
+      bg.scale(state.cam.zoom, state.cam.zoom);
+      bg.drawImage(t.canvas, 0, 0);
+      bg.restore();
+    }
+    Draw.buildings(bg, state);
+    Draw.units(bg, state);
+    Draw.ui(bg, state);
+  }
+
+  function start() {
+    state.anchorFor = anchorFor;
+    resize();
+    bindInput();
+    refresh();
+    startPolling();
+    requestAnimationFrame(frame);
+  }
+
+  return { state, start, applyMap, anchorFor, LAYOUT_KEY, loadLayout };
+})();
+window.Field = Field;
+if (window.Field && window.Field.started !== false) window.Field.start();
+
+</script></body></html>
