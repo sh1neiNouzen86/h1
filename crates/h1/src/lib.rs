@@ -4,6 +4,7 @@ mod agents;
 mod audit;
 pub mod canvas_layout;
 pub mod canvas_links;
+pub(crate) mod canvas_spawn;
 pub mod canvas_view;
 mod commander;
 mod commands;

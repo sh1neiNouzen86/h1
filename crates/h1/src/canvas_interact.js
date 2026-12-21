@@ -21,10 +21,11 @@ async function fetchLayout() {
 async function saveLayout(tiles) {
   const { q, headers } = layoutToken();
   const body = tiles.map((t) => ({ name: t.name, x: t.x, y: t.y, w: t.w, h: t.h }));
+  const links = window.canvasLinks ? window.canvasLinks.list() : [];
   const r = await fetch("/v1/canvas/layout" + q, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({ tiles: body }),
+    body: JSON.stringify({ tiles: body, links }),
   });
   return r.ok;
 }
@@ -82,6 +83,7 @@ function createInteract(getView, getTiles, onChange) {
 }
 
 window.fetchCanvasLayout = fetchLayout;
+window.layoutAuth = layoutToken;
 window.saveCanvasLayout = saveLayout;
 window.applyTileRect = applyTileRect;
 window.createCanvasInteract = createInteract;

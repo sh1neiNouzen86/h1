@@ -14,6 +14,8 @@
   .tile .rs { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize;
               background: linear-gradient(135deg, transparent 50%, #30363d 50%); }
   .links { position: absolute; left: 0; top: 0; pointer-events: none; }
+  .tile .port { position: absolute; right: -7px; top: 50%; width: 14px; height: 14px; margin-top: -7px;
+                border-radius: 50%; background: #58a6ff; border: 2px solid #0d1117; cursor: crosshair; }
   #bar { position: fixed; left: 8px; top: 8px; z-index: 5; }
   #bar button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; padding: 4px 10px; cursor: pointer; }
 </style>
@@ -24,6 +26,7 @@
 <div id="world"></div>
 <script src="/canvas_mirror.js"></script>
 <script src="/canvas_interact.js"></script>
+<script src="/canvas_links.js"></script>
 <script src="/canvas.js"></script>
 </body>
 </html>

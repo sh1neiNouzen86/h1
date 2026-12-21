@@ -48,6 +48,17 @@ pub struct Layout {
     pub tiles: Vec<TileLayout>,
     #[serde(default)]
     pub links: Vec<Link>,
+    /// Which view the page was last showing: "canvas" or "rts".
+    #[serde(default)]
+    pub view: String,
+}
+
+/// Normalize a view string; anything unknown falls back to the canvas view.
+pub fn normalize_view(v: &str) -> &'static str {
+    match v.trim() {
+        "rts" => "rts",
+        _ => "canvas",
+    }
 }
 
 impl Layout {
@@ -188,6 +199,21 @@ mod tests {
             vec!["a"]
         );
         assert!(loaded.links.is_empty()); // links die with the tile
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn view_normalizes_and_persists() {
+        assert_eq!(normalize_view("rts"), "rts");
+        assert_eq!(normalize_view("garbage"), "canvas");
+        let layout = Layout {
+            view: "rts".into(),
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(format!("h1-canvas-view-{}", std::process::id()));
+        let path = dir.join("canvas-layout.json");
+        layout.save(&path).expect("save");
+        assert_eq!(Layout::load(&path).view, "rts");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
