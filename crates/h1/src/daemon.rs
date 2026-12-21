@@ -45,6 +45,9 @@ pub(crate) struct DaemonRunArgs {
     /// Environment variable holding the bearer token for the HTTP/WebSocket endpoint.
     #[arg(long = "token-env", value_name = "ENV_VAR")]
     pub token_env: Option<String>,
+    /// Optional `.bp` battleplan overlaid onto `/v1/map` (falls back to `$H1_PLAN`).
+    #[arg(long, value_name = "FILE.bp")]
+    pub plan: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -58,6 +61,9 @@ pub(crate) struct DaemonStartArgs {
     /// Environment variable holding the bearer token for the HTTP/WebSocket endpoint.
     #[arg(long = "token-env", value_name = "ENV_VAR")]
     pub token_env: Option<String>,
+    /// Optional `.bp` battleplan overlaid onto `/v1/map` (falls back to `$H1_PLAN`).
+    #[arg(long, value_name = "FILE.bp")]
+    pub plan: Option<PathBuf>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -292,7 +298,10 @@ fn run_foreground(args: DaemonRunArgs) -> Result<i32> {
             ),
             None => None,
         };
-        let _bound = crate::web::start(http_addr, token, state.clone())?;
+        let overlay = crate::plan_overlay::PlanOverlay::from_path(
+            crate::plan_overlay::resolve_plan_path(args.plan.as_deref()),
+        )?;
+        let _bound = crate::web::start(http_addr, token, state.clone(), overlay)?;
     }
     while !state.stopped.load(Ordering::Acquire) {
         match ipc::accept(&listener) {
@@ -857,6 +866,9 @@ fn start_background(args: DaemonStartArgs) -> Result<i32> {
     }
     if let Some(tok_env) = &args.token_env {
         cmd.args(["--token-env", tok_env]);
+    }
+    if let Some(plan) = &args.plan {
+        cmd.args(["--plan", &plan.to_string_lossy()]);
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

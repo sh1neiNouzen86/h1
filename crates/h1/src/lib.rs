@@ -16,6 +16,7 @@ mod lifecycle;
 mod map;
 mod mesh;
 mod observe;
+mod plan_overlay;
 mod portcmd;
 mod produce;
 mod relations;
