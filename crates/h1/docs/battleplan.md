@@ -57,6 +57,8 @@ comment       := "//" .*
 | `team` | 0..n | orchestration teams / graphs |
 | `workflow` | 0..n | higher-level multi-step flows |
 | `output` | 0..n | exported values |
+| `pool` | 0..n | a production: spawns units (workers) from a prototype (see Prototypes, pools (productions) and decisions) |
+| `decision` | 0..n | named request type a harness may ask, routed to a pool |
 | `upgrade` | 0..n | long-running local process that buffs the productions using it (`service` is a legacy alias, still accepted) |
 
 ## Canonical example (team.bp)
@@ -210,6 +212,9 @@ Strict mode (vault: "Strict mode: unknown keys or missing required fields = erro
 
 ### `harness "<name>"` (0..n)
 
+A harness is a unit on the battlefield map: one agent session, dispatched by its
+command center (the team root it hangs under).
+
 | Key | Type | Required | Default |
 | --- | --- | --- | --- |
 | `prototype` | string (a `prototype` label) | no | — — **extension**: start from that template; own keys win |
@@ -240,6 +245,9 @@ Strict mode (vault: "Strict mode: unknown keys or missing required fields = erro
 
 ### `team "<name>"` (0..n)
 
+A team is a command center and the units it dispatches: `root` commands, the
+members are its units.
+
 | Key | Type | Required | Default |
 | --- | --- | --- | --- |
 | `root` | string (a `harness` label) | yes | — |
@@ -256,6 +264,32 @@ Strict mode (vault: "Strict mode: unknown keys or missing required fields = erro
 | `steps` | list of string | yes | — |
 
 Parsed and validated in v1, not executed (see Semantics).
+
+### `upgrade "<name>"` (0..n)
+
+An upgrade is a long-running local process that buffs the productions using
+it. `service` is a legacy alias for the block kind, still accepted.
+
+| Key | Type | Required | Default |
+| --- | --- | --- | --- |
+| `command` | string or list of string | yes | — (non-empty) |
+| `cwd` | string | no | — |
+| `env` | map of string to string | no | `{}` (duplicate keys are an error) |
+| `singleton` | bool | no | `false` |
+| `restart` | string | no | `"never"` (one of `"never"`, `"on-failure"`, `"always"`) |
+| `max_restarts` | unsigned int | no | — |
+| `backoff_ms` | unsigned int (milliseconds) | no | — |
+| `health` | string | no | — (`"http://"`, `"https://"` or `"tcp:"` address) |
+| `health_interval_ms` | unsigned int (milliseconds) | no | — |
+
+```battleplan
+upgrade "local-server" {
+  command   = ["my-server", "--port", "8080"]
+  singleton = true
+  restart   = "on-failure"
+  health    = "tcp:127.0.0.1:8080"
+}
+```
 
 ## Semantics
 
@@ -755,10 +789,10 @@ AliasVault cannot be read from h1. Its vault is end-to-end encrypted: no CLI or 
 
 The only interop is the other direction: importing into AliasVault via its web UI, Settings -> Import / Export, Generic CSV with columns `service_name,url,username,password,totp_secret,notes,folder`.
 
-## Prototypes, pools and decisions
+## Prototypes, pools (productions) and decisions
 
 - `prototype "label" { kind, role, model, open { ... } }`: a harness template. A `harness` with `prototype = "label"` inherits every key it leaves out; its `open` block merges key by key.
-- `pool "label" { prototype, parent, min, max, idle_ttl, constraints }`: a conventional way to say "several workers". `min` members `label-1..` are expanded into harnesses and joined to every team rooted at `parent`; `max`, `idle_ttl` and `constraints` are recorded for the runtime.
+- `pool "label" { prototype, parent, min, max, idle_ttl, constraints }`: a production that spawns units (workers). `min` members `label-1..` are its units, expanded into harnesses and joined to every team rooted at `parent`; `max`, `idle_ttl` and `constraints` are recorded for the runtime.
 - `decision "label" { pool, model, input, output, constraints }`: a named request type; a harness lists the ones it may use in `can_ask`.
 - `defaults` also accepts `worktree_root`, `status_dir` and `target_dir` (strings; use `${var.*}` inside them).
 
