@@ -4,9 +4,11 @@
 //! is resolved once, by one small function, and everything H1 spawns inherits
 //! `H1_SCOPE`, so nested calls land in the same scope:
 //!
-//! 1. `H1_SCOPE` env var (set by the hosting H1 for its agents, inherited), or
-//! 2. the git toplevel of the current directory, or
-//! 3. the current directory.
+//! 1. `H1_SCOPE` env var (set by the hosting H1 for its agents, inherited),
+//! 2. `H1_PARENT_SCOPE` env var (the scope of the H1-hosted agent that
+//!    spawned this process, when H1 did not rewrite `H1_SCOPE` itself),
+//! 3. the git toplevel of the current directory, or
+//! 4. the current directory.
 //!
 //! The key itself is hashed so it can be a directory name; per-scope session
 //! state then lives under `<base>/scopes/<hash>` and its own socket/pidfile/lock.
@@ -21,6 +23,12 @@ use std::{
 /// Resolve the scope key for the current process. See module docs for precedence.
 pub fn scope_key() -> String {
     if let Some(scope) = env::var("H1_SCOPE").ok().filter(|s| !s.trim().is_empty()) {
+        return scope;
+    }
+    if let Some(scope) = env::var("H1_PARENT_SCOPE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    {
         return scope;
     }
     if let Ok(out) = std::process::Command::new("git")
@@ -101,6 +109,22 @@ mod tests {
         unsafe { env::set_var("H1_SCOPE", "   ") };
         assert_ne!(scope_key(), "   ");
         unsafe { env::remove_var("H1_SCOPE") };
+    }
+
+    #[test]
+    fn parent_scope_used_when_no_h1_scope() {
+        let _guard = env_lock().lock().unwrap();
+        // SAFETY: serialized by env_lock.
+        unsafe {
+            env::remove_var("H1_SCOPE");
+            env::set_var("H1_PARENT_SCOPE", "parent-scope-9");
+            env::set_var("H1_SCOPE", "direct-wins");
+        }
+        assert_eq!(scope_key(), "direct-wins", "H1_SCOPE beats parent scope");
+        // SAFETY: serialized by env_lock.
+        unsafe { env::remove_var("H1_SCOPE") };
+        assert_eq!(scope_key(), "parent-scope-9", "parent scope beats git/cwd");
+        unsafe { env::remove_var("H1_PARENT_SCOPE") };
     }
 }
 
