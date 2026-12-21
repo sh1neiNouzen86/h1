@@ -146,7 +146,9 @@ fn state_glyph(status: &str) -> &'static str {
         "idle" => "○",
         "queued" => "◌",
         "done" => "✓",
-        "failed" | "gone" | "dead" | "exited" => "■",
+        "failed" | "gone" | "dead" | "exited" | "kia" => "■",
+        "errored" => "!",
+        "inferred" => "?",
         _ => "·",
     }
 }
@@ -496,7 +498,7 @@ pub(crate) fn build_map(
             }
             "idle" => supply.idle += 1,
             "queued" => supply.queued += 1,
-            "failed" | "gone" | "dead" | "exited" => {
+            "failed" | "gone" | "dead" | "exited" | "kia" => {
                 supply.failed += 1;
                 alerts.push(MapAlert {
                     level: "crit".into(),
@@ -504,6 +506,11 @@ pub(crate) fn build_map(
                     reason: format!("unit {}", node.status),
                 });
             }
+            "errored" => alerts.push(MapAlert {
+                level: "warn".into(),
+                target: node.name.clone(),
+                reason: "agent reported an error".into(),
+            }),
             _ => {}
         }
         if let Some(ctx) = &node.context
