@@ -144,6 +144,9 @@ pub(crate) struct DaemonState {
     stopped: Arc<AtomicBool>,
     hub: Arc<crate::hub::Hub>,
     sessions: Mutex<BTreeMap<String, Arc<ManagedSession>>>,
+    /// Per-session lifecycle event stores (see crate::track). Wrapper/hook events
+    /// fold into the authoritative state; sessions without events stay inferred.
+    trackers: Mutex<BTreeMap<String, crate::track::Track>>,
 }
 
 impl DaemonState {
@@ -155,6 +158,7 @@ impl DaemonState {
             stopped: Arc::new(AtomicBool::new(false)),
             hub: Arc::new(crate::hub::Hub::new()),
             sessions: Mutex::new(BTreeMap::new()),
+            trackers: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -450,13 +454,38 @@ fn handle_daemon_conn(stream: ipc::Stream, state: &Arc<DaemonState>) -> Result<(
                 .map(|managed| {
                     let screen = managed.shared.parser.lock().unwrap().screen().contents();
                     let quiet_ms = managed.shared.quiet_ms();
-                    let st = if managed.shared.exit_code().is_some() {
-                        "gone"
-                    } else {
-                        state::classify(&screen, quiet_ms, 8000).name()
-                    };
+                    let screen_state = state::classify(&screen, quiet_ms, 8000);
                     let mut val = serde_json::to_value(&managed.entry).unwrap_or(Value::Null);
-                    val["state"] = json!(st);
+                    let host_alive = managed.shared.exit_code().is_none();
+                    let asking = screen_state.name() == "asking";
+                    let track = state.trackers.lock().unwrap();
+                    match track.get(&managed.entry.name) {
+                        Some(t) if !t.is_empty() => {
+                            let subject = crate::fold::Subject {
+                                name: &managed.entry.name,
+                                role: managed.entry.role.as_deref(),
+                            };
+                            let folded =
+                                t.fold(&subject, crate::hub::now_ms(), 8000, host_alive, asking);
+                            val["state"] = json!(folded.name());
+                            val["lifecycle"] = json!(true);
+                            if let Some(tomb) = folded.tombstone() {
+                                val["tombstone"] =
+                                    serde_json::to_value(tomb).unwrap_or(Value::Null);
+                            }
+                        }
+                        _ => {
+                            // No wrapper events: screen/log heuristic, marked as inferred.
+                            let st = if host_alive {
+                                screen_state.name()
+                            } else {
+                                "gone"
+                            };
+                            val["state"] = json!(st);
+                            val["lifecycle"] = json!(false);
+                        }
+                    }
+                    drop(track);
                     val["quiet_ms"] = json!(quiet_ms);
                     val["ctx_pct"] = json!(state::extract_ctx_pct(&screen));
                     val["uptime_ms"] = json!(managed.shared.started.elapsed().as_millis() as u64);
@@ -484,6 +513,14 @@ fn handle_daemon_conn(stream: ipc::Stream, state: &Arc<DaemonState>) -> Result<(
                 }
                 signal.ts_ms = crate::hub::now_ms();
                 signal.seq = state.hub.next_seq();
+                // Lifecycle events (wrapper/hook): fold them for the authoritative state.
+                if let Some(agent) = crate::track::lifecycle_agent(&signal.name)
+                    && let Ok(event) =
+                        serde_json::from_value::<crate::fold::LifecycleEvent>(signal.data.clone())
+                {
+                    let mut trackers = state.trackers.lock().unwrap();
+                    trackers.entry(agent.to_string()).or_default().push(event);
+                }
                 let mut delivered = state.hub.deliver_signal(&signal);
                 if let Some(target) = signal.to.as_deref()
                     && let Some(managed) = state.session(target)
