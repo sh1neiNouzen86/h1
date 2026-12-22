@@ -75,6 +75,25 @@ fn check_reports_what_is_missing() {
             "tool no-such-tool-h1 is not on PATH"
         ]
     );
+    // A tool that is there in the wrong version is missing too.
+    let dir = scope(
+        "version",
+        r#"env { tools = ["faketool@1.2", "faketool>=2"] }"#,
+    );
+    let tool = dir.join("faketool");
+    std::fs::write(&tool, "#!/bin/sh\necho faketool v1.2.9\n").unwrap();
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let r = resolve(Request {
+        scope: &dir,
+        process: &vars(&[("PATH", &path)]),
+        spec: &Spec::for_scope(&dir).unwrap(),
+        probe: true,
+    });
+    assert_eq!(
+        r.problems,
+        ["tool faketool is \"faketool v1.2.9\", the scope wants faketool>=2"]
+    );
     let bad = scope("typo", "env { requre = [] }");
     assert!(Spec::for_scope(&bad).unwrap_err().contains("requre"));
 }

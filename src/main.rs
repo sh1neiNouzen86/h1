@@ -286,7 +286,15 @@ fn print_env(r: &Resolved, declared: bool) {
 }
 
 fn client(scope: &Path) -> Result<Client, String> {
-    Client::find(scope).ok_or_else(|| format!("nothing is running in {}", scope.display()))
+    if let Some(c) = Client::find(scope) {
+        return Ok(c);
+    }
+    // A plan that was up when its daemon died comes back with the next one.
+    if daemon::record_file(&scope::state_dir(scope)).exists() {
+        eprintln!("h1: the daemon had died; starting it again and resuming");
+        return Client::start(scope);
+    }
+    Err(format!("nothing is running in {}", scope.display()))
 }
 
 fn state(c: &Client, since: u64) -> Result<Value, String> {

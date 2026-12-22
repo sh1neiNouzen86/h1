@@ -203,6 +203,49 @@ pub fn which(name: &str, path: &str) -> Option<PathBuf> {
         .find(|p| runnable(p))
 }
 
+/// A version a scope asks of a tool: `zig@0.15` or `cargo>=1.92`.
+pub enum Rule {
+    Prefix(Vec<u64>),
+    AtLeast(Vec<u64>),
+}
+
+impl Rule {
+    fn allows(&self, have: &[u64]) -> bool {
+        match self {
+            Rule::Prefix(want) => have.starts_with(want),
+            Rule::AtLeast(want) => have >= want.as_slice(),
+        }
+    }
+}
+
+fn numbers(text: &str) -> Vec<u64> {
+    text.split('.')
+        .map_while(|p| {
+            let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect()
+}
+
+/// The first version-like word of a `--version` line.
+pub fn version(line: &str) -> Option<Vec<u64>> {
+    line.split_whitespace()
+        .map(|w| w.trim_start_matches('v'))
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.'))
+        .map(numbers)
+}
+
+/// The tool's name and the version rule, if the declaration has one.
+pub fn wanted(spec: &str) -> (&str, Option<Rule>) {
+    if let Some((name, v)) = spec.split_once(">=") {
+        (name.trim(), Some(Rule::AtLeast(numbers(v.trim()))))
+    } else if let Some((name, v)) = spec.split_once('@') {
+        (name.trim(), Some(Rule::Prefix(numbers(v.trim()))))
+    } else {
+        (spec, None)
+    }
+}
+
 /// Run a short command and return its output, or nothing if it is slow.
 fn capture(program: &Path, args: &[&str], env: &Vars, limit: Duration) -> Option<String> {
     let mut child = Command::new(program)
@@ -309,7 +352,7 @@ pub fn resolve(req: Request) -> Resolved {
         .collect();
     let path = env.get("PATH").cloned().unwrap_or_default();
     let mut names: Vec<&str> = KNOWN_TOOLS.to_vec();
-    names.extend(spec.tools.iter().map(String::as_str));
+    names.extend(spec.tools.iter().map(|t| wanted(t).0));
     names.sort_unstable();
     names.dedup();
     let tools: BTreeMap<String, Tool> = std::thread::scope(|s| {
@@ -317,7 +360,7 @@ pub fn resolve(req: Request) -> Resolved {
             .iter()
             .map(|&name| {
                 let (env, path) = (&env, &path);
-                let declared = spec.tools.iter().any(|t| t == name);
+                let declared = spec.tools.iter().any(|t| wanted(t).0 == name);
                 s.spawn(move || {
                     let found = which(name, path);
                     let version = match &found {
@@ -347,6 +390,22 @@ pub fn resolve(req: Request) -> Resolved {
     for (name, tool) in &tools {
         if tool.declared && tool.path.is_none() {
             problems.push(format!("tool {name} is not on PATH"));
+        }
+    }
+
+    for spec_tool in spec.tools.iter().filter(|_| req.probe) {
+        let (name, Some(rule)) = wanted(spec_tool) else {
+            continue;
+        };
+        let Some(tool) = tools.get(name).filter(|t| t.path.is_some()) else {
+            continue;
+        };
+        match version(&tool.version) {
+            Some(have) if rule.allows(&have) => {}
+            _ => problems.push(format!(
+                "tool {name} is \"{}\", the scope wants {spec_tool}",
+                tool.version
+            )),
         }
     }
 

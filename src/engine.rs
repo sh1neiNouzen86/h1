@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 const EARLY: Duration = Duration::from_secs(20);
 /// Trouble text must have sat on a still screen this long.
 const TROUBLE_QUIET: Duration = Duration::from_secs(15);
-/// Only type into a unit that has paused.
-const PAUSE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -65,7 +63,7 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
         if used >= budget {
             return Verdict::Kia(format!("out of health: {used} of {budget} tokens"));
         }
-        if used >= budget / 2 && !seen.compacted && seen.quiet >= PAUSE {
+        if used >= budget / 2 && !seen.compacted {
             return Verdict::Compact;
         }
     }

@@ -4,7 +4,7 @@
 use crate::client::{Info, info_file};
 use crate::mem;
 use crate::mux::{Mux, MuxMsg, SpawnSpec};
-use crate::plan::Plan;
+use crate::plan::{self, Plan};
 use crate::run::{Probed, Run};
 use crate::scope;
 use serde_json::{Value, json};
@@ -43,6 +43,30 @@ struct Daemon {
     queue: Sender<Msg>,
     run: Option<Run>,
     stopping: Option<Instant>,
+    remembered: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Record {
+    plan: Option<(PathBuf, crate::env::Vars)>,
+    done: Vec<String>,
+    /// Process id and its start time, so a reused id is left alone.
+    hosted: Vec<(u32, u64)>,
+}
+
+pub fn record_file(state: &std::path::Path) -> PathBuf {
+    state.join("resume.json")
+}
+
+/// When a process started, in clock ticks since boot (Linux).
+fn started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
 }
 
 fn text(body: &Value, key: &str) -> Result<String, String> {
@@ -121,16 +145,8 @@ impl Daemon {
                 }
                 self.mux
                     .event("plan", "", format!("up {}", plan.file.display()));
-                let queue = self.queue.clone();
-                let units = scope::state_dir(&self.scope).join("units");
-                let _ = std::fs::remove_dir_all(&units);
-                self.run = Some(Run::new(
-                    plan,
-                    units,
-                    Arc::new(move |p| {
-                        let _ = queue.send(Msg::Probe(p));
-                    }),
-                ));
+                let _ = std::fs::remove_dir_all(scope::state_dir(&self.scope).join("units"));
+                self.start(plan);
                 Ok(json!({}))
             }
             "done" => {
@@ -183,8 +199,111 @@ impl Daemon {
         json!({ "scope": self.scope, "panes": panes, "events": events, "run": run })
     }
 
+    fn start(&mut self, plan: Plan) {
+        let queue = self.queue.clone();
+        let units = scope::state_dir(&self.scope).join("units");
+        self.run = Some(Run::new(
+            plan,
+            units,
+            Arc::new(move |p| {
+                let _ = queue.send(Msg::Probe(p));
+            }),
+        ));
+    }
+
+    /// Keep on disk what a next daemon would need: the plan's file, which units
+    /// won, and the processes hosted. No environment, so no secrets.
+    fn remember(&mut self) {
+        let record = Record {
+            plan: self
+                .run
+                .as_ref()
+                .map(|r| (r.plan.file.clone(), r.plan.vars.clone())),
+            done: self
+                .run
+                .as_ref()
+                .map(|r| r.units.done_names())
+                .unwrap_or_default(),
+            hosted: self
+                .mux
+                .panes
+                .iter()
+                .filter(|p| p.alive())
+                .filter_map(|p| p.pid)
+                .filter_map(|pid| Some((pid, started(pid)?)))
+                .collect(),
+        };
+        let Ok(text) = serde_json::to_string(&record) else {
+            return;
+        };
+        if text != self.remembered {
+            let file = record_file(&scope::state_dir(&self.scope));
+            if write_private(&file, &text).is_ok() {
+                self.remembered = text;
+            }
+        }
+    }
+
+    /// After a daemon that died: end what it left running and build its plan
+    /// again from this daemon's environment.
+    fn recover(&mut self) {
+        let file = record_file(&scope::state_dir(&self.scope));
+        let Some(record) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Record>(&t).ok())
+        else {
+            return;
+        };
+        for (pid, was) in &record.hosted {
+            if started(*pid) == Some(*was) {
+                crate::mux::signal(*pid, true);
+                self.mux.event(
+                    "orphan",
+                    "",
+                    format!("ended process {pid} left by the last daemon"),
+                );
+            }
+        }
+        let Some((path, vars)) = record.plan else {
+            return;
+        };
+        let process = std::env::vars().collect();
+        let built = std::fs::read_to_string(&path)
+            .map_err(|e| vec![e.to_string()])
+            .and_then(|text| {
+                plan::build(plan::Input {
+                    file: &path,
+                    text: &text,
+                    scope: &self.scope,
+                    process: &process,
+                    vars: &vars,
+                    probe: true,
+                })
+            });
+        match built {
+            Ok((plan, _)) => {
+                self.mux.event(
+                    "resumed",
+                    "",
+                    format!("{} after the daemon died", path.display()),
+                );
+                self.start(plan);
+                if let Some(run) = &mut self.run {
+                    run.units.restore(&record.done);
+                }
+            }
+            Err(problems) => self.mux.event(
+                "failed",
+                "",
+                format!("cannot resume: {}", problems.join("; ")),
+            ),
+        }
+    }
+
     fn stop(&mut self) {
         if self.stopping.is_none() {
+            // Stopped on purpose: nothing to resume.
+            let _ = std::fs::remove_file(record_file(&scope::state_dir(&self.scope)));
             // Drop the run first, or it would restart what is being killed.
             self.run = None;
             self.mux.kill_all();
@@ -216,6 +335,9 @@ impl Daemon {
                     run.tick(&mut self.mux);
                 }
                 self.mux.tick();
+                if self.stopping.is_none() {
+                    self.remember();
+                }
                 if let Some(deadline) = self.stopping
                     && (Instant::now() > deadline || self.mux.panes.iter().all(|p| !p.alive()))
                 {
@@ -324,7 +446,10 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         queue: queue.clone(),
         run: None,
         stopping: None,
+        remembered: String::new(),
     };
+    let mut daemon = daemon;
+    daemon.recover();
     {
         let token = token.clone();
         std::thread::spawn(move || {

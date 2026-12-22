@@ -172,3 +172,61 @@ fn a_failing_health_check_replaces_the_process() {
     rig.until("refused", |r| r.state("p") == State::Failed);
     assert!(rig.events("spawned").is_empty());
 }
+
+/// The real binary: kill the daemon outright, and the next command brings the
+/// plan back without leaving the old processes behind.
+#[test]
+fn a_killed_daemon_resumes_its_plan() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("svc-restart");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Ignores the hang-up a closing terminal sends, as some programs do.
+    let bp = r#"production "keep" { run = ["sh", "-c", "trap '' HUP TERM; echo $$ >> pids; sleep 60"] }"#;
+    std::fs::write(dir.join("t.bp"), bp).unwrap();
+    let h1 = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
+            .args(args)
+            .current_dir(&dir)
+            .env("H1_HOME", dir.join("home"))
+            .env("H1_SCOPE", &dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let pids = || -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("pids")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    };
+    // Gone, or only waiting to be reaped.
+    let gone = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "))
+    };
+
+    h1(&["up", "t.bp"]);
+    wait("healthy", &|| h1(&["status"]).contains("healthy"));
+    let scopes = std::fs::read_dir(dir.join("home/scopes")).unwrap();
+    let state = scopes.flatten().next().unwrap().path();
+    let info = std::fs::read_to_string(state.join("daemon.json")).unwrap();
+    let info: serde_json::Value = serde_json::from_str(&info).unwrap();
+    let daemon = info["pid"].to_string();
+    std::process::Command::new("kill")
+        .args(["-9", &daemon])
+        .status()
+        .unwrap();
+    wait("daemon gone", &|| gone(&daemon));
+
+    let said = h1(&["status"]);
+    assert!(said.contains("resuming"), "{said}");
+    wait("started again", &|| pids().len() == 2);
+    let old = pids()[0].clone();
+    wait("orphan ended", &|| gone(&old));
+    h1(&["down"]);
+    assert!(h1(&["status"]).contains("nothing is running"));
+}

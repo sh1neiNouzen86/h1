@@ -13,6 +13,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
 
     cargo build --release      # target/release/h1
     cargo test                 # the five suites: env, mux, services, plan, engine
+    export PATH="$PWD/target/release:$PATH"   # or an older h1 on PATH runs instead
 
 ## Use
 
@@ -37,7 +38,7 @@ Inside a unit, `h1 done` reports the objective complete.
 
     battleplan 1
 
-    env      { require = ["HOME"] tools = ["pi"] anchors = ["github.com/you"] }
+    env      { require = ["HOME"] tools = ["pi", "zig@0.15", "cargo>=1.92"] anchors = ["github.com/you"] }
     variable "name" { default = "x" }            # ${var.name}, --var name=y
     defaults { deny = ["claude", "anthropic"] spawn_every = "1s" }
 

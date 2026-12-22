@@ -8,7 +8,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const LIMIT: Duration = Duration::from_secs(10);
+pub const LIMIT: Duration = Duration::from_secs(10);
+/// A done check may build and test a project.
+pub const DONE_LIMIT: Duration = Duration::from_secs(600);
 
 fn connect(host: &str) -> Option<TcpStream> {
     let addr = host.to_socket_addrs().ok()?.next()?;
@@ -50,7 +52,7 @@ fn http_ok(url: &str, host: &str) -> Option<bool> {
     Some(matches!(head.get(9), Some(b'2' | b'3')))
 }
 
-fn shell(script: &str, cwd: &Path, env: &Vars) -> bool {
+fn shell(script: &str, cwd: &Path, env: &Vars, limit: Duration) -> bool {
     let (program, flag) = if cfg!(windows) {
         ("cmd", "/c")
     } else {
@@ -66,7 +68,7 @@ fn shell(script: &str, cwd: &Path, env: &Vars) -> bool {
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else { return false };
-    let end = Instant::now() + LIMIT;
+    let end = Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
@@ -80,16 +82,17 @@ fn shell(script: &str, cwd: &Path, env: &Vars) -> bool {
     }
 }
 
-/// Run a check now. `screen` is what the process shows, for `log:` checks.
-pub fn run(check: &Check, cwd: &Path, env: &Vars, screen: &str) -> bool {
+/// Run a check now.
+pub fn run(check: &Check, cwd: &Path, env: &Vars, limit: Duration) -> bool {
     match check {
         Check::None => true,
         Check::Tcp(_) => listening(check),
         Check::Http(url) => address(check)
             .and_then(|h| http_ok(url, &h))
             .unwrap_or(false),
-        Check::Cmd(script) => shell(script, cwd, env),
-        Check::Log(text) => screen.contains(text.as_str()),
+        Check::Cmd(script) => shell(script, cwd, env, limit),
+        // Read off the screen by the service supervisor.
+        Check::Log(_) => false,
         Check::File(path) => cwd.join(path).exists(),
     }
 }

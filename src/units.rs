@@ -56,6 +56,8 @@ pub struct Unit {
     #[serde(skip)]
     next_done: Instant,
     #[serde(skip)]
+    asked_done: Instant,
+    #[serde(skip)]
     next_health: Instant,
 }
 
@@ -81,6 +83,12 @@ pub struct Units {
     house_probes: Vec<(String, Instant, bool)>,
     next_spawn: Instant,
     complete: bool,
+}
+
+fn is_pi(argv: &[String]) -> bool {
+    argv.first()
+        .and_then(|p| Path::new(p).file_name())
+        .is_some_and(|n| n == "pi")
 }
 
 fn agent(plan: &Plan, at: usize) -> Option<&Agent> {
@@ -115,6 +123,7 @@ impl Units {
                     probing: false,
                     last_look: false,
                     next_done: now,
+                    asked_done: now,
                     next_health: now,
                 });
             }
@@ -138,6 +147,22 @@ impl Units {
             house_probes: Vec::new(),
             next_spawn: now,
             complete: false,
+        }
+    }
+
+    pub fn done_names(&self) -> Vec<String> {
+        self.list
+            .iter()
+            .filter(|u| u.state == State::Done)
+            .map(|u| u.name.clone())
+            .collect()
+    }
+
+    /// Units already won before the daemon was restarted.
+    pub fn restore(&mut self, done: &[String]) {
+        for u in self.list.iter_mut().filter(|u| done.contains(&u.name)) {
+            u.state = State::Done;
+            u.note = "done before the restart".into();
         }
     }
 
@@ -177,7 +202,7 @@ impl Units {
             "{}\n\n---\nYou are unit {} ({} of {}) in production \"{}\", hosted by h1.\n\
              Scope: {}\nWork in: {}\nDone means: {done}.\n\
              When you have finished, run this in a shell: h1 done\n\
-             Tools on this host: {}",
+             Tools on this host: {}\n{}",
             own(&a.brief),
             u.name,
             u.index,
@@ -185,7 +210,8 @@ impl Units {
             u.production,
             plan.scope.display(),
             cwd.display(),
-            plan.tools
+            plan.tools,
+            plan.briefing
         );
         if u.attempt > 1 {
             text.push_str(&format!(
@@ -223,6 +249,12 @@ impl Units {
             })
         };
         let mut argv: Vec<String> = h.run.iter().map(|s| fill(s)).collect();
+        let pi = is_pi(&argv);
+        if pi {
+            let ext = self.dir.join("pi_unit.ts");
+            let _ = std::fs::write(&ext, include_str!("pi_unit.ts"));
+            argv.extend(["-e".into(), ext.display().to_string()]);
+        }
         argv.push(self.brief(plan, u, a, &p.cwd));
 
         let mut env = plan.env.clone();
@@ -413,6 +445,7 @@ impl Units {
             return;
         };
         u.probing = false;
+        u.next_done = Instant::now() + DONE_EVERY + u.asked_done.elapsed() * 2;
         if !u.checked {
             u.checked = true;
             if ok {
@@ -445,6 +478,7 @@ impl Units {
                             && let Some(job) = self.check_job(plan, i)
                         {
                             self.list[i].probing = true;
+                            self.list[i].asked_done = now;
                             jobs.push(job);
                         }
                         continue;
@@ -481,8 +515,8 @@ impl Units {
             return;
         };
         if now >= u.next_done && !u.probing && a.done.is_some() {
-            u.next_done = now + DONE_EVERY;
             u.probing = true;
+            u.asked_done = now;
             if let Some(job) = self.check_job(plan, i) {
                 jobs.push(job);
             }
@@ -491,7 +525,7 @@ impl Units {
         if now >= u.next_health && a.budget.is_some() {
             u.next_health = now + HEALTH_EVERY;
             let dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
-            u.tokens = health::tokens(&dir.join("session"));
+            u.tokens = health::tokens(&dir);
         }
         let Some(pane) = u.pane.and_then(|id| mux.get_mut(id)) else {
             self.lose(plan, mux, i, "terminal vanished", false);
@@ -502,6 +536,7 @@ impl Units {
             if !u.probing {
                 u.last_look = true;
                 u.probing = true;
+                u.asked_done = now;
                 if let Some(job) = self.check_job(plan, i) {
                     jobs.push(job);
                 }
@@ -540,8 +575,21 @@ impl Units {
             Verdict::Keep => {}
             Verdict::Done => self.win(mux, i, "objective met"),
             Verdict::Compact => {
-                u.compacted = true;
-                if let Some(command) = &house.compact {
+                let used = u.tokens.unwrap_or(0);
+                if is_pi(&house.run) {
+                    // The extension compacts at the next turn boundary.
+                    u.compacted = true;
+                    let dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
+                    let _ = std::fs::write(dir.join("compact"), "");
+                    mux.event(
+                        "compact",
+                        &u.name,
+                        format!("{used} tokens of {}", a.budget.unwrap_or(0)),
+                    );
+                } else if pane.quiet() >= Duration::from_secs(5)
+                    && let Some(command) = &house.compact
+                {
+                    u.compacted = true;
                     let name = u.name.clone();
                     let _ = mux.send(&name, command.as_bytes());
                     let _ = mux.send(&name, b"\r");
@@ -557,6 +605,12 @@ impl Units {
                 let name = u.house.clone();
                 let until = now + Duration::from_secs(house.cooldown_s);
                 self.houses.rest(&name, until);
+                if house.probe.is_some() {
+                    if let Some(slot) = self.houses.get(&name) {
+                        slot.ready = false;
+                    }
+                    self.house_probes.retain(|(n, ..)| n != &name);
+                }
                 mux.event("house", &name, format!("down: {why}"));
                 self.lose(plan, mux, i, &why, true);
             }

@@ -205,7 +205,7 @@ fn progress(screen: &str, scrolled: usize) -> u64 {
 }
 
 /// Signal a child and everything in its session.
-fn signal(pid: u32, hard: bool) {
+pub fn signal(pid: u32, hard: bool) {
     #[cfg(unix)]
     unsafe {
         let group = pid as libc::pid_t;

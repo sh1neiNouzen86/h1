@@ -88,6 +88,10 @@ pub struct Plan {
     pub spawn_every_ms: u64,
     /// The host's tooling, as every unit is told it.
     pub tools: String,
+    /// `--var` values, kept so the plan can be built again.
+    pub vars: Vars,
+    /// What the scope declared, as every unit is told it. No secret values.
+    pub briefing: String,
 }
 
 pub struct Input<'a> {
@@ -287,7 +291,11 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             .ok()
             .map(|l| l.into_iter().map(|(k, v)| (k, fill(&v))).collect::<Vars>())
     };
-    let number = |v: &bp::Value| v.as_num().ok().and_then(|n| u32::try_from(n).ok());
+    // A number, or a string from a variable that holds one.
+    let number = |v: &bp::Value| match v {
+        bp::Value::Str(s) => fill(s).parse().ok(),
+        v => v.as_num().ok().and_then(|n| u32::try_from(n).ok()),
+    };
 
     let mut deny = vec!["claude".to_owned(), "anthropic".to_owned()];
     let mut spawn_every_ms = 1000;
@@ -378,6 +386,9 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     "communication failed",
                     "quota exceeded",
                     "Not logged in",
+                    "Connection error",
+                    "fetch failed",
+                    "ECONNREFUSED",
                 ]
                 .map(String::from)
                 .to_vec()
@@ -559,6 +570,45 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             }
         })
         .collect();
+    let mut told = Vec::new();
+    let mut names: Vec<&String> = spec
+        .set
+        .iter()
+        .map(|(k, ..)| k)
+        .chain(&spec.require)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let plain: Vec<String> = names
+        .iter()
+        .filter_map(|n| resolved.vars.get_key_value(n.as_str()))
+        .filter(|(n, v)| !v.secret && !["PATH", "HOME"].contains(&n.as_str()))
+        .map(|(n, v)| format!("{n}={}", v.value))
+        .collect();
+    if !plain.is_empty() {
+        told.push(format!(
+            "Already set in your environment: {}",
+            plain.join("  ")
+        ));
+    }
+    let secrets: Vec<&str> = names
+        .iter()
+        .map(|n| n.as_str())
+        .chain(spec.secret.iter().map(String::as_str))
+        .filter(|n| resolved.vars.get(*n).is_some_and(|v| v.secret))
+        .collect();
+    if !secrets.is_empty() {
+        told.push(format!(
+            "Secrets set in your environment (use them by name, never print them): {}",
+            secrets.join(", ")
+        ));
+    }
+    if !spec.anchors.is_empty() {
+        told.push(format!(
+            "Forge account to use (anchor already wires git to it): {}",
+            spec.anchors.join(", ")
+        ));
+    }
     let plan = Plan {
         file: input.file.to_path_buf(),
         scope: input.scope.to_path_buf(),
@@ -567,6 +617,8 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         productions,
         spawn_every_ms,
         tools: tools.join(", "),
+        briefing: told.join("\n"),
+        vars: input.vars.clone(),
     };
     Ok((plan, resolved))
 }

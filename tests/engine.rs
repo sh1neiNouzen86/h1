@@ -50,11 +50,12 @@ fn verdicts() {
     let limited = got(&|s| (s.trouble, s.quiet) = (Some("rate limit"), secs(20)));
     assert!(matches!(limited, Verdict::HouseDown(_)));
 
-    // Half health: compact once, and only while it is not typing.
-    let half = |s: &mut Seen| (s.tokens, s.quiet) = (Some(500), secs(6));
-    assert_eq!(got(&half), Verdict::Compact);
-    assert_eq!(got(&|s| (half(s), s.compacted = true).0), Verdict::Keep);
-    assert_eq!(got(&|s| s.tokens = Some(500)), Verdict::Keep);
+    // Half health: compact, once.
+    assert_eq!(got(&|s| s.tokens = Some(500)), Verdict::Compact);
+    assert_eq!(
+        got(&|s| (s.tokens, s.compacted) = (Some(500), true)),
+        Verdict::Keep
+    );
 
     // pi reports usage, or h1 counts the text.
     let silent =
