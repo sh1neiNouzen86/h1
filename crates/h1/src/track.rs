@@ -65,6 +65,11 @@ impl Track {
         )
     }
 
+    /// All recorded events, oldest first (read-only view for introspection).
+    pub fn events(&self) -> &[LifecycleEvent] {
+        &self.events
+    }
+
     /// Timestamp of the most recent event, used to refresh the fold clock.
     pub fn last_ts_ms(&self) -> Option<u64> {
         self.events.last().map(LifecycleEvent::ts_ms)

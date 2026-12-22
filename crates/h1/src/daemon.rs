@@ -297,7 +297,6 @@ fn run_foreground(args: DaemonRunArgs) -> Result<i32> {
     let _ = fs::write(&pid_file, format!("{}\n", std::process::id()));
 
     let state = Arc::new(DaemonState::new(socket.clone()));
-    if let Some(http_addr) = &args.http {
         let token = match &args.token_env {
             Some(var) => Some(
                 env::var(var)
@@ -362,7 +361,12 @@ fn handle_daemon_conn(stream: ipc::Stream, state: &Arc<DaemonState>) -> Result<(
     if let Some(session_name) = value.get("session").and_then(Value::as_str)
         && !matches!(
             op.as_str(),
-            "session_open" | "session_stop" | "daemon_ping" | "daemon_status" | "daemon_shutdown"
+            "session_open"
+                | "session_stop"
+                | "session_events"
+                | "daemon_ping"
+                | "daemon_status"
+                | "daemon_shutdown"
         )
     {
         return match state.session(session_name) {
@@ -502,6 +506,25 @@ fn handle_daemon_conn(stream: ipc::Stream, state: &Arc<DaemonState>) -> Result<(
                 })
                 .collect();
             reply(&stream, &json!({ "ok": true, "sessions": list }))
+        }
+        "session_events" => {
+            let name = value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let track = state.trackers.lock().unwrap();
+            let events: Vec<Value> = match track.get(name) {
+                Some(t) => t
+                    .events()
+                    .iter()
+                    .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                    .collect(),
+                None => Vec::new(),
+            };
+            reply(
+                &stream,
+                &json!({ "ok": true, "name": name, "events": events }),
+            )
         }
         "signal_emit" => {
             let req: crate::wire::Request = match serde_json::from_value(value) {
@@ -920,26 +943,21 @@ fn stop_in_daemon(
     Ok(result)
 }
 
-fn start_background(args: DaemonStartArgs) -> Result<i32> {
+/// Ensure the scope's daemon is up: if it does not answer `daemon_ping`, start
+/// one (`h1 daemon run --socket <scope socket>`), one per scope, then wait
+/// until it answers. Silent; returns `{"status", "pid"}`.
+pub(crate) fn ensure_started(
+    timeout: Duration,
+    http: Option<&str>,
+    token_env: Option<&str>,
+) -> Result<Value> {
     let socket = session::daemon_socket();
     if let Ok(resp) = commands::request_with_timeout(
         &socket,
         json!({ "op": "daemon_ping" }),
         Duration::from_millis(300),
     ) {
-        if args.json {
-            println!(
-                "{}",
-                json!({ "status": "already_running", "socket": socket, "pid": resp["pid"] })
-            );
-        } else {
-            println!(
-                "h1 daemon already running (pid {}, socket {})",
-                resp["pid"],
-                socket.display()
-            );
-        }
-        return Ok(0);
+        return Ok(json!({ "status": "already_running", "pid": resp["pid"] }));
     }
     prepare_socket_parent(&socket)?;
     let exe = env::current_exe().context("failed to resolve h1 executable")?;
@@ -955,11 +973,11 @@ fn start_background(args: DaemonStartArgs) -> Result<i32> {
     // scope so the daemon and every session it hosts resolve the same
     // `<base>/scopes/<hash>` directory as the clients that started it.
     cmd.env("H1_SCOPE", crate::scope::scope_key());
-    if let Some(http_addr) = &args.http {
+    if let Some(http_addr) = http {
         cmd.args(["--http", http_addr]);
     }
-    if let Some(tok_env) = &args.token_env {
-        cmd.args(["--token-env", tok_env]);
+    if let Some(tok) = token_env {
+        cmd.args(["--token-env", tok]);
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -974,26 +992,14 @@ fn start_background(args: DaemonStartArgs) -> Result<i32> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().context("failed to spawn h1 daemon")?;
-    let deadline = Instant::now() + Duration::from_secs(args.timeout);
+    let deadline = Instant::now() + timeout;
     loop {
         if let Ok(resp) = commands::request_with_timeout(
             &socket,
             json!({ "op": "daemon_ping" }),
             Duration::from_millis(250),
         ) {
-            if args.json {
-                println!(
-                    "{}",
-                    json!({ "status": "started", "socket": socket, "pid": resp["pid"] })
-                );
-            } else {
-                println!(
-                    "started h1 daemon (pid {}, socket {})",
-                    resp["pid"],
-                    socket.display()
-                );
-            }
-            return Ok(0);
+            return Ok(json!({ "status": "started", "pid": resp["pid"] }));
         }
         if let Some(status) = child.try_wait()? {
             return Err(anyhow!("h1 daemon exited before becoming ready ({status})"));
@@ -1003,13 +1009,41 @@ fn start_background(args: DaemonStartArgs) -> Result<i32> {
             return Err(anyhow!(
                 "h1 daemon did not answer on {} within {}s",
                 socket.display(),
-                args.timeout
+                timeout.as_secs()
             ));
         }
         thread::sleep(Duration::from_millis(25));
     }
 }
 
+fn start_background(args: DaemonStartArgs) -> Result<i32> {
+    let socket = session::daemon_socket();
+    let started = ensure_started(
+        Duration::from_secs(args.timeout),
+        args.http.as_deref(),
+        args.token_env.as_deref(),
+    )?;
+    let pid = started["pid"].as_i64();
+    if args.json {
+        println!(
+            "{}",
+            json!({ "status": started["status"], "socket": socket, "pid": pid })
+        );
+    } else if started["status"] == "already_running" {
+        println!(
+            "h1 daemon already running (pid {}, socket {})",
+            pid.unwrap_or_default(),
+            socket.display()
+        );
+    } else {
+        println!(
+            "started h1 daemon (pid {}, socket {})",
+            pid.unwrap_or_default(),
+            socket.display()
+        );
+    }
+    Ok(0)
+}
 fn stop_daemon(args: DaemonStopArgs) -> Result<i32> {
     let socket = session::daemon_socket();
     let pid_from_ping = commands::request_with_timeout(

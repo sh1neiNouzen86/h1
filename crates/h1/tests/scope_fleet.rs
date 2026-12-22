@@ -20,12 +20,43 @@ fn h1(base: &TempDir, scope: &str, args: &[&str]) -> std::process::Output {
         .args(args)
         .env("H1_DIR", base.path())
         .env("H1_SCOPE", scope)
-        .env("H1_NO_DAEMON", "")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
         .expect("spawn h1")
+}
+
+/// Raw daemon request over the scope's daemon.sock, found by walking the base dir.
+fn daemon_request(base: &TempDir, payload: &str) -> serde_json::Value {
+    use std::os::unix::net::UnixStream;
+    let sock = walk_for(base.path())
+        .into_iter()
+        .find(|p| p.ends_with("daemon.sock"));
+    let sock = sock.expect("no daemon.sock under base dir");
+    let mut conn = UnixStream::connect(&sock).expect("connect daemon.sock");
+    conn.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    use std::io::{BufRead, BufReader, Write};
+    conn.write_all(payload.as_bytes()).ok();
+    conn.write_all(b"\n").ok();
+    let mut line = String::new();
+    BufReader::new(&conn).read_line(&mut line).ok();
+    serde_json::from_str(&line).unwrap_or(serde_json::Value::Null)
+}
+
+fn walk_for(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk_for(&path));
+            } else if path.file_name().is_some_and(|n| n == "daemon.sock") {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 fn pid_of(stdout: &[u8]) -> serde_json::Value {
@@ -132,6 +163,35 @@ fn one_daemon_per_scope_sessions_isolated() {
             "session fleet-{i} was disturbed: {names:?}"
         );
     }
+
+    // One agent floods output; the others must stay responsive and the flooded
+    // session's event queue must show wrapper activity.
+    let flood = h1(
+        &dir_a,
+        "fleet-a",
+        &[
+            "open",
+            "-n",
+            "flood",
+            "--detached",
+            "--",
+            "sh",
+            "-c",
+            "while true; do echo flood-line; done",
+        ],
+    );
+    assert!(flood.status.success(), "flood open failed");
+    std::thread::sleep(Duration::from_secs(2));
+    for i in [0, 1, 2, 4] {
+        let st = h1(&dir_a, "fleet-a", &["status", "-n", &format!("fleet-{i}")]);
+        assert!(
+            st.status.success(),
+            "status fleet-{i} unresponsive after flood"
+        );
+    }
+    let events = daemon_request(&dir_a, "{\"op\":\"session_events\",\"name\":\"flood\"}");
+    let count = events["events"].as_array().map(|a| a.len()).unwrap_or(0);
+    assert!(count > 0, "flood session has no lifecycle events: {events}");
 
     // Duplicate name refused in the same scope.
     let dup = h1(
