@@ -230,3 +230,18 @@ fn a_killed_daemon_resumes_its_plan() {
     h1(&["down"]);
     assert!(h1(&["status"]).contains("nothing is running"));
 }
+
+#[test]
+fn a_spell_of_health_forgives_past_restarts() {
+    let mut rig = Rig::new(
+        "calm",
+        r#"production "a" { run = ["sh", "-c", "sleep 1; exit 1"] health = "cmd:true" every = "100ms" restart = 1 }"#,
+    );
+    rig.run.services.calm = Duration::from_millis(300);
+    // Three restarts under a cap of one: each spell of health cleared it.
+    rig.until("restarted three times", |r| {
+        r.run.services.list[0].restarts >= 3
+    });
+    assert_ne!(rig.run.services.list[0].state, State::Failed);
+    rig.mux.kill_all();
+}

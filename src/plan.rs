@@ -191,6 +191,50 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Say which line a problem is on, where the message does not already.
+fn locate(problem: &mut String, blocks: &[Block]) {
+    if problem.contains("line ") {
+        return;
+    }
+    let block = |kind: &str, name: &str| {
+        blocks
+            .iter()
+            .rev()
+            .find(|b| b.kind == kind && b.name.as_deref() == Some(name))
+            .map(|b| b.line)
+    };
+    let attr = |key: &str| {
+        blocks
+            .iter()
+            .filter(|b| b.kind == "env")
+            .flat_map(|b| &b.attrs)
+            .find(|a| a.key == key)
+            .map(|a| a.line)
+    };
+    let quoted = || problem.split('"').nth(1);
+    let word = |at: usize| problem.split_whitespace().nth(at);
+    let line = if problem.starts_with("production ") {
+        quoted().and_then(|n| block("production", n))
+    } else if problem.starts_with("house ") {
+        quoted().and_then(|n| block("house", n))
+    } else if problem.starts_with("variable ") {
+        word(1).and_then(|n| block("variable", n))
+    } else if problem.starts_with("required variable ") {
+        attr("require")
+    } else if problem.starts_with("tool ") {
+        attr("tools")
+    } else if problem.starts_with("anchor ") {
+        attr("anchors")
+    } else if let Some(names) = problem.strip_prefix("`after` goes round in a circle: ") {
+        block("production", names.split(", ").next().unwrap_or(""))
+    } else {
+        None
+    };
+    if let Some(line) = line {
+        *problem = format!("line {line}: {problem}");
+    }
+}
+
 /// Order productions so each follows what it waits for, or name the cycle.
 fn order(mut left: Vec<Production>, problems: &mut Vec<String>) -> Vec<Production> {
     let mut out: Vec<Production> = Vec::new();
@@ -587,6 +631,9 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
     productions.sort_by_key(|p| matches!(p.kind, Kind::Agent(_)));
 
     if !problems.is_empty() {
+        for problem in &mut problems {
+            locate(problem, &blocks);
+        }
         return Err(problems);
     }
     let tools: Vec<String> = resolved

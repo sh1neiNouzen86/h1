@@ -54,6 +54,7 @@ Inside a unit, `h1 done` reports the objective complete.
     production "db" {                            # a service
       run = ["postgres"] health = "tcp:5432"     # tcp: http: cmd: log: file:
       after = ["other"] restart = 3 every = "2s" timeout = "30s"
+      # restart caps recent restarts: a minute of health forgives them
     }
 
     production "workers" {                       # agent units

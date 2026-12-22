@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Failed checks in a row before a healthy service is restarted.
+/// This long healthy, and past restarts are forgiven.
+const CALM: Duration = Duration::from_secs(60);
 const STRIKES: u32 = 3;
 const STEADY: Duration = Duration::from_millis(700);
 
@@ -30,6 +32,11 @@ pub struct Service {
     pub state: State,
     pub pane: Option<u64>,
     pub restarts: u32,
+    /// Restarts since it last stayed healthy; the cap counts these.
+    #[serde(skip)]
+    recent: u32,
+    #[serde(skip)]
+    healthy_since: Option<Instant>,
     pub note: String,
     #[serde(skip)]
     after: Vec<String>,
@@ -60,6 +67,8 @@ pub struct Job {
 
 #[derive(Default)]
 pub struct Services {
+    /// How long healthy forgives past restarts.
+    pub calm: Duration,
     pub list: Vec<Service>,
 }
 
@@ -80,6 +89,8 @@ impl Services {
                     state: State::Waiting,
                     pane: None,
                     restarts: 0,
+                    recent: 0,
+                    healthy_since: None,
                     note: String::new(),
                     after: p.after.clone(),
                     cwd: p.cwd.clone(),
@@ -92,7 +103,7 @@ impl Services {
                 })
             })
             .collect();
-        Services { list }
+        Services { calm: CALM, list }
     }
 
     /// Agents may only spawn while this holds.
@@ -120,21 +131,23 @@ impl Services {
         s.note = why.to_owned();
         s.strikes = 0;
         s.probing = false;
-        if s.restarts >= s.spec.restart {
+        s.healthy_since = None;
+        if s.recent >= s.spec.restart {
             s.state = State::Failed;
             mux.event(
                 "failed",
                 &s.name,
-                format!("{why}; gave up after {} restarts", s.restarts),
+                format!("{why}; gave up after {} restarts", s.recent),
             );
         } else {
             s.restarts += 1;
+            s.recent += 1;
             s.state = State::Restarting;
-            s.next = Instant::now() + Duration::from_secs(1 << (s.restarts - 1).min(4));
+            s.next = Instant::now() + Duration::from_secs(1 << (s.recent - 1).min(4));
             mux.event(
                 "restart",
                 &s.name,
-                format!("{why}; try {} of {}", s.restarts, s.spec.restart),
+                format!("{why}; try {} of {}", s.recent, s.spec.restart),
             );
         }
     }
@@ -183,6 +196,7 @@ impl Services {
         s.strikes = 0;
         if s.state != State::Healthy {
             s.state = State::Healthy;
+            s.healthy_since = Some(Instant::now());
             s.note.clear();
             mux.event("healthy", &s.name, "");
         }
@@ -193,6 +207,11 @@ impl Services {
         for i in 0..self.list.len() {
             let ready = self.list[i].after.iter().all(|a| self.is_healthy(a));
             let s = &mut self.list[i];
+            if s.state == State::Healthy
+                && s.healthy_since.is_some_and(|t| t.elapsed() >= self.calm)
+            {
+                s.recent = 0;
+            }
             match s.state {
                 State::Waiting if ready => Services::start(s, mux),
                 State::Restarting if ready && now >= s.next => Services::start(s, mux),

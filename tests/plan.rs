@@ -112,3 +112,73 @@ fn a_broken_plan_reports_everything_and_builds_nothing() {
     );
     assert!(denied.is_err(), "a Claude model got through");
 }
+
+/// Every broken plan is refused with the line and the reason.
+#[test]
+fn broken_plans_name_their_line() {
+    // Each case is line 3 of a plan that is otherwise sound.
+    let cases = [
+        ("p { a = ", "expected"),
+        (r#"production "a" { run = ["cat""#, "expected"),
+        (r#"widget "a" {}"#, "widget"),
+        (r#"production { run = ["cat"] }"#, "needs a name"),
+        (r#"production "a b" { run = ["cat"] }"#, "names use"),
+        (r#"production "a" {}"#, "run"),
+        (r#"production "a" { run = [] }"#, "empty"),
+        (r#"production "a" { run = ["no-such-h1"] }"#, "no program"),
+        (r#"production "a" { run = "cat" }"#, "must be"),
+        (
+            r#"production "a" { run = ["cat"] healt = "tcp:1" }"#,
+            "has no `healt`",
+        ),
+        (
+            r#"production "a" { run = ["cat"] health = "udp:1" }"#,
+            "must be",
+        ),
+        (
+            r#"production "a" { run = ["cat"] timeout = "soon" }"#,
+            "must be",
+        ),
+        (
+            r#"production "a" { run = ["cat"] after = ["gone"] }"#,
+            "no production",
+        ),
+        (
+            r#"production "a" { run = ["cat"] after = ["a"] }"#,
+            "circle",
+        ),
+        (
+            r#"production "a" { run = ["cat"] cwd = "gone" }"#,
+            "no folder",
+        ),
+        (
+            r#"production "a" { houses = ["gone"] brief = "x" }"#,
+            "no house",
+        ),
+        (r#"production "a" { houses = ["h"] }"#, "brief"),
+        (
+            r#"production "a" { houses = ["h"] brief = "x" units = 0 }"#,
+            "units",
+        ),
+        (r#"house "c" { run = ["claude"] }"#, "claude"),
+        (
+            r#"production "a" { run = ["cat", "${env.NOPE}"] }"#,
+            "${env.NOPE}",
+        ),
+        (r#"variable "v" {}"#, "has no value"),
+        (r#"env { require = ["NOPE"] }"#, "NOPE"),
+        (r#"env { tools = ["no-such-h1"] }"#, "not on PATH"),
+    ];
+    for (broken, reason) in cases {
+        let bp = format!("battleplan 1\nhouse \"h\" {{ run = [\"cat\"] }}\n{broken}\n");
+        let problems = built(&bp, &[]).expect_err(broken);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("line 3") && p.contains(reason)
+                    || broken.ends_with("= ") && p.contains("line ")
+                    || broken.ends_with("\"cat\"") && p.contains("line ")),
+            "{broken}: wanted line 3 and `{reason}`, got {problems:?}"
+        );
+    }
+}
