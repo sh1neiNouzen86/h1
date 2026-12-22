@@ -427,8 +427,8 @@ impl Units {
         };
         let was_down = Houses::is_down(slot, now);
         if ok {
+            // A probe only shows the address answers: a rest still runs out.
             slot.ready = true;
-            slot.down_until = None;
         } else {
             slot.ready = false;
             slot.down_until = Some(now + Duration::from_secs(cooldown));
@@ -545,8 +545,23 @@ impl Units {
             }
             return;
         }
-        // Trouble is only looked for on a still screen, near its end.
-        let trouble = (pane.alive() && pane.quiet() >= Duration::from_secs(10))
+        // pi units say themselves when the provider failed them. Other programs
+        // are read off a still screen, near its end.
+        let reported = std::fs::read_to_string(
+            self.dir
+                .join(format!("{}.{}", u.name, u.attempt))
+                .join("trouble"),
+        )
+        .ok()
+        .map(|t| {
+            t.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect::<String>()
+        });
+        let shown = (pane.alive() && pane.quiet() >= Duration::from_secs(10))
             .then(|| {
                 let text = pane.text().to_lowercase();
                 let tail: Vec<&str> = text.lines().rev().take(8).collect();
@@ -557,6 +572,7 @@ impl Units {
                     .map(String::as_str)
             })
             .flatten();
+        let trouble = reported.as_deref().or(shown);
         let verdict = engine::decide(
             &Seen {
                 done: u.done,
@@ -611,7 +627,10 @@ impl Units {
                     if let Some(slot) = self.houses.get(&name) {
                         slot.ready = false;
                     }
-                    self.house_probes.retain(|(n, ..)| n != &name);
+                    // Probe again once the rest is over, not before.
+                    if let Some(entry) = self.house_probes.iter_mut().find(|(n, ..)| n == &name) {
+                        entry.1 = until;
+                    }
                 }
                 mux.event("house", &name, format!("down: {why}"));
                 self.lose(plan, mux, i, &why, true);

@@ -24,6 +24,26 @@ export default function (pi: any) {
     const brief = readFileSync(`${dir}/brief`, "utf8");
     return { systemPrompt: `Your objective for this whole session:\n${brief}\n\n${event.systemPrompt}` };
   });
+  // A reply that fails leaves pi idle at its prompt. Ask again twice, then tell
+  // h1 the provider is in trouble instead of sitting until the stall limit.
+  let failed: string | undefined;
+  let failures = 0;
+  pi.on("agent_end", (event: any) => {
+    const last = event.messages.findLast((m: any) => m.role === "assistant");
+    failed = last?.stopReason === "error" ? (last.errorMessage ?? "reply failed") : undefined;
+  });
+  pi.on("agent_settled", () => {
+    if (!failed) {
+      failures = 0;
+    } else if (++failures > 2) {
+      writeFileSync(`${dir}/trouble`, failed);
+    } else {
+      setTimeout(
+        () => pi.sendUserMessage("That reply did not arrive. Carry on with the next unfinished step."),
+        5_000 * failures,
+      );
+    }
+  });
   pi.on("message_end", (_event: any, ctx: any) => report(ctx));
   pi.on("turn_end", (_event: any, ctx: any) => {
     report(ctx);

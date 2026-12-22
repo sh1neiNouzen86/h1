@@ -109,7 +109,7 @@ fn units_are_replaced_until_the_objective_is_met() {
     std::fs::write(dir.join("agent.sh"), agent).unwrap();
     let bp = r#"
         defaults { spawn_every = "50ms" }
-        house "dead" { run = ["sh", "-c", "exit 1", "dead"] }
+        house "dead" { run = ["sh", "-c", "exit 1", "dead"] probe = "cmd:true" cooldown = "10m" }
         house "good" { run = ["sh", "agent.sh"] slots = 3 }
         production "gate" { run = ["sh", "-c", "sleep 0.5; echo up; sleep 60"] health = "log:up" }
         production "u" {
@@ -176,6 +176,9 @@ fn units_are_replaced_until_the_objective_is_met() {
         "a finished unit counted as KIA: {log:#?}"
     );
     assert!(has("house dead down: died on start"), "{log:#?}");
+    // Its probe passes, but that does not cut the rest short.
+    let downs = log.iter().filter(|l| l.contains("house dead down")).count();
+    assert_eq!(downs, 1, "{log:#?}");
     assert!(has("kia u-2 stalled"), "{log:#?}");
     assert!(has("kia u-3 killed by hand"), "{log:#?}");
     assert!(run.units.list.iter().all(|u| u.house == "good"));
