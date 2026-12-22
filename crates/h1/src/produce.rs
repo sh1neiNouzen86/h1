@@ -26,6 +26,12 @@ pub(crate) struct ProduceArgs {
     /// Print the plan as JSON and start nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Launch pools with no live unit (`.bp` plans only; dry-run is the default).
+    #[arg(long)]
+    pub run: bool,
+    /// Per-pool cap on instances started by `--run` (`.bp` plans only).
+    #[arg(long, default_value_t = 3, value_name = "N")]
+    pub attempt_cap: u32,
     /// Global cap on concurrently running workers (overrides [limits]).
     #[arg(long, value_name = "N")]
     pub max_workers: Option<usize>,
@@ -401,6 +407,14 @@ fn effective_max_workers(spec: &NodeFile, args: &ProduceArgs, count: usize) -> R
 }
 
 pub(crate) fn run(args: ProduceArgs) -> Result<i32> {
+    if args
+        .file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bp"))
+    {
+        let dry_run = !args.run && !args.dry_run;
+        return super::produce_bp::run_bp(&args.file, dry_run, args.attempt_cap);
+    }
     let spec = load_node_file(&args.file)?;
     let count = effective_count(&spec, &args)?;
     let max_workers = effective_max_workers(&spec, &args, count)?;

@@ -45,6 +45,9 @@ pub(crate) struct DaemonRunArgs {
     /// Environment variable holding the bearer token for the HTTP/WebSocket endpoint.
     #[arg(long = "token-env", value_name = "ENV_VAR")]
     pub token_env: Option<String>,
+    /// Optional `.bp` battleplan overlaid onto `/v1/map` (falls back to `$H1_PLAN`).
+    #[arg(long, value_name = "FILE.bp")]
+    pub plan: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -58,6 +61,9 @@ pub(crate) struct DaemonStartArgs {
     /// Environment variable holding the bearer token for the HTTP/WebSocket endpoint.
     #[arg(long = "token-env", value_name = "ENV_VAR")]
     pub token_env: Option<String>,
+    /// Optional `.bp` battleplan overlaid onto `/v1/map` (falls back to `$H1_PLAN`).
+    #[arg(long, value_name = "FILE.bp")]
+    pub plan: Option<PathBuf>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -305,7 +311,10 @@ fn run_foreground(args: DaemonRunArgs) -> Result<i32> {
             ),
             None => None,
         };
-        let _bound = crate::web::start(http_addr, token, state.clone())?;
+        let overlay = crate::plan_overlay::PlanOverlay::from_path(
+            crate::plan_overlay::resolve_plan_path(args.plan.as_deref()),
+        )?;
+        let _bound = crate::web::start(http_addr, token, state.clone(), overlay)?;
     }
     while !state.stopped.load(Ordering::Acquire) {
         match ipc::accept(&listener) {
@@ -951,6 +960,7 @@ pub(crate) fn ensure_started(
     timeout: Duration,
     http: Option<&str>,
     token_env: Option<&str>,
+    plan: Option<&Path>,
 ) -> Result<Value> {
     let socket = session::daemon_socket();
     if let Ok(resp) = commands::request_with_timeout(
@@ -979,6 +989,9 @@ pub(crate) fn ensure_started(
     }
     if let Some(tok) = token_env {
         cmd.args(["--token-env", tok]);
+    }
+    if let Some(plan) = plan {
+        cmd.args(["--plan", &plan.to_string_lossy()]);
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1023,6 +1036,7 @@ fn start_background(args: DaemonStartArgs) -> Result<i32> {
         Duration::from_secs(args.timeout),
         args.http.as_deref(),
         args.token_env.as_deref(),
+        args.plan.as_deref(),
     )?;
     let pid = started["pid"].as_i64();
     if args.json {

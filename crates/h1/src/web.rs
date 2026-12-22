@@ -39,6 +39,7 @@ pub(crate) fn start(
     bind_addr: &str,
     token: Option<String>,
     state: Arc<DaemonState>,
+    plan: crate::plan_overlay::PlanOverlay,
 ) -> Result<SocketAddr> {
     let addr: SocketAddr = bind_addr.parse().with_context(|| {
         format!("invalid --http address {bind_addr:?} (expected IP:PORT, e.g. 127.0.0.1:7431)")
@@ -57,8 +58,9 @@ pub(crate) fn start(
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                     let state = state.clone();
                     let token = token.clone();
+                    let plan = plan.clone();
                     thread::spawn(move || {
-                        let _ = handle_http(stream, &state, token.as_deref());
+                        let _ = handle_http(stream, &state, token.as_deref(), &plan);
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -139,7 +141,12 @@ fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
     }
 }
 
-fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&str>) -> Result<()> {
+fn handle_http(
+    mut stream: TcpStream,
+    state: &Arc<DaemonState>,
+    token: Option<&str>,
+    plan: &crate::plan_overlay::PlanOverlay,
+) -> Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
@@ -342,7 +349,7 @@ fn handle_http(mut stream: TcpStream, state: &Arc<DaemonState>, token: Option<&s
             let generated_at = crate::agents::registry_now(Vec::new())
                 .generated_at
                 .unwrap_or_default();
-            let map = crate::map::build_map(&agents, &entries, &edges, None, generated_at);
+            let map = crate::map::build_map(&agents, &entries, &edges, plan.spec(), generated_at);
             let body = serde_json::to_vec(&map)?;
             write_http(&mut stream, "200 OK", "application/json", &body)
         }

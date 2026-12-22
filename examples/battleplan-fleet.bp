@@ -1,0 +1,206 @@
+battleplan 1
+// battleplan-fleet.bp - T130: the flat fleet plan, 2026-12-21.
+// A plan node IS a production, not a unit. The command center is the loop.
+// Houses = provider capacity; a unit takes a slot or the production waits.
+// Flat productions, no hand-named units, no ranks.
+
+defaults {
+  model_policy = "system-one"
+  sandbox = "local"
+  max_sessions = 16
+}
+
+// --- Houses: provider capacity, not hierarchy ---
+provider "llama-swap" {
+  type = "llama-swap"
+}
+provider "pi-free" {
+  type = "pi"
+}
+provider "muse" {
+  type = "muse"
+}
+
+// House qwen4: cap 6 (six concurrent slots on llama-swap/qwen4-35b-a3b-64k).
+model "qwen4" {
+  provider = "llama-swap"
+  id = "qwen4-35b-a3b-64k"
+  capabilities = ["chat", "tools"]
+}
+// House free-llm: pi on the free provider, cap 0 (no slots right now).
+model "free-llm" {
+  provider = "pi-free"
+  id = "pi"
+  capabilities = ["chat", "tools"]
+}
+// House muse: down, min 0 (nothing may start here until it answers).
+model "muse" {
+  provider = "muse"
+  id = "muse"
+  capabilities = ["chat", "tools"]
+}
+system_one {
+  fallback = "muse"
+}
+
+// --- Productions: flat pools, min/max slots, no hand-named units ---
+// Prototype templates; the loop binds a worktree per production.
+prototype "unit-qwen4" {
+  kind = "h1"
+  role = "worker"
+  model = "qwen4"
+  open {
+    command = ["pi", "--provider", "llama-swap", "--model", "qwen4-35b-a3b-64k"]
+    cwd = "/home/shin/Projects/h1-canvas-plan"
+    title = "unit"
+    detached = false
+    cols = 150
+    rows = 40
+  }
+}
+prototype "unit-free-llm" {
+  kind = "h1"
+  role = "worker"
+  model = "free-llm"
+  open {
+    command = ["pi", "--provider", "pi-free", "--model", "pi"]
+    cwd = "/home/shin/Projects/h1-canvas-plan"
+    title = "unit"
+    detached = false
+    cols = 150
+    rows = 40
+  }
+}
+prototype "unit-muse" {
+  kind = "h1"
+  role = "worker"
+  model = "muse"
+  open {
+    command = ["pi", "--provider", "muse", "--model", "muse"]
+    cwd = "/home/shin/Projects/h1-canvas-plan"
+    title = "unit"
+    detached = false
+    cols = 150
+    rows = 40
+  }
+}
+
+// P1 h1-engine: command center loop. done-when: produce + decision log runs.
+pool "h1-engine" {
+  prototype = "unit-qwen4"
+  min = 0
+  max = 1
+  quota = "local"
+  constraints = {
+    task = "h1-engine: plan loop, dispatch, decision rules"
+    priority = 1
+    worktree = "~/Projects/h1-canvas-plan"
+    branch = "rts-canvas-plan"
+  }
+}
+// P1 h1-signal: wrapper lifecycle as source of truth. done-when: fmt+clippy+tests.
+pool "h1-signal" {
+  prototype = "unit-qwen4"
+  min = 0
+  max = 1
+  quota = "local"
+  constraints = {
+    task = "h1-signal: wrapper lifecycle events, folded state, tombstones"
+    priority = 1
+    worktree = "~/Projects/h1-canvas-plan"
+    branch = "rts-canvas-signal"
+  }
+}
+// P1 h1-field: 2.5D RTS battlefield view. done-when: screenshot review.
+pool "h1-field" {
+  prototype = "unit-qwen4"
+  min = 0
+  max = 2
+  quota = "local"
+  constraints = {
+    task = "h1-field: battlefield RTS with command center, houses, walking units"
+    priority = 1
+    worktree = "~/Projects/h1-canvas-plan"
+    branch = "rts-canvas-field"
+  }
+}
+
+// P2 h1-panels: Logs/Trace/Edits/Chat tabs. done-when: tests+act, screenshot.
+pool "h1-panels" {
+  prototype = "unit-free-llm"
+  min = 0
+  max = 1
+  quota = "local"
+  constraints = {
+    task = "h1-panels: Logs/Trace/Edits/Chat tabs, non-mutating actions, redaction"
+    priority = 2
+    worktree = "~/Projects/h1-canvas-panels"
+    branch = "rts-canvas-panels"
+  }
+}
+// P3 h1-integrate: HOLD until 1-4 done. gate = Kyle restarts daemon.
+pool "h1-integrate" {
+  prototype = "unit-qwen4"
+  min = 0
+  max = 1
+  quota = "local"
+  constraints = {
+    task = "h1-integrate: integration branch, HOLD gate Kyle"
+    priority = 3
+    worktree = "~/Projects/h1-canvas-integration"
+    branch = "rts-canvas-integration"
+  }
+}
+// P3 penpot-agents: h1 penpot CLI+lib. gates: Kyle token, apply approval.
+pool "penpot-agents" {
+  prototype = "unit-qwen4"
+  min = 0
+  max = 1
+  quota = "local"
+  constraints = {
+    task = "penpot-agents: h1 penpot CLI+lib, manifests dry-run valid"
+    priority = 3
+    worktree = "~/Projects/h1-penpot"
+    branch = "rts-canvas-penpot"
+  }
+}
+
+// P4 florium: ruxt->florium finished. done-when: lint+tests green.
+pool "florium" {
+  prototype = "unit-muse"
+  min = 0
+  max = 1
+  quota = "local"
+  constraints = {
+    task = "florium: ruxt->florium finished, lint+tests green"
+    priority = 4
+    worktree = "~/Projects/ruxt-florium"
+    branch = "florium"
+  }
+}
+// P5 amphetamine: dev rewrite, act green, dev only.
+pool "amphetamine" {
+  prototype = "unit-muse"
+  min = 0
+  max = 4
+  quota = "local"
+  constraints = {
+    task = "amphetamine: dev-core/infra/main/ui rewrite, act green, dev only"
+    priority = 5
+    worktree = "~/Projects/amphetamine-fleet"
+    branch = "dev-*"
+  }
+}
+// P5 radar-fleet: connector/agent/ci/pipeline/api green. gate: Kyle push target.
+pool "radar-fleet" {
+  prototype = "unit-qwen4"
+  min = 0
+  max = 2
+  quota = "local"
+  constraints = {
+    task = "radar-fleet: connector/agent/ci/pipeline/api green, no real submissions"
+    priority = 5
+    worktree = "~/Projects/radar-fleet"
+    branch = "rts-canvas-radar"
+  }
+}
