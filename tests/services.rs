@@ -181,7 +181,10 @@ fn a_killed_daemon_resumes_its_plan() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // Ignores the hang-up a closing terminal sends, as some programs do.
-    let bp = r#"production "keep" { run = ["sh", "-c", "trap '' HUP TERM; echo $$ >> pids; sleep 60"] }"#;
+    // And one agent that reports done, which must not be run again.
+    let bp = r#"production "keep" { run = ["sh", "-c", "trap '' HUP TERM; echo $$ >> pids; sleep 60"] }
+        house "h" { run = ["sh", "-c", "echo x >> won; h1 done; sleep 60", "x"] }
+        production "agent" { houses = ["h"] brief = "x" }"#;
     std::fs::write(dir.join("t.bp"), bp).unwrap();
     let h1 = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
@@ -210,7 +213,15 @@ fn a_killed_daemon_resumes_its_plan() {
     };
 
     h1(&["up", "t.bp"]);
-    wait("healthy", &|| h1(&["status"]).contains("healthy"));
+    let done = || {
+        let status = h1(&["status"]);
+        status
+            .lines()
+            .any(|l| l.starts_with("agent-1") && l.contains(" done "))
+    };
+    wait("the agent is done", &done);
+    // The record is written on the daemon's next tick.
+    std::thread::sleep(Duration::from_millis(500));
     let scopes = std::fs::read_dir(dir.join("home/scopes")).unwrap();
     let state = scopes.flatten().next().unwrap().path();
     let info = std::fs::read_to_string(state.join("daemon.json")).unwrap();
@@ -227,6 +238,9 @@ fn a_killed_daemon_resumes_its_plan() {
     wait("started again", &|| pids().len() == 2);
     let old = pids()[0].clone();
     wait("orphan ended", &|| gone(&old));
+    assert!(done(), "{}", h1(&["status"]));
+    let ran = std::fs::read_to_string(dir.join("won")).unwrap();
+    assert_eq!(ran.lines().count(), 1, "a finished unit ran again");
     h1(&["down"]);
     assert!(h1(&["status"]).contains("nothing is running"));
 }

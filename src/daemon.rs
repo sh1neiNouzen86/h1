@@ -382,6 +382,20 @@ impl Daemon {
     }
 }
 
+/// A hosted terminal takes about three file handles, and launchers often
+/// allow 1024: that ran out near 340 terminals. Raise it as far as allowed.
+fn raise_file_limit() {
+    #[cfg(unix)]
+    // SAFETY: both calls only read or write the struct passed to them.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_cur.max(limit.rlim_max.min(65_536));
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
@@ -451,6 +465,7 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 
 /// Run the daemon for `scope` until `down` or a termination signal.
 pub fn serve(scope: PathBuf) -> Result<(), String> {
+    raise_file_limit();
     let state = scope::state_dir(&scope);
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let lock = std::fs::File::create(state.join("daemon.lock")).map_err(|e| e.to_string())?;

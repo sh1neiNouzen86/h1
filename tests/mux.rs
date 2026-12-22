@@ -125,3 +125,30 @@ fn flooding_terminals_keep_their_exit_and_take_a_new_size() {
     assert!(mux.resize("f0", 80, 24).is_err(), "it has exited");
     mux.kill_all();
 }
+
+/// The real binary, started where only a few files may be open.
+#[test]
+fn a_low_file_limit_does_not_cap_the_terminals() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mux-files");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A soft limit of 64 is spent by about twenty terminals.
+    let script = r#"ulimit -Sn 64
+        i=0; while [ $i -lt 40 ]; do "$H1" run p$i -- sleep 30 || exit 1; i=$((i+1)); done
+        "$H1" ls; "$H1" down"#;
+    let out = std::process::Command::new("sh")
+        .args(["-c", script])
+        .current_dir(&dir)
+        .env("H1", env!("CARGO_BIN_EXE_h1"))
+        .env("H1_HOME", dir.join("home"))
+        .env("H1_SCOPE", &dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("p39"), "{said}");
+}
