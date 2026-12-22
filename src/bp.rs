@@ -66,12 +66,8 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, Error> {
         match c {
             '\n' => line += 1,
             c if c.is_whitespace() => {}
-            '#' => {
-                while chars.next_if(|&c| c != '\n').is_some() {}
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                while chars.next_if(|&c| c != '\n').is_some() {}
-            }
+            '#' => while chars.next_if(|&c| c != '\n').is_some() {},
+            '/' if chars.peek() == Some(&'/') => while chars.next_if(|&c| c != '\n').is_some() {},
             '{' | '}' | '[' | ']' | '=' | ',' => out.push((Tok::Punct(c), line)),
             '"' | '`' => {
                 let start = line;

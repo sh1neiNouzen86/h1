@@ -1,0 +1,186 @@
+//! Suite 5: what happens to a unit: KIA, next house, health, stall, done.
+
+use h1::engine::{Houses, Limits, Seen, Slot, Verdict, decide};
+use h1::env::Vars;
+use h1::health;
+use h1::mux::{Mux, MuxMsg};
+use h1::plan::{Input, build};
+use h1::run::{Probed, Run};
+use h1::units::State;
+use std::path::PathBuf;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+#[test]
+fn verdicts() {
+    let limits = Limits {
+        stall: secs(60),
+        budget: Some(1000),
+    };
+    let working = Seen {
+        age: secs(100),
+        quiet: secs(1),
+        tokens: Some(10),
+        ..Seen::default()
+    };
+    let got = |change: &dyn Fn(&mut Seen)| {
+        let mut seen = working.clone();
+        change(&mut seen);
+        decide(&seen, &limits)
+    };
+    let kia = |v: Verdict, has: &str| {
+        assert!(matches!(&v, Verdict::Kia(w) if w.contains(has)), "{v:?}");
+    };
+    assert_eq!(got(&|_| {}), Verdict::Keep);
+    assert_eq!(got(&|s| (s.done, s.exit) = (true, Some(0))), Verdict::Done);
+    kia(got(&|s| s.exit = Some(0)), "before it was done");
+    kia(
+        got(&|s| (s.exit, s.killed) = (Some(9), Some("by hand"))),
+        "by hand",
+    );
+    kia(got(&|s| s.quiet = secs(60)), "stalled");
+    kia(got(&|s| s.tokens = Some(1000)), "out of health");
+    let early = got(&|s| (s.exit, s.age) = (Some(1), secs(3)));
+    assert!(matches!(early, Verdict::HouseDown(_)));
+    let limited = got(&|s| (s.trouble, s.quiet) = (Some("rate limit"), secs(20)));
+    assert!(matches!(limited, Verdict::HouseDown(_)));
+
+    // Half health: compact once, and only while it is not typing.
+    let half = |s: &mut Seen| (s.tokens, s.quiet) = (Some(500), secs(6));
+    assert_eq!(got(&half), Verdict::Compact);
+    assert_eq!(got(&|s| (half(s), s.compacted = true).0), Verdict::Keep);
+    assert_eq!(got(&|s| s.tokens = Some(500)), Verdict::Keep);
+
+    // pi reports usage, or h1 counts the text.
+    let silent =
+        r#"{"type":"message","message":{"content":"0123456789012345678901","usage":{"input":0}}}"#;
+    assert_eq!(health::count(silent), 6);
+    let told = r#"{"type":"message","message":{"content":"x","usage":{"input":7,"output":3,"cacheRead":90}}}"#;
+    assert_eq!(health::count(told), 100);
+}
+
+#[test]
+fn ladder_takes_the_next_house_with_room() {
+    let slot = |name: &str, slots| Slot {
+        name: name.into(),
+        slots,
+        busy: 0,
+        down_until: None,
+        ready: true,
+    };
+    let mut houses = Houses(vec![slot("a", 1), slot("b", 1)]);
+    let ladder = ["a".to_string(), "b".to_string()];
+    let now = Instant::now();
+    assert_eq!(houses.take(&ladder, now).as_deref(), Some("a"));
+    assert_eq!(houses.take(&ladder, now).as_deref(), Some("b"));
+    assert_eq!(houses.take(&ladder, now), None, "full: the unit waits");
+    houses.release("a");
+    houses.rest("a", now + secs(30));
+    assert_eq!(houses.take(&ladder, now), None);
+    assert_eq!(houses.take(&ladder, now + secs(31)).as_deref(), Some("a"));
+}
+
+enum Msg {
+    Mux(MuxMsg),
+    Probe(Probed),
+}
+
+/// Real processes standing in for agents: a dead house, a unit that stalls,
+/// and one that is killed by hand.
+#[test]
+fn units_are_replaced_until_the_objective_is_met() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // u-2 and u-3 hang the first time they really run.
+    let agent = r#"
+        if [ "$H1_UNIT" != u-1 ] && [ ! -e tried-$H1_UNIT ]; then
+          touch tried-$H1_UNIT; echo thinking; sleep 60
+        fi
+        sleep 0.3; echo ok > out-$H1_UNIT; echo wrote; sleep 60"#;
+    std::fs::write(dir.join("agent.sh"), agent).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "dead" { run = ["sh", "-c", "exit 1", "dead"] }
+        house "good" { run = ["sh", "agent.sh"] slots = 3 }
+        production "gate" { run = ["sh", "-c", "sleep 0.5; echo up; sleep 60"] health = "log:up" }
+        production "u" {
+          houses = ["dead", "good"]
+          units = 3
+          brief = "write out-${unit}"
+          done = "file:out-${unit}"
+          stall = "3s"
+          after = ["gate"]
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    let mut killed_by_hand = false;
+    let end = Instant::now() + secs(40);
+    while !run.units.finished() {
+        assert!(Instant::now() < end, "not finished: {:#?}", mux.events);
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+        let third = &run.units.list[2];
+        if !killed_by_hand && third.state == State::Running && third.house == "good" {
+            let id = third.pane.unwrap();
+            mux.kill(id, "KIA: killed by hand");
+            killed_by_hand = true;
+        }
+    }
+    let log: Vec<String> = mux
+        .events
+        .iter()
+        .map(|e| format!("{} {} {}", e.kind, e.pane, e.detail))
+        .collect();
+    let has = |start: &str| log.iter().any(|l| l.starts_with(start));
+    assert!(
+        run.units.list.iter().all(|u| u.state == State::Done),
+        "{log:#?}"
+    );
+    assert!(has("house dead down: died on start"), "{log:#?}");
+    assert!(has("kia u-2 stalled"), "{log:#?}");
+    assert!(has("kia u-3 killed by hand"), "{log:#?}");
+    assert!(run.units.list.iter().all(|u| u.house == "good"));
+    let healthy = log.iter().position(|l| l.starts_with("healthy gate"));
+    let spawned = log.iter().position(|l| l.starts_with("spawned u-"));
+    assert!(
+        healthy < spawned,
+        "a unit spawned before the service was healthy"
+    );
+    assert!(
+        run.units.houses.0.iter().all(|h| h.busy == 0),
+        "a slot leaked"
+    );
+    mux.kill_all();
+}

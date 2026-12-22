@@ -17,7 +17,11 @@ pub fn find(cwd: &Path) -> PathBuf {
 }
 
 pub fn home() -> PathBuf {
-    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |n: &str| {
+        std::env::var_os(n)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     var("H1_HOME")
         .or_else(|| var("XDG_STATE_HOME").map(|p| p.join("h1")))
         .or_else(|| var("LOCALAPPDATA").map(|p| p.join("h1")))

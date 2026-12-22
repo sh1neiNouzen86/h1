@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "h1", version, about = "Environment, terminals, services and agents for one scope")]
+#[command(
+    name = "h1",
+    version,
+    about = "Environment, terminals, services and agents for one scope"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
@@ -43,6 +47,19 @@ enum Cmd {
     },
     /// Services, units and houses of the running plan
     Status,
+    /// Wait until every unit is done or failed
+    Wait {
+        /// Seconds
+        #[arg(long, default_value_t = 1800)]
+        timeout: u64,
+    },
+    /// From inside a unit: the objective is complete
+    Done {
+        #[arg(long, env = "H1_UNIT")]
+        unit: String,
+    },
+    /// Memory held by the daemon and everything it hosts
+    Mem,
     /// Host a command in a terminal of this scope's mux
     Run {
         name: String,
@@ -115,7 +132,10 @@ fn build(scope: &Path, file: &Path, vars: Vec<(String, String)>) -> Result<Plan,
     });
     match built {
         Ok((plan, _)) => Ok(plan),
-        Err(problems) => Err(format!("the plan does not build:\n  {}", problems.join("\n  "))),
+        Err(problems) => Err(format!(
+            "the plan does not build:\n  {}",
+            problems.join("\n  ")
+        )),
     }
 }
 
@@ -131,9 +151,18 @@ fn check_text(c: &Check) -> String {
 }
 
 fn print_plan(plan: &Plan) {
-    println!("BUILD  {}  ({} variables)", plan.file.display(), plan.env.len());
+    println!(
+        "BUILD  {}  ({} variables)",
+        plan.file.display(),
+        plan.env.len()
+    );
     for h in &plan.houses {
-        println!("house      {:<12} {} slots   {}", h.name, h.slots, h.run.join(" "));
+        println!(
+            "house      {:<12} {} slots   {}",
+            h.name,
+            h.slots,
+            h.run.join(" ")
+        );
     }
     for (step, p) in plan.productions.iter().enumerate() {
         let after = if p.after.is_empty() {
@@ -265,7 +294,10 @@ fn state(c: &Client, since: u64) -> Result<Value, String> {
 }
 
 fn print_panes(state: &Value) {
-    println!("{:<22} {:<10} {:<12} {:>6} {:>7}  NOTE", "NAME", "KIND", "HOUSE", "AGE", "QUIET");
+    println!(
+        "{:<22} {:<10} {:<12} {:>6} {:>7}  NOTE",
+        "NAME", "KIND", "HOUSE", "AGE", "QUIET"
+    );
     for p in state["panes"].as_array().into_iter().flatten() {
         let status = match p["exit"].as_i64() {
             None => String::new(),
@@ -367,6 +399,53 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 true => println!("no plan is up; `h1 ls` lists terminals"),
                 false => print_status(&s["run"]),
             }
+        }
+        Cmd::Wait { timeout } => {
+            let c = client(&scope)?;
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+            loop {
+                let s = state(&c, 0)?;
+                let run = &s["run"];
+                if run.is_null() {
+                    return Err("no plan is up".into());
+                }
+                let units = run["units"].as_array().cloned().unwrap_or_default();
+                let failed_service = run["services"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|s| s["state"] == "failed"));
+                if run["finished"] == true || failed_service {
+                    print_status(run);
+                    let ok = !failed_service && units.iter().all(|u| u["state"] == "done");
+                    return Ok(if ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    });
+                }
+                if std::time::Instant::now() > end {
+                    return Err(format!("not finished after {timeout}s"));
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        Cmd::Done { unit } => {
+            let reply = client(&scope)?.call("done", json!({ "unit": unit }))?;
+            println!("{}", reply["text"].as_str().unwrap_or(""));
+        }
+        Cmd::Mem => {
+            let m = client(&scope)?.call("mem", json!({}))?;
+            let mib = |v: &Value| v.as_u64().unwrap_or(0) as f64 / 1024.0;
+            println!("{:<10} {:>5} {:>12}", "KIND", "COUNT", "MiB (PSS)");
+            println!("{:<10} {:>5} {:>12.1}", "daemon", 1, mib(&m["daemon_kib"]));
+            for k in m["kinds"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<10} {:>5} {:>12.1}",
+                    k["kind"].as_str().unwrap_or(""),
+                    k["count"],
+                    mib(&k["kib"])
+                );
+            }
+            println!("{:<16} {:>12.1}", "TOTAL", mib(&m["total_kib"]));
         }
         Cmd::Run { name, cwd, command } => {
             let spec = env::Spec::for_scope(&scope)?;

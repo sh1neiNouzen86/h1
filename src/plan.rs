@@ -73,6 +73,8 @@ pub struct House {
     /// Typed into a unit at half its token budget.
     pub compact: Option<String>,
     pub cooldown_s: u64,
+    /// Must pass before a unit is sent there.
+    pub probe: Option<Check>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +86,8 @@ pub struct Plan {
     /// In build order: everything comes after what it waits for.
     pub productions: Vec<Production>,
     pub spawn_every_ms: u64,
+    /// The host's tooling, as every unit is told it.
+    pub tools: String,
 }
 
 pub struct Input<'a> {
@@ -192,7 +196,10 @@ fn order(mut left: Vec<Production>, problems: &mut Vec<String>) -> Vec<Productio
             Some(i) => out.push(left.remove(i)),
             None => {
                 let names: Vec<&str> = left.iter().map(|p| p.name.as_str()).collect();
-                problems.push(format!("`after` goes round in a circle: {}", names.join(", ")));
+                problems.push(format!(
+                    "`after` goes round in a circle: {}",
+                    names.join(", ")
+                ));
                 out.append(&mut left);
             }
         }
@@ -290,33 +297,32 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
     }
 
     // A command must exist, and must not be something this plan forbids.
-    let command = |what: &str,
-                   argv: &mut Vec<String>,
-                   cwd: &Path,
-                   env: &Vars,
-                   problems: &mut Vec<String>| {
-        if let Some(word) = deny.iter().find(|w| {
-            let w = w.to_lowercase();
-            argv.iter().any(|a| a.to_lowercase().contains(&w))
-                || env.values().any(|v| v.to_lowercase() == w)
-        }) {
-            problems.push(format!("{what}: `{word}` is denied here (defaults {{ deny }})"));
-        }
-        let Some(program) = argv.first_mut() else {
-            problems.push(format!("{what}: `run` is empty"));
-            return;
+    let command =
+        |what: &str, argv: &mut Vec<String>, cwd: &Path, env: &Vars, problems: &mut Vec<String>| {
+            if let Some(word) = deny.iter().find(|w| {
+                let w = w.to_lowercase();
+                argv.iter().any(|a| a.to_lowercase().contains(&w))
+                    || env.values().any(|v| v.to_lowercase() == w)
+            }) {
+                problems.push(format!(
+                    "{what}: `{word}` is denied here (defaults {{ deny }})"
+                ));
+            }
+            let Some(program) = argv.first_mut() else {
+                problems.push(format!("{what}: `run` is empty"));
+                return;
+            };
+            let path = env.get("PATH").map(String::as_str).unwrap_or("");
+            let given = if program.contains('/') {
+                cwd.join(&*program).display().to_string()
+            } else {
+                program.clone()
+            };
+            match env::which(&given, path) {
+                Some(found) => *program = found.display().to_string(),
+                None => problems.push(format!("{what}: no program `{program}`")),
+            }
         };
-        let path = env.get("PATH").map(String::as_str).unwrap_or("");
-        let given = if program.contains('/') {
-            cwd.join(&*program).display().to_string()
-        } else {
-            program.clone()
-        };
-        match env::which(&given, path) {
-            Some(found) => *program = found.display().to_string(),
-            None => problems.push(format!("{what}: no program `{program}`")),
-        }
-    };
 
     let mut houses: Vec<House> = Vec::new();
     for block in blocks.iter().filter(|b| b.kind == "house") {
@@ -329,13 +335,24 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let mut run = f
             .take("run", "a list of strings", &mut problems, strings)
             .unwrap_or_default();
-        let slots = f.take("slots", "a number", &mut problems, number).unwrap_or(1);
+        let slots = f
+            .take("slots", "a number", &mut problems, number)
+            .unwrap_or(1);
         let house_env = f
             .take("env", "a map of strings", &mut problems, pairs)
             .unwrap_or_default();
         let fail = f.take("fail", "a list of strings", &mut problems, strings);
         let compact = f.take("compact", "a string", &mut problems, string);
         let cooldown = f.take("cooldown", "a duration", &mut problems, duration_ms);
+        let probe = f.take(
+            "probe",
+            "tcp:PORT, http://... or cmd:...",
+            &mut problems,
+            |v| {
+                check(&fill(v.as_str().ok()?))
+                    .filter(|c| matches!(c, Check::Tcp(_) | Check::Http(_) | Check::Cmd(_)))
+            },
+        );
         f.finish(&mut problems);
         let mut all = base_env.clone();
         all.extend(house_env.clone());
@@ -361,6 +378,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             }),
             compact,
             cooldown_s: cooldown.map_or(120, |ms| ms / 1000),
+            probe,
         });
     }
 
@@ -371,7 +389,11 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             continue;
         };
         let what = format!("production \"{name}\"");
-        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)) {
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_".contains(c))
+        {
             problems.push(format!("{what}: names use letters, digits, - and _"));
         }
         if productions.iter().any(|p| p.name == name) {
@@ -424,13 +446,16 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 let ladder = f
                     .take("houses", "a list of strings", &mut problems, strings)
                     .unwrap_or_default();
-                let units = f.take("units", "a number", &mut problems, number).unwrap_or(1);
+                let units = f
+                    .take("units", "a number", &mut problems, number)
+                    .unwrap_or(1);
                 let brief = f
                     .take("brief", "a string", &mut problems, string)
                     .unwrap_or_default();
-                let done = f.take("done", "file:..., cmd:... or log:...", &mut problems, |v| {
+                let done = f.take("done", "file:... or cmd:...", &mut problems, |v| {
+                    // Not `log:`: the brief itself is on the screen.
                     check(&fill(v.as_str().ok()?))
-                        .filter(|c| matches!(c, Check::File(_) | Check::Cmd(_) | Check::Log(_)))
+                        .filter(|c| matches!(c, Check::File(_) | Check::Cmd(_)))
                 });
                 let stall = f.take("stall", "a duration", &mut problems, duration_ms);
                 let budget = f.take("budget", "a number of tokens", &mut problems, |v| {
@@ -513,6 +538,21 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
     if !problems.is_empty() {
         return Err(problems);
     }
+    let tools: Vec<String> = resolved
+        .tools
+        .iter()
+        .filter(|(_, t)| t.path.is_some())
+        .map(|(name, t)| {
+            let version = t.version.split_whitespace().find(|w| {
+                w.trim_start_matches('v')
+                    .starts_with(|c: char| c.is_ascii_digit())
+            });
+            match version {
+                Some(v) => format!("{name} {}", v.trim_end_matches(',')),
+                None => name.clone(),
+            }
+        })
+        .collect();
     let plan = Plan {
         file: input.file.to_path_buf(),
         scope: input.scope.to_path_buf(),
@@ -520,6 +560,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         houses,
         productions,
         spawn_every_ms,
+        tools: tools.join(", "),
     };
     Ok((plan, resolved))
 }

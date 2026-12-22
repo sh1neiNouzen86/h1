@@ -43,8 +43,14 @@ fn hosts_a_pty_and_keeps_its_screen() {
     let (mut mux, rx) = mux();
     let script = r#"printf '\033[31m%s\033[0m\n' "$GREETING"; read x; echo "got $x"; exit 3"#;
     mux.spawn(shell("a", script)).unwrap();
-    assert!(mux.spawn(shell("a", "true")).unwrap_err().contains("already"));
-    until(&mut mux, &rx, |m| m.named("a").unwrap().text().contains("hello"));
+    assert!(
+        mux.spawn(shell("a", "true"))
+            .unwrap_err()
+            .contains("already")
+    );
+    until(&mut mux, &rx, |m| {
+        m.named("a").unwrap().text().contains("hello")
+    });
     let first = mux.named("a").unwrap().styled().remove(0).remove(0);
     assert_eq!(first.t, "hello");
     assert!(first.f.is_some(), "colour was lost");
@@ -64,9 +70,14 @@ fn kill_is_forced_and_recorded() {
     let id = mux
         .spawn(shell("stubborn", "trap '' TERM HUP; echo up; sleep 60"))
         .unwrap();
-    until(&mut mux, &rx, |m| m.named("stubborn").unwrap().text().contains("up"));
+    until(&mut mux, &rx, |m| {
+        m.named("stubborn").unwrap().text().contains("up")
+    });
     mux.kill(id, "KIA: test");
     until(&mut mux, &rx, |m| !m.named("stubborn").unwrap().alive());
     let last = mux.events.back().unwrap();
-    assert_eq!((last.kind.as_str(), last.detail.as_str()), ("exited", "KIA: test"));
+    assert_eq!(
+        (last.kind.as_str(), last.detail.as_str()),
+        ("exited", "KIA: test")
+    );
 }

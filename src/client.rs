@@ -82,7 +82,8 @@ impl Client {
                 Ok(())
             });
         }
-        cmd.spawn().map_err(|e| format!("cannot start the daemon: {e}"))?;
+        cmd.spawn()
+            .map_err(|e| format!("cannot start the daemon: {e}"))?;
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
@@ -100,7 +101,8 @@ impl Client {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, self.info.port));
         let io = |e: std::io::Error| format!("daemon: {e}");
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(io)?;
-        s.set_read_timeout(Some(Duration::from_secs(30))).map_err(io)?;
+        s.set_read_timeout(Some(Duration::from_secs(30)))
+            .map_err(io)?;
         let body = body.to_string();
         write!(
             s,

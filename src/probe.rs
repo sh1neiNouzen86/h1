@@ -40,7 +40,11 @@ fn http_ok(url: &str, host: &str) -> Option<bool> {
     let path = rest.find('/').map_or("/", |i| &rest[i..]);
     let mut s = connect(host)?;
     s.set_read_timeout(Some(LIMIT)).ok()?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").ok()?;
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
     let mut head = [0u8; 12];
     s.read_exact(&mut head).ok()?;
     Some(matches!(head.get(9), Some(b'2' | b'3')))

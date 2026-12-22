@@ -2,6 +2,7 @@
 //! threads only queue messages for it.
 
 use crate::client::{Info, info_file};
+use crate::mem;
 use crate::mux::{Mux, MuxMsg, SpawnSpec};
 use crate::plan::Plan;
 use crate::run::{Probed, Run};
@@ -118,16 +119,26 @@ impl Daemon {
                         run.plan.file.display()
                     ));
                 }
-                self.mux.event("plan", "", format!("up {}", plan.file.display()));
+                self.mux
+                    .event("plan", "", format!("up {}", plan.file.display()));
                 let queue = self.queue.clone();
+                let units = scope::state_dir(&self.scope).join("units");
+                let _ = std::fs::remove_dir_all(&units);
                 self.run = Some(Run::new(
                     plan,
+                    units,
                     Arc::new(move |p| {
                         let _ = queue.send(Msg::Probe(p));
                     }),
                 ));
                 Ok(json!({}))
             }
+            "done" => {
+                let unit = text(&body, "unit")?;
+                let run = self.run.as_mut().ok_or("no plan is up")?;
+                Ok(json!({ "text": run.done(&unit)? }))
+            }
+            "mem" => Ok(mem::report(&self.mux)),
             "state" => Ok(self.state(&body)),
             "down" => {
                 self.stop();

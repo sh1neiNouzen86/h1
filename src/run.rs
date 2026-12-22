@@ -1,15 +1,21 @@
 //! A battle plan in progress: its services, then its agent units.
 
+use crate::engine::Houses;
 use crate::mux::Mux;
 use crate::plan::Plan;
 use crate::probe;
 use crate::services::{Services, State};
+use crate::units::{Job, Units};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The result of a check that ran off the daemon thread.
 pub enum Probed {
     Service { index: usize, pane: u64, ok: bool },
+    Done { unit: usize, ok: bool },
+    House { name: String, ok: bool },
 }
 
 pub type ProbeSink = Arc<dyn Fn(Probed) + Send + Sync>;
@@ -17,22 +23,25 @@ pub type ProbeSink = Arc<dyn Fn(Probed) + Send + Sync>;
 pub struct Run {
     pub plan: Plan,
     pub services: Services,
+    pub units: Units,
     sink: ProbeSink,
 }
 
 impl Run {
-    pub fn new(plan: Plan, sink: ProbeSink) -> Run {
+    /// `dir` is where units keep their sessions.
+    pub fn new(plan: Plan, dir: PathBuf, sink: ProbeSink) -> Run {
         Run {
             services: Services::new(&plan),
+            units: Units::new(&plan, dir),
             plan,
             sink,
         }
     }
 
     pub fn tick(&mut self, mux: &mut Mux) {
-        let mut jobs = Vec::new();
-        self.services.tick(mux, &mut jobs);
-        for job in jobs {
+        let mut services = Vec::new();
+        self.services.tick(mux, &mut services);
+        for job in services {
             let sink = self.sink.clone();
             std::thread::spawn(move || {
                 let ok = probe::run(&job.check, &job.cwd, &job.env, "");
@@ -43,17 +52,42 @@ impl Run {
                 });
             });
         }
+        let mut units = Vec::new();
+        self.units.tick(&self.plan, mux, &self.services, &mut units);
+        for job in units {
+            let sink = self.sink.clone();
+            let env = self.plan.env.clone();
+            let scope = self.plan.scope.clone();
+            std::thread::spawn(move || {
+                sink(match job {
+                    Job::Done { unit, check, cwd } => Probed::Done {
+                        unit,
+                        ok: probe::run(&check, &cwd, &env, ""),
+                    },
+                    Job::House { name, check } => Probed::House {
+                        ok: probe::run(&check, &scope, &env, ""),
+                        name,
+                    },
+                });
+            });
+        }
     }
 
     pub fn probed(&mut self, mux: &mut Mux, result: Probed) {
         match result {
             Probed::Service { index, pane, ok } => self.services.probed(mux, index, pane, ok),
+            Probed::Done { unit, ok } => self.units.done_probed(unit, ok),
+            Probed::House { name, ok } => self.units.house_probed(&self.plan, mux, &name, ok),
         }
+    }
+
+    pub fn done(&mut self, unit: &str) -> Result<String, String> {
+        self.units.claim(&self.plan, unit)
     }
 
     /// Anything still running or still to run.
     pub fn active(&self) -> bool {
-        self.services.list.iter().any(|s| s.state != State::Failed)
+        self.services.list.iter().any(|s| s.state != State::Failed) || !self.units.finished()
     }
 
     pub fn status(&self) -> Value {
@@ -63,14 +97,28 @@ impl Run {
             .iter()
             .map(|p| p.name.as_str())
             .collect();
-        let kia: u32 = self.services.list.iter().map(|s| s.restarts).sum();
+        let now = Instant::now();
+        let houses: Vec<Value> = self
+            .units
+            .houses
+            .0
+            .iter()
+            .map(|h| {
+                json!({
+                    "name": h.name, "busy": h.busy, "slots": h.slots,
+                    "down": Houses::is_down(h, now),
+                })
+            })
+            .collect();
+        let restarts: u32 = self.services.list.iter().map(|s| s.restarts).sum();
         json!({
             "file": self.plan.file,
             "order": order,
             "services": self.services.list,
-            "units": [],
-            "houses": [],
-            "kia": kia,
+            "units": self.units.list,
+            "houses": houses,
+            "kia": restarts + self.units.kia,
+            "finished": self.units.finished(),
         })
     }
 }

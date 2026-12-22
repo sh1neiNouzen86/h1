@@ -1,0 +1,547 @@
+//! Layer 5, agent spawn: units take house slots, work, and are replaced until
+//! their production is done.
+
+use crate::bp;
+use crate::engine::{self, Houses, Limits, Seen, Slot, Verdict};
+use crate::health;
+use crate::mux::{Mux, SpawnSpec, Tag};
+use crate::plan::{Agent, Check, Kind, Plan};
+use crate::services::Services;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const DONE_EVERY: Duration = Duration::from_secs(2);
+const HEALTH_EVERY: Duration = Duration::from_secs(5);
+/// Extra lives for deaths that were the provider's fault.
+const HOUSE_DEATHS: u32 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Unit {
+    pub name: String,
+    pub production: String,
+    pub index: u32,
+    pub state: State,
+    pub house: String,
+    pub attempt: u32,
+    pub pane: Option<u64>,
+    pub tokens: Option<u64>,
+    pub note: String,
+    #[serde(skip)]
+    at: usize,
+    #[serde(skip)]
+    house_deaths: u32,
+    #[serde(skip)]
+    compacted: bool,
+    /// The done check passed, or the unit said so and there is no check.
+    #[serde(skip)]
+    done: bool,
+    /// Checked before the first spawn.
+    #[serde(skip)]
+    checked: bool,
+    #[serde(skip)]
+    probing: bool,
+    #[serde(skip)]
+    next_done: Instant,
+    #[serde(skip)]
+    next_health: Instant,
+}
+
+/// A check to run off the daemon thread.
+pub enum Job {
+    Done {
+        unit: usize,
+        check: Check,
+        cwd: PathBuf,
+    },
+    House {
+        name: String,
+        check: Check,
+    },
+}
+
+pub struct Units {
+    pub list: Vec<Unit>,
+    pub houses: Houses,
+    pub kia: u32,
+    /// Where each unit keeps its session.
+    dir: PathBuf,
+    house_probes: Vec<(String, Instant, bool)>,
+    next_spawn: Instant,
+    complete: bool,
+}
+
+fn agent(plan: &Plan, at: usize) -> Option<&Agent> {
+    match &plan.productions[at].kind {
+        Kind::Agent(a) => Some(a),
+        Kind::Service(_) => None,
+    }
+}
+
+impl Units {
+    pub fn new(plan: &Plan, dir: PathBuf) -> Units {
+        let now = Instant::now();
+        let mut list = Vec::new();
+        for (at, p) in plan.productions.iter().enumerate() {
+            let Some(a) = agent(plan, at) else { continue };
+            for index in 1..=a.units {
+                list.push(Unit {
+                    name: format!("{}-{index}", p.name),
+                    production: p.name.clone(),
+                    index,
+                    state: State::Waiting,
+                    house: String::new(),
+                    attempt: 0,
+                    pane: None,
+                    tokens: None,
+                    note: String::new(),
+                    at,
+                    house_deaths: 0,
+                    compacted: false,
+                    done: false,
+                    checked: a.done.is_none(),
+                    probing: false,
+                    next_done: now,
+                    next_health: now,
+                });
+            }
+        }
+        let houses = plan
+            .houses
+            .iter()
+            .map(|h| Slot {
+                name: h.name.clone(),
+                slots: h.slots,
+                busy: 0,
+                down_until: None,
+                ready: h.probe.is_none(),
+            })
+            .collect();
+        Units {
+            list,
+            houses: Houses(houses),
+            kia: 0,
+            dir,
+            house_probes: Vec::new(),
+            next_spawn: now,
+            complete: false,
+        }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.list
+            .iter()
+            .all(|u| matches!(u.state, State::Done | State::Failed))
+    }
+
+    /// Whether every production this one waits for is in place.
+    fn open(&self, plan: &Plan, at: usize, services: &Services) -> bool {
+        plan.productions[at].after.iter().all(|dep| {
+            let mut units = self.list.iter().filter(|u| &u.production == dep).peekable();
+            if units.peek().is_some() {
+                units.all(|u| u.state == State::Done)
+            } else {
+                services.is_healthy(dep)
+            }
+        })
+    }
+
+    fn brief(&self, plan: &Plan, u: &Unit, a: &Agent, cwd: &Path) -> String {
+        let own = |text: &str| {
+            bp::expand(text, |name| match name {
+                "unit" => Some(u.name.clone()),
+                "index" => Some(u.index.to_string()),
+                "units" => Some(a.units.to_string()),
+                _ => None,
+            })
+        };
+        let done = match &a.done {
+            Some(Check::File(f)) => format!("the file {} exists", own(&f.display().to_string())),
+            Some(Check::Cmd(c)) => format!("`{}` exits 0", own(c)),
+            _ => "the objective is complete".into(),
+        };
+        let mut text = format!(
+            "{}\n\n---\nYou are unit {} ({} of {}) in production \"{}\", hosted by h1.\n\
+             Scope: {}\nWork in: {}\nDone means: {done}.\n\
+             When you have finished, run this in a shell: h1 done\n\
+             Tools on this host: {}",
+            own(&a.brief),
+            u.name,
+            u.index,
+            a.units,
+            u.production,
+            plan.scope.display(),
+            cwd.display(),
+            plan.tools
+        );
+        if u.attempt > 1 {
+            text.push_str(&format!(
+                "\nA unit at this post before you was lost ({}). Check what is already in the \
+                 folder before you redo anything.",
+                u.note
+            ));
+        }
+        text
+    }
+
+    fn spawn(&mut self, plan: &Plan, mux: &mut Mux, i: usize, house: String) {
+        let u = &mut self.list[i];
+        u.attempt += 1;
+        u.compacted = false;
+        u.tokens = None;
+        u.house = house.clone();
+        let u = &self.list[i];
+        let p = &plan.productions[u.at];
+        let (Some(a), Some(h)) = (
+            agent(plan, u.at),
+            plan.houses.iter().find(|h| h.name == house),
+        ) else {
+            return;
+        };
+        let unit_dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
+        let _ = std::fs::create_dir_all(&unit_dir);
+        let fill = |text: &str| {
+            bp::expand(text, |name| match name {
+                "unit" => Some(u.name.clone()),
+                "index" => Some(u.index.to_string()),
+                "unit_dir" => Some(unit_dir.display().to_string()),
+                _ => None,
+            })
+        };
+        let mut argv: Vec<String> = h.run.iter().map(|s| fill(s)).collect();
+        argv.push(self.brief(plan, u, a, &p.cwd));
+
+        let mut env = plan.env.clone();
+        env.extend(p.env.clone());
+        env.extend(h.env.iter().map(|(k, v)| (k.clone(), fill(v))));
+        env.insert("H1_SCOPE".into(), plan.scope.display().to_string());
+        env.insert("H1_UNIT".into(), u.name.clone());
+        env.insert("H1_PRODUCTION".into(), u.production.clone());
+        env.insert("H1_UNIT_DIR".into(), unit_dir.display().to_string());
+        // So the unit finds `h1 done`.
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(bin) = exe.parent()
+        {
+            let path = env.get("PATH").cloned().unwrap_or_default();
+            env.insert("PATH".into(), format!("{}:{path}", bin.display()));
+        }
+        let spawned = mux.spawn(SpawnSpec {
+            name: u.name.clone(),
+            argv,
+            cwd: p.cwd.clone(),
+            env,
+            cols: 110,
+            rows: 30,
+            tag: Tag {
+                kind: "agent".into(),
+                production: u.production.clone(),
+                index: u.index as usize,
+                generation: u.attempt,
+                house: house.clone(),
+            },
+        });
+        match spawned {
+            Ok(id) => {
+                let u = &mut self.list[i];
+                u.pane = Some(id);
+                u.state = State::Running;
+            }
+            Err(e) => self.lose(plan, mux, i, &e, true),
+        }
+    }
+
+    /// Take a running unit off the field and line up its replacement.
+    fn lose(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, house_fault: bool) {
+        let u = &mut self.list[i];
+        if let Some(id) = u.pane.take() {
+            let note = format!("KIA: {why}");
+            mux.kill(id, &note);
+            if let Some(pane) = mux.get_mut(id) {
+                pane.note = note;
+                pane.rev += 1;
+            }
+        }
+        self.houses.release(&u.house);
+        self.kia += 1;
+        u.note = why.to_owned();
+        u.house_deaths += u32::from(house_fault);
+        let Some(a) = agent(plan, u.at) else { return };
+        let own_deaths = u.attempt.saturating_sub(u.house_deaths);
+        if own_deaths > a.respawn || u.house_deaths > HOUSE_DEATHS {
+            u.state = State::Failed;
+            let text = format!("{why}; gave up after {} tries", u.attempt);
+            mux.event("failed", &u.name, text);
+        } else {
+            u.state = State::Waiting;
+            mux.event("kia", &u.name, why);
+        }
+    }
+
+    fn win(&mut self, mux: &mut Mux, i: usize, why: &str) {
+        let u = &mut self.list[i];
+        if let Some(id) = u.pane {
+            let note = format!("done: {why}");
+            mux.kill(id, &note);
+            if let Some(pane) = mux.get_mut(id) {
+                pane.note = note;
+                pane.rev += 1;
+            }
+            self.houses.release(&u.house);
+        }
+        u.state = State::Done;
+        u.note = why.to_owned();
+        mux.event("done", &u.name, why);
+    }
+
+    /// `h1 done` from inside a unit. A declared check still has the last word.
+    pub fn claim(&mut self, plan: &Plan, name: &str) -> Result<String, String> {
+        let u = self
+            .list
+            .iter_mut()
+            .find(|u| u.name == name && u.state == State::Running)
+            .ok_or_else(|| format!("no running unit {name}"))?;
+        match agent(plan, u.at).and_then(|a| a.done.as_ref()) {
+            None => {
+                u.done = true;
+                Ok("done".into())
+            }
+            Some(_) => {
+                u.next_done = Instant::now();
+                Ok("noted; the plan's done check decides".into())
+            }
+        }
+    }
+
+    fn check_job(&self, plan: &Plan, i: usize) -> Option<Job> {
+        let u = &self.list[i];
+        let check = agent(plan, u.at)?.done.clone()?;
+        let fill = |text: &str| {
+            bp::expand(text, |name| match name {
+                "unit" => Some(u.name.clone()),
+                "index" => Some(u.index.to_string()),
+                _ => None,
+            })
+        };
+        let check = match check {
+            Check::File(f) => Check::File(fill(&f.display().to_string()).into()),
+            Check::Cmd(c) => Check::Cmd(fill(&c)),
+            other => other,
+        };
+        Some(Job::Done {
+            unit: i,
+            check,
+            cwd: plan.productions[u.at].cwd.clone(),
+        })
+    }
+
+    fn probe_houses(&mut self, plan: &Plan, now: Instant, jobs: &mut Vec<Job>) {
+        for h in &plan.houses {
+            let Some(check) = &h.probe else { continue };
+            let waiting = self.list.iter().any(|u| {
+                u.state == State::Waiting
+                    && agent(plan, u.at).is_some_and(|a| a.houses.contains(&h.name))
+            });
+            let at = self.house_probes.iter().position(|(n, ..)| n == &h.name);
+            let due = at.is_none_or(|i| {
+                let (_, next, busy) = &self.house_probes[i];
+                !busy && now >= *next
+            });
+            if !waiting || !due {
+                continue;
+            }
+            let entry = (h.name.clone(), now, true);
+            match at {
+                Some(i) => self.house_probes[i] = entry,
+                None => self.house_probes.push(entry),
+            }
+            jobs.push(Job::House {
+                name: h.name.clone(),
+                check: check.clone(),
+            });
+        }
+    }
+
+    pub fn house_probed(&mut self, plan: &Plan, mux: &mut Mux, name: &str, ok: bool) {
+        let cooldown = plan
+            .houses
+            .iter()
+            .find(|h| h.name == name)
+            .map_or(120, |h| h.cooldown_s);
+        let now = Instant::now();
+        if let Some(entry) = self.house_probes.iter_mut().find(|(n, ..)| n == name) {
+            entry.1 = now + Duration::from_secs(cooldown);
+            entry.2 = false;
+        }
+        let Some(slot) = self.houses.get(name) else {
+            return;
+        };
+        let was_down = Houses::is_down(slot, now);
+        if ok {
+            slot.ready = true;
+            slot.down_until = None;
+        } else {
+            slot.ready = false;
+            slot.down_until = Some(now + Duration::from_secs(cooldown));
+            if !was_down {
+                mux.event(
+                    "house",
+                    name,
+                    format!("down: probe failed, retry in {cooldown}s"),
+                );
+            }
+        }
+    }
+
+    pub fn done_probed(&mut self, unit: usize, ok: bool) {
+        let Some(u) = self.list.get_mut(unit) else {
+            return;
+        };
+        u.probing = false;
+        if !u.checked {
+            u.checked = true;
+            if ok {
+                u.done = true;
+            }
+        } else if ok && u.state == State::Running {
+            u.done = true;
+        }
+    }
+
+    pub fn tick(&mut self, plan: &Plan, mux: &mut Mux, services: &Services, jobs: &mut Vec<Job>) {
+        let now = Instant::now();
+        self.probe_houses(plan, now, jobs);
+        for i in 0..self.list.len() {
+            let u = &self.list[i];
+            let (at, state) = (u.at, u.state);
+            let Some(a) = agent(plan, at) else { continue };
+            match state {
+                State::Waiting => {
+                    if self.list[i].done {
+                        self.win(mux, i, "already done: its check passes");
+                        continue;
+                    }
+                    // Services are healthy before any agent spawns.
+                    if !services.all_healthy() || !self.open(plan, at, services) {
+                        continue;
+                    }
+                    if !self.list[i].checked {
+                        if !self.list[i].probing
+                            && let Some(job) = self.check_job(plan, i)
+                        {
+                            self.list[i].probing = true;
+                            jobs.push(job);
+                        }
+                        continue;
+                    }
+                    if now < self.next_spawn {
+                        continue;
+                    }
+                    let Some(house) = self.houses.take(&a.houses, now) else {
+                        continue;
+                    };
+                    self.next_spawn = now + Duration::from_millis(plan.spawn_every_ms);
+                    self.spawn(plan, mux, i, house);
+                }
+                State::Running => self.watch(plan, mux, i, jobs, now),
+                State::Done | State::Failed => {}
+            }
+        }
+        if !self.complete && !self.list.is_empty() && self.finished() {
+            self.complete = true;
+            let done = self.list.iter().filter(|u| u.state == State::Done).count();
+            let failed = self.list.len() - done;
+            mux.event(
+                "complete",
+                "",
+                format!("{done} done, {failed} failed, {} KIA", self.kia),
+            );
+        }
+    }
+
+    fn watch(&mut self, plan: &Plan, mux: &mut Mux, i: usize, jobs: &mut Vec<Job>, now: Instant) {
+        let u = &mut self.list[i];
+        let Some(a) = agent(plan, u.at) else { return };
+        let Some(house) = plan.houses.iter().find(|h| h.name == u.house) else {
+            return;
+        };
+        if now >= u.next_done && !u.probing && a.done.is_some() {
+            u.next_done = now + DONE_EVERY;
+            u.probing = true;
+            if let Some(job) = self.check_job(plan, i) {
+                jobs.push(job);
+            }
+        }
+        let u = &mut self.list[i];
+        if now >= u.next_health && a.budget.is_some() {
+            u.next_health = now + HEALTH_EVERY;
+            let dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
+            u.tokens = health::tokens(&dir.join("session"));
+        }
+        let Some(pane) = u.pane.and_then(|id| mux.get_mut(id)) else {
+            self.lose(plan, mux, i, "terminal vanished", false);
+            return;
+        };
+        // Trouble is only looked for on a still screen, near its end.
+        let trouble = (pane.alive() && pane.quiet() >= Duration::from_secs(10))
+            .then(|| {
+                let text = pane.text().to_lowercase();
+                let tail: Vec<&str> = text.lines().rev().take(8).collect();
+                house
+                    .fail
+                    .iter()
+                    .find(|f| tail.iter().any(|l| l.contains(&f.to_lowercase())))
+                    .map(String::as_str)
+            })
+            .flatten();
+        let verdict = engine::decide(
+            &Seen {
+                done: u.done,
+                exit: pane.exit,
+                killed: pane.note.strip_prefix("KIA: "),
+                age: pane.started.elapsed(),
+                quiet: pane.quiet(),
+                tokens: u.tokens,
+                compacted: u.compacted,
+                trouble,
+            },
+            &Limits {
+                stall: Duration::from_secs(a.stall_s),
+                budget: a.budget,
+            },
+        );
+        match verdict {
+            Verdict::Keep => {}
+            Verdict::Done => self.win(mux, i, "objective met"),
+            Verdict::Compact => {
+                u.compacted = true;
+                if let Some(command) = &house.compact {
+                    let name = u.name.clone();
+                    let _ = mux.send(&name, command.as_bytes());
+                    let _ = mux.send(&name, b"\r");
+                    mux.event(
+                        "compact",
+                        &name,
+                        format!("{} tokens", u.tokens.unwrap_or(0)),
+                    );
+                }
+            }
+            Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
+            Verdict::HouseDown(why) => {
+                let name = u.house.clone();
+                let until = now + Duration::from_secs(house.cooldown_s);
+                self.houses.rest(&name, until);
+                mux.event("house", &name, format!("down: {why}"));
+                self.lose(plan, mux, i, &why, true);
+            }
+        }
+    }
+}

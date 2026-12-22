@@ -28,9 +28,17 @@ pub fn is_leak(name: &str) -> bool {
 
 pub fn is_secret(name: &str, value: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    let named = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE"]
-        .iter()
-        .any(|w| upper.contains(w));
+    let named = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "COOKIE",
+    ]
+    .iter()
+    .any(|w| upper.contains(w));
     // A URL that carries a password.
     let in_url = value
         .split_once("://")
@@ -314,7 +322,11 @@ pub fn resolve(req: Request) -> Resolved {
                     let found = which(name, path);
                     let version = match &found {
                         Some(p) if req.probe => {
-                            let flag = if name == "zig" { "version" } else { "--version" };
+                            let flag = if name == "zig" {
+                                "version"
+                            } else {
+                                "--version"
+                            };
                             capture(p, &[flag], env, Duration::from_secs(8))
                                 .and_then(|o| o.lines().next().map(|l| l.trim().to_owned()))
                                 .unwrap_or_default()
@@ -404,9 +416,11 @@ pub fn diff(old: &Resolved, new: &Resolved) -> Vec<String> {
     }
     let (old, new) = (old.masked(), new.masked());
     walk(&mut out, "var", &old.vars, &new.vars, |v| v.value.clone());
-    walk(&mut out, "tool", &old.tools, &new.tools, |t| match &t.path {
-        Some(p) => format!("{p} {}", t.version),
-        None => "missing".into(),
+    walk(&mut out, "tool", &old.tools, &new.tools, |t| {
+        match &t.path {
+            Some(p) => format!("{p} {}", t.version),
+            None => "missing".into(),
+        }
     });
     walk(&mut out, "anchor", &old.anchors, &new.anchors, Clone::clone);
     out

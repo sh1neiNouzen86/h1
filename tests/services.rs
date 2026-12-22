@@ -45,6 +45,7 @@ impl Rig {
         }));
         let run = Run::new(
             plan,
+            dir.join("units"),
             Arc::new(move |p| {
                 let _ = tx.lock().unwrap().send(Msg::Probe(p));
             }),
@@ -60,7 +61,11 @@ impl Rig {
     fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done(self) {
-            assert!(Instant::now() < end, "never: {what}; {:#?}", self.mux.events);
+            assert!(
+                Instant::now() < end,
+                "never: {what}; {:#?}",
+                self.mux.events
+            );
             match self.inbox.recv_timeout(Duration::from_millis(30)) {
                 Ok(Msg::Mux(m)) => self.mux.handle(m),
                 Ok(Msg::Probe(p)) => self.run.probed(&mut self.mux, p),

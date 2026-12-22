@@ -94,6 +94,9 @@ fn diff_is_per_scope() {
     };
     assert!(diff(&get(&a), &get(&a)).is_empty());
     let lines = diff(&get(&a), &get(&b));
-    assert!(lines.contains(&"~ var MODE: a -> b".to_string()), "{lines:?}");
+    assert!(
+        lines.contains(&"~ var MODE: a -> b".to_string()),
+        "{lines:?}"
+    );
     assert!(lines.iter().any(|l| l.starts_with("~ scope:")));
 }

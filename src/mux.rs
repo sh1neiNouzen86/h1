@@ -325,14 +325,27 @@ impl Mux {
         let (input, queued) = channel::<Vec<u8>>();
         std::thread::spawn(move || {
             for data in queued {
-                if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
+                if writer
+                    .write_all(&data)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
                     break;
                 }
             }
         });
 
         let now = Instant::now();
-        self.event("spawned", &spec.name, spec.argv.join(" "));
+        // A unit's brief is an argument too; keep the log to one short line.
+        let line = spec.argv.join(" ");
+        let line: String = line
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        self.event("spawned", &spec.name, line);
         self.panes.push(Pane {
             id,
             name: spec.name,
@@ -441,7 +454,12 @@ impl Mux {
     }
 
     pub fn kill_all(&mut self) {
-        let ids: Vec<u64> = self.panes.iter().filter(|p| p.alive()).map(|p| p.id).collect();
+        let ids: Vec<u64> = self
+            .panes
+            .iter()
+            .filter(|p| p.alive())
+            .map(|p| p.id)
+            .collect();
         for id in ids {
             self.kill(id, "h1 down");
         }

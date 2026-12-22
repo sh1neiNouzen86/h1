@@ -122,12 +122,20 @@ impl Services {
         s.probing = false;
         if s.restarts >= s.spec.restart {
             s.state = State::Failed;
-            mux.event("failed", &s.name, format!("{why}; gave up after {} restarts", s.restarts));
+            mux.event(
+                "failed",
+                &s.name,
+                format!("{why}; gave up after {} restarts", s.restarts),
+            );
         } else {
             s.restarts += 1;
             s.state = State::Restarting;
             s.next = Instant::now() + Duration::from_secs(1 << (s.restarts - 1).min(4));
-            mux.event("restart", &s.name, format!("{why}; try {} of {}", s.restarts, s.spec.restart));
+            mux.event(
+                "restart",
+                &s.name,
+                format!("{why}; try {} of {}", s.restarts, s.spec.restart),
+            );
         }
     }
 
@@ -249,7 +257,9 @@ impl Services {
     }
 
     pub fn probed(&mut self, mux: &mut Mux, service: usize, pane: u64, ok: bool) {
-        let Some(s) = self.list.get_mut(service) else { return };
+        let Some(s) = self.list.get_mut(service) else {
+            return;
+        };
         if s.pane != Some(pane)
             || !matches!(s.state, State::Starting | State::Healthy | State::Unhealthy)
         {
