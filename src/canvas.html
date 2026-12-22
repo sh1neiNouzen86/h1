@@ -130,20 +130,30 @@ function layout(panes, run) {
     if (!label) { label = document.createElement("div"); label.className = "label"; world.appendChild(label); labels.set(name, label); }
     label.textContent = name; label.style.left = cx + "px"; label.style.top = cy + "px";
     const rows = [...new Set(list.map(p => p.tag.index || (p.tag.kind === "shell" ? p.id : 0)))].sort((a, b) => a - b);
-    let widest = 1, tallest = 0;
+    // A unit's generations sit side by side; many units wrap into a grid.
+    const per = new Map();
+    for (const p of list) {
+      const key = p.tag.index || (p.tag.kind === "shell" ? p.id : 0);
+      per.set(key, (per.get(key) || 0) + 1);
+    }
+    const laneW = Math.max(...per.values()) * (w + 8) + (rows.length > 4 ? GAP : 0);
+    const lanes = rows.length > 4 && !isService
+      ? Math.max(1, Math.round(Math.sqrt(rows.length * (h + GAP) / laneW * innerWidth / innerHeight))) : 1;
+    let tallest = 0;
     for (const p of list) {
       const row = rows.indexOf(p.tag.index || (p.tag.kind === "shell" ? p.id : 0));
       const col = gens.get(row) || 0;
       gens.set(row, col + 1);
-      widest = Math.max(widest, col + 1);
-      tallest = Math.max(tallest, row + 1);
+      const down = Math.floor(row / lanes);
+      tallest = Math.max(tallest, down + 1);
       const t = tiles.get(p.id);
-      const [tx, ty] = t.moved || [cx + col * (w + 8), cy + 36 + row * (h + GAP)];
+      const [tx, ty] = t.moved ||
+        [cx + (row % lanes) * laneW + col * (w + 8), cy + 36 + down * (h + GAP)];
       t.el.style.left = tx + "px"; t.el.style.top = ty + "px";
       t.el.style.width = w + "px"; t.el.style.height = h + "px";
     }
     if (isService) serviceY += 36 + tallest * (h + GAP) + GAP;
-    else x += widest * (w + 8) + GAP * 2;
+    else x += lanes * laneW + GAP * 2;
   }
   for (const [name, l] of labels) if (!groups.has(name)) { l.remove(); labels.delete(name); }
 }

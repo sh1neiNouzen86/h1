@@ -1,0 +1,50 @@
+battleplan 1
+
+// The memory target: 5 services and 50 agents under 8 GB. Each agent answers
+// once and then idles, so this measures footprint, not 50 agents working.
+variable "muse_ext" { default = "${env.HOME}/.local/share/pi-agent-extensions/muse-proxy/index.ts" }
+
+defaults { spawn_every = "1500ms" }
+
+house "muse" {
+  run   = ["pi", "--provider", "muse", "--model", "muse",
+           "-na", "--no-mcp", "--no-extensions", "-e", "${var.muse_ext}",
+           "--session-dir", "${unit_dir}/session"]
+  slots = 50
+}
+
+production "svc1" {
+  run    = ["python3", "-m", "http.server", "7111", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "tcp:7111"
+}
+production "svc2" {
+  run    = ["python3", "-m", "http.server", "7112", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "tcp:7112"
+}
+production "svc3" {
+  run    = ["python3", "-m", "http.server", "7113", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "tcp:7113"
+}
+production "svc4" {
+  run    = ["python3", "-m", "http.server", "7114", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "tcp:7114"
+}
+production "svc5" {
+  run    = ["python3", "-m", "http.server", "7115", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "tcp:7115"
+}
+
+production "army" {
+  houses = ["muse"]
+  units  = 50
+  cwd    = "examples/field"
+  brief  = "Reply with the single word READY and then wait. Do not use any tools."
+  // A check nobody can pass, so the units stay up to be measured.
+  done   = "cmd:false"
+  stall  = "1h"
+}
