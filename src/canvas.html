@@ -185,13 +185,32 @@ function bar(s) {
   $("counts").innerHTML = text;
 }
 
+/* Keys leave one request at a time: parallel requests overtake each other and
+   scramble what was typed. Whatever queued up meanwhile goes together. */
+const outbox = [];
+let sending = false;
+async function type(id, name, data) {
+  outbox.push({ id, name, data });
+  if (sending) return;
+  sending = true;
+  while (outbox.length) {
+    const next = outbox.shift();
+    while (outbox.length && outbox[0].id === next.id) next.data += outbox.shift().data;
+    try {
+      await api("send", { name: next.name, text: next.data });
+      echo(next.id).catch(() => {});
+    } catch (e) { /* the pane is gone; the next look shows it */ }
+  }
+  sending = false;
+}
+
 /* Show what a key did without waiting for the next full look. */
 async function echo(id) {
   for (const wait of [10, 40, 100]) {
     await new Promise(r => setTimeout(r, wait));
     const s = await api("state", { known, screens: true, since, only: id });
     const t = tiles.get(id), p = s.panes[0];
-    if (t && p && p.screen) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[id] = p.rev; }
+    if (t && p && p.screen && !(known[id] > p.rev)) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[id] = p.rev; }
   }
 }
 
@@ -208,7 +227,7 @@ async function poll() {
       const [a, b, c] = t.el.querySelectorAll("header span");
       a.textContent = p.name; b.textContent = p.tag.house || (p.command || "").split("/").pop();
       c.textContent = p.exit === null && cls === "running" ? `running · quiet ${p.quiet}s` : cls;
-      if (p.screen) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[p.id] = p.rev; }
+      if (p.screen && !(known[p.id] > p.rev)) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[p.id] = p.rev; }
       let banner = t.el.querySelector(".banner");
       if (cls === "kia" || cls === "done" || (cls === "failed" && p.exit !== null)) {
         if (!banner) { banner = document.createElement("div"); banner.className = "banner"; t.el.appendChild(banner); }
@@ -258,8 +277,7 @@ addEventListener("keydown", e => {
   const t = tiles.get(focus);
   if (!data || !t) return;
   e.preventDefault();
-  const id = focus;
-  api("send", { name: t.p.name, text: data }).then(() => echo(id)).catch(() => {});
+  type(focus, t.p.name, data);
 });
 apply();
 poll();
