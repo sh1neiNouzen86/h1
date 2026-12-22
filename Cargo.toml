@@ -13,6 +13,7 @@ members = ["crates/h1-vec"]
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.3"
+h1-vec = { path = "crates/h1-vec" }
 libghostty-vt = { version = "=0.2.2", default-features = false }
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }

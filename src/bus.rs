@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::Sender;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +40,7 @@ struct State {
     ring: VecDeque<Event>,
     last: u64,
     saved: HashMap<String, u64>,
+    sink: Option<Sender<crate::outbox::Msg>>,
 }
 
 impl Bus {
@@ -58,6 +60,19 @@ impl Bus {
             .clone()
     }
 
+    pub fn attach(&self, sink: Sender<crate::outbox::Msg>) {
+        self.lock().sink = Some(sink);
+    }
+
+    pub fn resume_from(&self, last: u64, events: Vec<Event>) {
+        let mut state = self.lock();
+        state.last = last;
+        state.ring = events.into();
+        while state.ring.len() > KEPT {
+            state.ring.pop_front();
+        }
+    }
+
     pub fn publish(&self, kind: &str, pane: &str, detail: impl Into<String>) -> u64 {
         let seq = {
             let mut state = self.lock();
@@ -67,13 +82,17 @@ impl Bus {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
                 .unwrap_or(0);
-            state.ring.push_back(Event {
+            let event = Event {
                 seq,
                 at_ms,
                 kind: kind.to_owned(),
                 pane: pane.to_owned(),
                 detail: detail.into(),
-            });
+            };
+            if let Some(sink) = &state.sink {
+                let _ = sink.send(crate::outbox::Msg::Event(event.clone()));
+            }
+            state.ring.push_back(event);
             while state.ring.len() > KEPT {
                 state.ring.pop_front();
             }

@@ -318,7 +318,7 @@ fn client(scope: &Path) -> Result<Client, String> {
         return Ok(c);
     }
     // A plan that was up when its daemon died comes back with the next one.
-    if daemon::record_file(&scope::state_dir(scope)).exists() {
+    if daemon::resumable(&scope::state_dir(scope)) {
         eprintln!("h1: the daemon had died; starting it again and resuming");
         return Client::start(scope);
     }

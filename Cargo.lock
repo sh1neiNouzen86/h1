@@ -223,6 +223,7 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "getrandom",
+ "h1-vec",
  "libc",
  "libghostty-vt",
  "portable-pty",

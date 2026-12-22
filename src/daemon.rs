@@ -46,6 +46,7 @@ struct Daemon {
     endpoint: Arc<crate::endpoint::Endpoint>,
     stopping: Option<Instant>,
     remembered: String,
+    outbox: Sender<crate::outbox::Msg>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -56,8 +57,12 @@ struct Record {
     hosted: Vec<(u32, u64)>,
 }
 
-pub fn record_file(state: &std::path::Path) -> PathBuf {
-    state.join("resume.json")
+/// Whether the last state holds a plan to resume, or processes left to end.
+pub fn resumable(state_dir: &std::path::Path) -> bool {
+    crate::outbox::recover(&state_dir.join("events"))
+        .state
+        .and_then(|text| serde_json::from_str::<Record>(&text).ok())
+        .is_some_and(|record| record.plan.is_some() || !record.hosted.is_empty())
 }
 
 /// When a process started, in clock ticks since boot (Linux).
@@ -288,22 +293,20 @@ impl Daemon {
         let Ok(text) = serde_json::to_string(&record) else {
             return;
         };
-        if text != self.remembered {
-            let file = record_file(&scope::state_dir(&self.scope));
-            if write_private(&file, &text).is_ok() {
-                self.remembered = text;
-            }
+        if text != self.remembered
+            && self
+                .outbox
+                .send(crate::outbox::Msg::State(text.clone()))
+                .is_ok()
+        {
+            self.remembered = text;
         }
     }
 
     /// After a daemon that died: end what it left running and build its plan
     /// again from this daemon's environment.
-    fn recover(&mut self) {
-        let file = record_file(&scope::state_dir(&self.scope));
-        let Some(record) = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Record>(&t).ok())
-        else {
+    fn recover(&mut self, state: Option<String>) {
+        let Some(record) = state.and_then(|t| serde_json::from_str::<Record>(&t).ok()) else {
             return;
         };
         for (pid, was) in &record.hosted {
@@ -355,7 +358,14 @@ impl Daemon {
     fn stop(&mut self) {
         if self.stopping.is_none() {
             // Stopped on purpose: nothing to resume.
-            let _ = std::fs::remove_file(record_file(&scope::state_dir(&self.scope)));
+            let empty = Record {
+                plan: None,
+                done: Vec::new(),
+                hosted: Vec::new(),
+            };
+            if let Ok(text) = serde_json::to_string(&empty) {
+                let _ = self.outbox.send(crate::outbox::Msg::State(text));
+            }
             // Drop the run first, or it would restart what is being killed.
             self.run = None;
             self.endpoint.set(None);
@@ -428,10 +438,28 @@ pub(crate) fn redact(shown: Value, secrets: &[String]) -> Value {
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
-fn follow(req: tiny_http::Request, queue: &SyncSender<Msg>, bus: &crate::bus::Bus, n: u64) {
+fn follow(
+    req: tiny_http::Request,
+    queue: &SyncSender<Msg>,
+    bus: &crate::bus::Bus,
+    events: &std::path::Path,
+    n: u64,
+) {
     let page = bus.wait(n, Duration::from_secs(15));
     let mut body = json!({ "events": page.events, "last": page.last, "truncated": page.truncated });
-    if page.truncated {
+    // The ring dropped what this reader missed, but the outbox may still hold
+    // it: serve from disk when it continues exactly where the reader stopped.
+    let mut from_disk = false;
+    if page.truncated && n <= page.last {
+        let mut missed = crate::outbox::read_after(events, n);
+        if missed.first().is_some_and(|e| e.seq == n + 1) {
+            missed.truncate(4096);
+            let last = missed.last().map_or(n, |e| e.seq);
+            body = json!({ "events": missed, "last": last, "truncated": false });
+            from_disk = true;
+        }
+    }
+    if page.truncated && !from_disk {
         let (reply, answer) = channel();
         let _ = queue.send(Msg::Api {
             path: "state".into(),
@@ -460,6 +488,7 @@ fn answer(
     queue: &SyncSender<Msg>,
     bus: &crate::bus::Bus,
     endpoint: &crate::endpoint::Endpoint,
+    events: &std::path::Path,
 ) {
     let url = req.url().to_owned();
     if let Some(name) = url.strip_prefix("/mcp/") {
@@ -478,7 +507,7 @@ fn answer(
         .iter()
         .any(|h| h.field.equiv("x-h1-token") && h.value.as_str() == token);
     if authorised && let Some(n) = url.strip_prefix("/v1/follow?since=") {
-        follow(req, queue, bus, n.parse().unwrap_or(0));
+        follow(req, queue, bus, events, n.parse().unwrap_or(0));
         return;
     }
     let result = match url.strip_prefix("/v1/") {
@@ -558,19 +587,30 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     // of filling its memory and putting everyone's keys behind the backlog.
     let (queue, inbox) = sync_channel(QUEUE);
     let sink = queue.clone();
-    let daemon = Daemon {
+    let mux = Mux::new(Arc::new(move |m| {
+        let _ = sink.send(Msg::Mux(m));
+    }));
+    // The outbox first: numbering and the ring resume from disk, and every
+    // event from here on, recover's included, is written through it.
+    let events = state.join("events");
+    let hidden_bus = mux.bus.clone();
+    let (outbox, recovered) =
+        crate::outbox::Outbox::start(&events, Box::new(move || hidden_bus.hidden()))
+            .map_err(|e| e.to_string())?;
+    mux.bus.resume_from(recovered.last, recovered.events);
+    mux.bus.attach(outbox.sender());
+    let mut daemon = Daemon {
         scope: scope.clone(),
-        mux: Mux::new(Arc::new(move |m| {
-            let _ = sink.send(Msg::Mux(m));
-        })),
+        mux,
         queue: queue.clone(),
         run: None,
         endpoint: endpoint.clone(),
         stopping: None,
-        remembered: String::new(),
+        remembered: recovered.state.clone().unwrap_or_default(),
+        outbox: outbox.sender(),
     };
-    let mut daemon = daemon;
-    daemon.recover();
+    daemon.mux.bus.hide(daemon.secrets());
+    daemon.recover(recovered.state);
     daemon.mux.bus.hide(daemon.secrets());
     let bus = daemon.mux.bus.clone();
     {
@@ -589,9 +629,14 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         let endpoint = endpoint.clone();
         std::thread::spawn(move || {
             for req in server.incoming_requests() {
-                let (token, queue, bus, endpoint) =
-                    (token.clone(), queue.clone(), bus.clone(), endpoint.clone());
-                std::thread::spawn(move || answer(req, &token, &queue, &bus, &endpoint));
+                let (token, queue, bus, endpoint, events) = (
+                    token.clone(),
+                    queue.clone(),
+                    bus.clone(),
+                    endpoint.clone(),
+                    events.clone(),
+                );
+                std::thread::spawn(move || answer(req, &token, &queue, &bus, &endpoint, &events));
             }
         });
     }
@@ -605,6 +650,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
     write_private(&file, &body).map_err(|e| e.to_string())?;
     daemon.run(inbox);
+    outbox.close();
     let _ = std::fs::remove_file(file);
     Ok(())
 }

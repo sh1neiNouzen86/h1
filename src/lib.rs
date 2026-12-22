@@ -12,6 +12,7 @@ pub mod health;
 pub mod mcp;
 pub mod mem;
 pub mod mux;
+pub mod outbox;
 pub mod plan;
 pub mod pool;
 pub mod probe;
