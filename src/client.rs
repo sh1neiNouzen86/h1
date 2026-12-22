@@ -22,6 +22,16 @@ pub fn info_file(state: &Path) -> PathBuf {
     state.join("daemon.json")
 }
 
+// A read timeout means Linux does not restart the read after SIGSTOP/SIGCONT, so retry EINTR.
+fn read_some(s: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match s.read(buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            r => return r,
+        }
+    }
+}
+
 pub struct Client {
     pub info: Info,
 }
@@ -116,7 +126,7 @@ impl Client {
         let mut data = Vec::new();
         let mut buf = [0u8; 16384];
         let (status, start, length) = loop {
-            let n = s.read(&mut buf).map_err(io)?;
+            let n = read_some(&mut s, &mut buf).map_err(io)?;
             if n == 0 {
                 return Err("daemon closed the connection".into());
             }
@@ -138,7 +148,7 @@ impl Client {
             break (status, end + 4, length);
         };
         while data.len() < start + length {
-            let n = s.read(&mut buf).map_err(io)?;
+            let n = read_some(&mut s, &mut buf).map_err(io)?;
             if n == 0 {
                 return Err("daemon closed the connection".into());
             }

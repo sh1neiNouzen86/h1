@@ -64,7 +64,7 @@ impl Rig {
             assert!(
                 Instant::now() < end,
                 "never: {what}; {:#?}",
-                self.mux.events
+                self.mux.bus.since(0).events
             );
             match self.inbox.recv_timeout(Duration::from_millis(30)) {
                 Ok(Msg::Mux(m)) => self.mux.handle(m),
@@ -82,8 +82,11 @@ impl Rig {
     }
 
     fn events(&self, kind: &str) -> Vec<String> {
-        let all = self.mux.events.iter().filter(|e| e.kind == kind);
-        all.map(|e| e.pane.clone()).collect()
+        let all = self.mux.bus.since(0).events;
+        all.iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.pane.clone())
+            .collect()
     }
 }
 
@@ -111,8 +114,8 @@ fn starts_in_order_once_each_dependency_is_healthy() {
         "#,
     );
     rig.until("all healthy", |r| r.run.services.all_healthy());
-    let log: Vec<(&str, &str)> = rig
-        .mux
+    let page = rig.mux.bus.since(0);
+    let log: Vec<(&str, &str)> = page
         .events
         .iter()
         .map(|e| (e.kind.as_str(), e.pane.as_str()))

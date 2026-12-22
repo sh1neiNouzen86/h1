@@ -30,7 +30,11 @@ fn shell(name: &str, script: &str) -> SpawnSpec {
 fn until(mux: &mut Mux, rx: &Receiver<MuxMsg>, done: impl Fn(&mut Mux) -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !done(mux) {
-        assert!(Instant::now() < end, "timed out; events: {:?}", mux.events);
+        assert!(
+            Instant::now() < end,
+            "timed out; events: {:?}",
+            mux.bus.since(0).events
+        );
         if let Ok(m) = rx.recv_timeout(Duration::from_millis(50)) {
             mux.handle(m);
             // A flood arrives in thousands of pieces; take what is waiting.
@@ -64,7 +68,8 @@ fn hosts_a_pty_and_keeps_its_screen() {
     let pane = mux.named("a").unwrap();
     assert_eq!(pane.exit, Some(3));
     assert!(pane.text().contains("got world"));
-    let kinds: Vec<&str> = mux.events.iter().map(|e| e.kind.as_str()).collect();
+    let page = mux.bus.since(0);
+    let kinds: Vec<&str> = page.events.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["spawned", "exited"]);
 }
 
@@ -90,7 +95,8 @@ fn kill_is_forced_and_recorded() {
     });
     mux.kill(id, "KIA: test");
     until(&mut mux, &rx, |m| !m.named("stubborn").unwrap().alive());
-    let last = mux.events.back().unwrap();
+    let page = mux.bus.since(0);
+    let last = page.events.last().unwrap();
     assert_eq!(
         (last.kind.as_str(), last.detail.as_str()),
         ("exited", "KIA: test")

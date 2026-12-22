@@ -146,7 +146,11 @@ fn units_are_replaced_until_the_objective_is_met() {
     let mut killed_by_hand = false;
     let end = Instant::now() + secs(40);
     while !run.units.finished() {
-        assert!(Instant::now() < end, "not finished: {:#?}", mux.events);
+        assert!(
+            Instant::now() < end,
+            "not finished: {:#?}",
+            mux.bus.since(0).events
+        );
         match inbox.recv_timeout(Duration::from_millis(30)) {
             Ok(Msg::Mux(m)) => mux.handle(m),
             Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
@@ -161,7 +165,8 @@ fn units_are_replaced_until_the_objective_is_met() {
             killed_by_hand = true;
         }
     }
-    let log: Vec<String> = mux
+    let page = mux.bus.since(0);
+    let log: Vec<String> = page
         .events
         .iter()
         .map(|e| format!("{} {} {}", e.kind, e.pane, e.detail))

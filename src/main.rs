@@ -536,12 +536,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             client(&scope)?.call("kill", json!({ "name": name }))?;
         }
         Cmd::Events { follow } => {
-            let c = client(&scope)?;
-            let mut since = 0;
-            loop {
-                let s = state(&c, since)?;
-                for e in s["events"].as_array().into_iter().flatten() {
-                    since = e["seq"].as_u64().unwrap_or(since);
+            fn print_events(events: &serde_json::Value) -> Option<u64> {
+                let mut last = None;
+                for e in events.as_array().into_iter().flatten() {
+                    last = e["seq"].as_u64().or(last);
                     let at = e["at_ms"].as_u64().unwrap_or(0) / 1000 % 86400;
                     println!(
                         "{:02}:{:02}:{:02}Z {:<10} {:<22} {}",
@@ -553,10 +551,20 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         e["detail"].as_str().unwrap_or("")
                     );
                 }
-                if !follow {
-                    break;
+                last
+            }
+            let c = client(&scope)?;
+            let s = state(&c, 0)?;
+            let mut since = print_events(&s["events"]).unwrap_or(0);
+            if follow {
+                loop {
+                    let page = c.call(&format!("follow?since={since}"), json!({}))?;
+                    if page["truncated"].as_bool().unwrap_or(false) {
+                        println!("-- some events were missed --");
+                    }
+                    print_events(&page["events"]);
+                    since = page["last"].as_u64().unwrap_or(since);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(500));
             }
         }
         Cmd::Canvas { print } => {

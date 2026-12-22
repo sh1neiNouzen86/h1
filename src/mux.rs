@@ -9,16 +9,14 @@ use libghostty_vt::{RenderState, Terminal, TerminalOptions, render};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const SCROLLBACK_BYTES: usize = 200_000;
-const EVENTS_KEPT: usize = 500;
 const DEAD_PANES_KEPT: usize = 60;
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 const KILL_GRACE: Duration = Duration::from_secs(3);
@@ -54,14 +52,7 @@ pub struct SpawnSpec {
     pub tag: Tag,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Event {
-    pub seq: u64,
-    pub at_ms: u64,
-    pub kind: String,
-    pub pane: String,
-    pub detail: String,
-}
+pub use crate::bus::Event;
 
 /// A run of cells that share a style.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -201,8 +192,7 @@ impl Pane {
 
 pub struct Mux {
     pub panes: Vec<Pane>,
-    pub events: VecDeque<Event>,
-    seq: u64,
+    pub bus: Arc<crate::bus::Bus>,
     next_id: u64,
     sink: Sink,
 }
@@ -246,28 +236,14 @@ impl Mux {
     pub fn new(sink: Sink) -> Mux {
         Mux {
             panes: Vec::new(),
-            events: VecDeque::new(),
-            seq: 0,
+            bus: Arc::default(),
             next_id: 1,
             sink,
         }
     }
 
     pub fn event(&mut self, kind: &str, pane: &str, detail: impl Into<String>) {
-        self.seq += 1;
-        self.events.push_back(Event {
-            seq: self.seq,
-            at_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-            kind: kind.into(),
-            pane: pane.into(),
-            detail: detail.into(),
-        });
-        while self.events.len() > EVENTS_KEPT {
-            self.events.pop_front();
-        }
+        self.bus.publish(kind, pane, detail);
     }
 
     pub fn get(&self, id: u64) -> Option<&Pane> {

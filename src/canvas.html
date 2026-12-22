@@ -214,6 +214,21 @@ async function echo(id) {
   }
 }
 
+async function follow() {
+  try {
+    const p = await api("follow?since=" + since, {});
+    if (p.truncated) events.length = 0;
+    events.push(...p.events);
+    since = p.last;
+    events.splice(0, events.length - 12);
+    $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">` +
+      `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ${esc(e.detail.slice(0, 90))}</div>`).join("");
+    setTimeout(follow, 0);
+  } catch (e) {
+    setTimeout(follow, 2000);
+  }
+}
+
 async function poll() {
   try {
     const s = await api("state", { known, screens: true, since });
@@ -237,10 +252,6 @@ async function poll() {
     for (const [id, t] of tiles) if (!seen.has(id)) { t.el.remove(); tiles.delete(id); delete known[id]; }
     layout(s.panes, s.run);
     bar(s);
-    for (const e of s.events) { events.push(e); since = e.seq; }
-    events.splice(0, events.length - 12);
-    $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">` +
-      `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ${esc(e.detail.slice(0, 90))}</div>`).join("");
     if (!touched && tiles.size !== lastCount) { lastCount = tiles.size; fit(); }
   } catch (e) {
     $("counts").textContent = "daemon not reachable: " + e.message;
@@ -281,6 +292,7 @@ addEventListener("keydown", e => {
 });
 apply();
 poll();
+follow();
 </script>
 </body>
 </html>

@@ -2,6 +2,7 @@
 //! productions, agent units.
 
 pub mod bp;
+pub mod bus;
 pub mod client;
 pub mod daemon;
 pub mod engine;

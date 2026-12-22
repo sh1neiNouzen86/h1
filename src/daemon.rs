@@ -177,22 +177,17 @@ impl Daemon {
         }
     }
 
-    /// Take every secret value out of something about to be shown.
-    fn redacted(&self, shown: Value) -> Value {
+    fn secrets(&self) -> Vec<String> {
         let own = std::env::vars()
             .filter(|(k, v)| v.len() >= 6 && crate::env::is_secret(k, v))
             .map(|(_, v)| v);
         let plan = self.run.iter().flat_map(|r| r.plan.secrets.clone());
-        let before = shown.to_string();
-        let mut text = before.clone();
-        for secret in own.chain(plan) {
-            let quoted = Value::String(secret).to_string();
-            text = text.replace(&quoted[1..quoted.len() - 1], "<secret>");
-        }
-        if text == before {
-            return shown;
-        }
-        serde_json::from_str(&text).unwrap_or(Value::Null)
+        own.chain(plan).collect()
+    }
+
+    /// Take every secret value out of something about to be shown.
+    fn redacted(&self, shown: Value) -> Value {
+        redact(shown, &self.secrets())
     }
 
     /// Everything a viewer needs. A screen is sent only if it changed since
@@ -228,7 +223,7 @@ impl Daemon {
                 out
             })
             .collect();
-        let events: Vec<_> = self.mux.events.iter().filter(|e| e.seq > since).collect();
+        let events = self.mux.bus.since(since).events;
         let run = self.run.as_ref().map(Run::status);
         json!({ "scope": self.scope, "panes": panes, "events": events, "run": run })
     }
@@ -243,6 +238,7 @@ impl Daemon {
                 let _ = queue.send(Msg::Probe(p));
             }),
         ));
+        self.mux.bus.hide(self.secrets());
     }
 
     /// Keep on disk what a next daemon would need: the plan's file, which units
@@ -396,11 +392,51 @@ fn raise_file_limit() {
     }
 }
 
+fn redact(shown: Value, secrets: &[String]) -> Value {
+    let before = shown.to_string();
+    let mut text = before.clone();
+    for secret in secrets {
+        let quoted = Value::String(secret.clone()).to_string();
+        text = text.replace(&quoted[1..quoted.len() - 1], "<secret>");
+    }
+    if text == before {
+        return shown;
+    }
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+fn follow(req: tiny_http::Request, queue: &SyncSender<Msg>, bus: &crate::bus::Bus, n: u64) {
+    let page = bus.wait(n, Duration::from_secs(15));
+    let mut body = json!({ "events": page.events, "last": page.last, "truncated": page.truncated });
+    if page.truncated {
+        let (reply, answer) = channel();
+        let _ = queue.send(Msg::Api {
+            path: "state".into(),
+            body: json!({}),
+            reply,
+        });
+        if let Ok(Ok(state)) = answer.recv_timeout(Duration::from_secs(20)) {
+            body["state"] = state;
+        }
+    }
+    let body = redact(body, &bus.hidden());
+    let response = Response::from_string(body.to_string())
+        .with_status_code(200)
+        .with_header(header("Content-Type", "application/json"))
+        .with_chunked_threshold(usize::MAX);
+    let _ = req.respond(response);
+}
+
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
 
-fn answer(mut req: tiny_http::Request, token: &str, queue: &SyncSender<Msg>) {
+fn answer(
+    mut req: tiny_http::Request,
+    token: &str,
+    queue: &SyncSender<Msg>,
+    bus: &crate::bus::Bus,
+) {
     let url = req.url().to_owned();
     if *req.method() == Method::Get && url == "/" {
         let page = Response::from_string(CANVAS)
@@ -413,6 +449,10 @@ fn answer(mut req: tiny_http::Request, token: &str, queue: &SyncSender<Msg>) {
         .headers()
         .iter()
         .any(|h| h.field.equiv("x-h1-token") && h.value.as_str() == token);
+    if authorised && let Some(n) = url.strip_prefix("/v1/follow?since=") {
+        follow(req, queue, bus, n.parse().unwrap_or(0));
+        return;
+    }
     let result = match url.strip_prefix("/v1/") {
         _ if !authorised => Err((403, "bad token".to_owned())),
         Some(path) if *req.method() == Method::Post => {
@@ -501,12 +541,14 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     };
     let mut daemon = daemon;
     daemon.recover();
+    daemon.mux.bus.hide(daemon.secrets());
+    let bus = daemon.mux.bus.clone();
     {
         let token = token.clone();
         std::thread::spawn(move || {
             for req in server.incoming_requests() {
-                let (token, queue) = (token.clone(), queue.clone());
-                std::thread::spawn(move || answer(req, &token, &queue));
+                let (token, queue, bus) = (token.clone(), queue.clone(), bus.clone());
+                std::thread::spawn(move || answer(req, &token, &queue, &bus));
             }
         });
     }
