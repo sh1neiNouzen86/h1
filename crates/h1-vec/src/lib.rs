@@ -229,6 +229,52 @@ impl Store {
         search::search(&self.codec, &snap, vector, filter, k)
     }
 
+    #[doc(hidden)]
+    pub fn first_pass(&self, q: &[f32], n: usize) -> Result<Vec<u64>, Error> {
+        let snap = self.shared.snapshot.lock().unwrap().clone();
+        search::first_pass(&self.codec, &snap, q, n)
+    }
+
+    fn decode_row(
+        codec: &Codec,
+        snap: &search::Snapshot,
+        ci: usize,
+        ri: usize,
+    ) -> Result<Option<Row<'static>>, Error> {
+        let Some((chunk, live)) = snap.chunks.get(ci) else {
+            return Ok(None);
+        };
+        if ri >= chunk.keys.len()
+            || live
+                .alive
+                .get(ri / 64)
+                .is_none_or(|w| w >> (ri % 64) & 1 == 0)
+        {
+            return Ok(None);
+        }
+        let Some(segment) = snap.segments.get(chunk.seg) else {
+            return Ok(None);
+        };
+        let extra_len = codec.bits.extra_len(codec.d);
+        let mut extra = vec![0u8; extra_len];
+        if extra_len > 0 {
+            segment
+                .tails
+                .read(search::extra_offset(chunk, ri, extra_len), &mut extra)?;
+        }
+        let stride = search::stride(codec.d);
+        let bits = &chunk.bits[ri * stride..ri * stride + codec.d / 64];
+        let vector = codec.decode(bits, &extra, chunk.f5[ri], &segment.centroid);
+        Ok(Some(Row {
+            key: chunk.keys[ri],
+            hash: chunk.hashes[ri],
+            at: chunk.at[ri],
+            time: chunk.time[ri],
+            tags: live.tags.get(ri).copied().unwrap_or([0; 4]),
+            vector: Cow::Owned(vector),
+        }))
+    }
+
     pub fn get(&self, key: u64) -> Result<Option<Row<'static>>, Error> {
         let index = self.shared.index.read().unwrap();
         let Some((ci, ri)) = index.get(&key).copied() else {
@@ -236,38 +282,37 @@ impl Store {
         };
         let snap = self.shared.snapshot.lock().unwrap().clone();
         drop(index);
-        let Some((chunk, live)) = snap.chunks.get(ci) else {
-            return Ok(None);
-        };
-        if ri >= chunk.keys.len()
-            || chunk.keys[ri] != key
-            || live.alive[ri / 64] >> (ri % 64) & 1 == 0
-        {
+        if snap.chunks.get(ci).and_then(|(c, _)| c.keys.get(ri)) != Some(&key) {
             return Ok(None);
         }
-        let Some(segment) = snap.segments.get(chunk.seg) else {
-            return Ok(None);
-        };
-        let extra_len = self.codec.bits.extra_len(self.codec.d);
-        let mut extra = vec![0u8; extra_len];
-        if extra_len > 0 {
-            segment
-                .tails
-                .read(search::extra_offset(chunk, ri, extra_len), &mut extra)?;
-        }
-        let stride = search::stride(self.codec.d);
-        let bits = &chunk.bits[ri * stride..ri * stride + self.codec.d / 64];
-        let vector = self
-            .codec
-            .decode(bits, &extra, chunk.f5[ri], &segment.centroid);
-        Ok(Some(Row {
-            key,
-            hash: chunk.hashes[ri],
-            at: chunk.at[ri],
-            time: chunk.time[ri],
-            tags: live.tags.get(ri).copied().unwrap_or([0; 4]),
-            vector: Cow::Owned(vector),
-        }))
+        Self::decode_row(&self.codec, &snap, ci, ri)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Result<Row<'static>, Error>> {
+        let snap = self.shared.snapshot.lock().unwrap().clone();
+        let codec = self.codec.clone();
+        let mut ci = 0usize;
+        let mut ri = 0usize;
+        std::iter::from_fn(move || {
+            loop {
+                let (chunk, live) = snap.chunks.get(ci)?;
+                if ri >= chunk.keys.len().min(search::CHUNK) {
+                    ci += 1;
+                    ri = 0;
+                    continue;
+                }
+                let cur = ri;
+                ri += 1;
+                if live.alive[cur / 64] >> (cur % 64) & 1 == 0 {
+                    continue;
+                }
+                match Self::decode_row(&codec, &snap, ci, cur) {
+                    Ok(Some(row)) => return Some(Ok(row)),
+                    Ok(None) => continue,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        })
     }
 
     pub fn stats(&self) -> Stats {

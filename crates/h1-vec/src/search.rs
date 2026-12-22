@@ -1,4 +1,4 @@
-use crate::codec::{Centroid, Codec};
+use crate::codec::{Centroid, Codec, Query};
 use crate::kernels;
 use crate::{Error, Filter, Hit, Ref};
 use std::cmp::{Ordering, Reverse};
@@ -132,27 +132,24 @@ fn bitmap(chunk: &Chunk, live: &Live, filter: &Filter) -> [u64; 16] {
     }
     bm
 }
-pub(crate) fn search(
+fn scan_pool(
     codec: &Codec,
     snap: &Snapshot,
     q: &[f32],
     filter: &Filter,
-    k: usize,
-) -> Result<Vec<Hit>, Error> {
+    cap_pool: usize,
+) -> Result<(Vec<Cand>, Vec<Query>), Error> {
     let qn = codec.normalize(q).map_err(Error::BadVector)?;
-    if k == 0 {
-        return Ok(Vec::new());
-    }
-    let queries: Vec<_> = snap
+    let queries: Vec<Query> = snap
         .segments
         .iter()
         .map(|seg| codec.query(&qn, &seg.centroid))
         .collect();
+    if cap_pool == 0 {
+        return Ok((Vec::new(), queries));
+    }
     let w = codec.d / 64;
     let stride = stride(codec.d);
-    let extra_len = codec.bits.extra_len(codec.d);
-    let n = 100.max(k.saturating_mul(10));
-    let cap_pool = n.saturating_mul(4);
     let total: usize = snap.chunks.iter().map(|(c, _)| c.keys.len()).sum();
     let mut heap: BinaryHeap<Reverse<Cand>> = BinaryHeap::with_capacity(cap_pool.min(total));
     let mut ip = vec![0u32; CHUNK];
@@ -199,6 +196,35 @@ pub(crate) fn search(
     }
     let mut pool: Vec<Cand> = heap.into_iter().map(|Reverse(c)| c).collect();
     pool.sort_unstable_by(|a, b| b.cmp(a));
+    Ok((pool, queries))
+}
+
+pub(crate) fn first_pass(
+    codec: &Codec,
+    snap: &Snapshot,
+    q: &[f32],
+    n: usize,
+) -> Result<Vec<u64>, Error> {
+    let (pool, _) = scan_pool(codec, snap, q, &Filter::default(), n)?;
+    Ok(pool.into_iter().take(n).map(|c| c.key).collect())
+}
+
+pub(crate) fn search(
+    codec: &Codec,
+    snap: &Snapshot,
+    q: &[f32],
+    filter: &Filter,
+    k: usize,
+) -> Result<Vec<Hit>, Error> {
+    let n = 100.max(k.saturating_mul(10));
+    let cap_pool = if k == 0 { 0 } else { n.saturating_mul(4) };
+    let (pool, queries) = scan_pool(codec, snap, q, filter, cap_pool)?;
+    if k == 0 {
+        return Ok(Vec::new());
+    }
+    let w = codec.d / 64;
+    let stride = stride(codec.d);
+    let extra_len = codec.bits.extra_len(codec.d);
     let kth_first = pool.get(k - 1).map_or(f32::NEG_INFINITY, |c| c.first);
     let mut candidates: Vec<Cand> = Vec::with_capacity(pool.len().min(n));
     for (rank, mut cand) in pool.into_iter().enumerate() {

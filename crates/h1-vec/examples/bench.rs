@@ -198,11 +198,86 @@ fn check_mode(args: &[String]) -> ! {
     std::process::exit(if missing == 0 && wrong == 0 { 0 } else { 1 });
 }
 
+fn ingest_mode(args: &[String]) -> ! {
+    let rows = match arg_value(args, "--rows") {
+        None => 100_000usize,
+        Some(v) => v.parse().unwrap_or_else(|_| {
+            eprintln!("usage: bench ingest [--rows N]");
+            std::process::exit(2);
+        }),
+    };
+    let dim = 768usize;
+    let data = Data::new(dim);
+    let mut vectors: Vec<f32> = Vec::with_capacity(rows * dim);
+    for i in 0..rows {
+        vectors.extend(data.vector(i));
+    }
+    let queries: Vec<Vec<f32>> = (0..256).map(|q| data.vector(rows + q)).collect();
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/bench-ingest-store");
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir, Options::new(dim)).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let filter = Filter::default();
+    let (elapsed, mut times_ms) = std::thread::scope(|s| {
+        let searcher = s.spawn(|| {
+            let mut times_ms: Vec<f64> = Vec::new();
+            let mut qi = 0usize;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let t = Instant::now();
+                store
+                    .search(&queries[qi % queries.len()], &filter, 10)
+                    .unwrap();
+                times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                qi += 1;
+            }
+            times_ms
+        });
+        let start = Instant::now();
+        let mut at = 0usize;
+        while at < rows {
+            let end = (at + 256).min(rows);
+            let batch: Vec<Row<'_>> = (at..end)
+                .map(|row| Row {
+                    key: row as u64,
+                    hash: row as u64,
+                    at: Ref::default(),
+                    time: 0,
+                    tags: [0; 4],
+                    vector: Cow::Borrowed(&vectors[row * dim..(row + 1) * dim]),
+                })
+                .collect();
+            store.put(&batch).unwrap();
+            at = end;
+        }
+        store.flush().unwrap();
+        let elapsed = start.elapsed();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        (elapsed, searcher.join().unwrap())
+    });
+    times_ms.sort_by(|a, b| a.total_cmp(b));
+    let stats = store.stats();
+    println!(
+        "ingest rows={} rows_per_s={:.0} searches={} p50_ms={:.3} p99_ms={:.3} worst_ms={:.3} final_rows={}",
+        rows,
+        rows as f64 / elapsed.as_secs_f64(),
+        times_ms.len(),
+        percentile(&times_ms, 50.0),
+        percentile(&times_ms, 99.0),
+        times_ms.last().copied().unwrap_or(0.0),
+        stats.rows
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::process::exit(0);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("add") => add_mode(&args[1..]),
         Some("check") => check_mode(&args[1..]),
+        Some("ingest") => ingest_mode(&args[1..]),
         _ => {}
     }
     let mut rows = 50000usize;
