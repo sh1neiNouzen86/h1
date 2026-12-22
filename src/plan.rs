@@ -497,6 +497,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                         Some(_) => {}
                     }
                 }
+                let checked = done.is_some();
                 Kind::Agent(Agent {
                     houses: ladder,
                     units,
@@ -504,7 +505,8 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     done,
                     stall_s: stall.map_or(600, |ms| ms / 1000),
                     budget,
-                    respawn: respawn.unwrap_or(2),
+                    // With a check, units keep coming until it passes, up to a safety cap.
+                    respawn: respawn.unwrap_or(if checked { 20 } else { 2 }),
                 })
             }
             _ => {

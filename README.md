@@ -61,7 +61,7 @@ Inside a unit, `h1 done` reports the objective complete.
       units = 3 after = ["db"]
       brief = "Write ${unit}.md about topic ${index}."
       done = "file:${unit}.md"                   # or cmd:...; without it, `h1 done`
-      stall = "10m" budget = 60000 respawn = 2
+      stall = "10m" budget = 60000 respawn = 20   # default 20 with done, else 2
     }
 
 The brief is passed as the last argument of the house's command, followed by the

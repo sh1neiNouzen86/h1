@@ -255,7 +255,9 @@ impl Units {
             let _ = std::fs::write(&ext, include_str!("pi_unit.ts"));
             argv.extend(["-e".into(), ext.display().to_string()]);
         }
-        argv.push(self.brief(plan, u, a, &p.cwd));
+        let brief = self.brief(plan, u, a, &p.cwd);
+        let _ = std::fs::write(unit_dir.join("brief"), &brief);
+        argv.push(brief);
 
         let mut env = plan.env.clone();
         env.extend(p.env.clone());
