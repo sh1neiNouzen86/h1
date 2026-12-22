@@ -2,8 +2,10 @@
 //! `send`, `ask` and `screen`, each against a real hosted program.
 
 use std::{
+    collections::hash_map::DefaultHasher,
     fs,
-    path::Path,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -13,6 +15,10 @@ use serde_json::Value;
 
 /// Generous: PowerShell takes seconds to start on a cold CI runner. Only reached when a test fails.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Pinned scope for the lab: session state lives under
+/// `H1_DIR/scopes/<hash of this key>` (see `src/scope.rs`).
+const SCOPE: &str = "session-test";
 
 #[cfg(unix)]
 mod os {
@@ -97,10 +103,22 @@ impl Lab {
         }
     }
 
+    /// Per-scope session dir for the pinned scope, mirroring `scope::scope_dir`.
+    fn scoped_dir(&self) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        SCOPE.hash(&mut hasher);
+        self.directory
+            .path()
+            .join("scopes")
+            .join(format!("{:016x}", hasher.finish()))
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(binary());
         command
             .env("H1_DIR", self.directory.path())
+            .env("H1_SCOPE", SCOPE)
+            .env_remove("H1_PARENT_SCOPE")
             .env_remove("H1_SOCKET")
             .env_remove("H1_NAME");
         command.args(args);
@@ -474,10 +492,11 @@ fn bad_names_and_missing_sessions_fail_clearly() {
 fn a_stale_registry_entry_is_hidden_by_list_and_dropped_by_stop() {
     let lab = Lab::new();
     let stale = serde_json::json!({
-        "name": "ghost", "pid": 1, "socket": lab.directory.path().join("ghost.sock").display().to_string(),
+        "name": "ghost", "pid": 1, "socket": lab.scoped_dir().join("ghost.sock").display().to_string(),
         "command": ["nothing"], "cols": 80, "rows": 24, "started_ms": 1,
     });
-    let record = lab.directory.path().join("ghost.json");
+    fs::create_dir_all(lab.scoped_dir()).unwrap();
+    let record = lab.scoped_dir().join("ghost.json");
     fs::write(&record, stale.to_string()).unwrap();
     let shown = lab.json(&["list", "--json", "--all"]);
     assert_eq!(shown[0]["name"], "ghost");

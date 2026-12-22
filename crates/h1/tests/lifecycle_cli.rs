@@ -1,8 +1,10 @@
 //! `h1 reap` and `h1 guard` against real detached sessions, each in its own private H1_DIR.
 #![cfg(unix)]
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::path::Path;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -20,10 +22,22 @@ impl Lab {
     }
 
     /// Runs h1 and returns (success, stdout, stderr).
+    /// Per-scope session dir for the pinned scope, mirroring `scope::scope_dir`.
+    fn scoped_dir(&self) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        "lifecycle-test".hash(&mut hasher);
+        self.dir
+            .path()
+            .join("scopes")
+            .join(format!("{:016x}", hasher.finish()))
+    }
+
     fn h1(&self, args: &[&str]) -> (bool, String, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_h1"))
             .args(args)
             .env("H1_DIR", self.dir.path())
+            .env("H1_SCOPE", "lifecycle-test")
+            .env_remove("H1_PARENT_SCOPE")
             .env_remove("H1_SOCKET")
             .env_remove("H1_NAME")
             .output()
@@ -134,7 +148,7 @@ fn reap_stops_only_the_finished_idle_session_and_needs_a_scope() {
         !listed.contains("done") && listed.contains("busy"),
         "only the finished one is stopped: {listed}"
     );
-    let log = fs::read_to_string(lab.dir.path().join("reap.log")).expect("reap.log");
+    let log = fs::read_to_string(lab.scoped_dir().join("reap.log")).expect("reap.log");
     assert!(log.contains("finished done"), "{log}");
 }
 
@@ -154,7 +168,7 @@ fn guard_renews_a_failed_session_and_records_it_in_the_run() {
         "{out} {err}"
     );
     assert!(
-        !lab.dir.path().join("guard.log").exists(),
+        !lab.scoped_dir().join("guard.log").exists(),
         "a dry run writes no log"
     );
 
@@ -168,7 +182,7 @@ fn guard_renews_a_failed_session_and_records_it_in_the_run() {
         !out.contains("other"),
         "guard must stay inside the run: {out}"
     );
-    let log = fs::read_to_string(lab.dir.path().join("guard.log")).expect("guard.log");
+    let log = fs::read_to_string(lab.scoped_dir().join("guard.log")).expect("guard.log");
     assert!(log.contains("renewed bad"), "{log}");
     let events =
         fs::read_to_string(lab.dir.path().join("graphs/r1.events.jsonl")).expect("run events");

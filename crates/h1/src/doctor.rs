@@ -366,7 +366,7 @@ fn process_list() -> Vec<String> {
 /// `registry_dir`, or `None` when nothing leaked. Live runs are the stems of
 /// the `.json` session entries in the dir (every `.json` file except the
 /// `resources.json` store itself); an unreadable dir means no live runs.
-fn leaked_line(registry_dir: &Path) -> Option<String> {
+fn leaked_line(registry_dir: &Path, graphs_dir: &Path) -> Option<String> {
     let items = match crate::resources::load(registry_dir) {
         Ok(items) => items,
         Err(e) => return Some(format!("resources: registry unreadable: {e}")),
@@ -378,7 +378,7 @@ fn leaked_line(registry_dir: &Path) -> Option<String> {
     // run id) while its manifest is in `graphs/`.
     let live: std::collections::HashSet<String> = fs::read_dir(registry_dir)
         .into_iter()
-        .chain(fs::read_dir(registry_dir.join("graphs")))
+        .chain(fs::read_dir(graphs_dir))
         .flatten()
         .flatten()
         .filter_map(|entry| {
@@ -410,6 +410,7 @@ fn leaked_line(registry_dir: &Path) -> Option<String> {
 /// What `diagnose_inner` looks at: the machine as the caller found it, before anything is judged.
 struct Sources<'a> {
     registry_dir: &'a Path,
+    graphs_dir: &'a Path,
     home: &'a Path,
     temp_dir: &'a Path,
     path_dirs: &'a [PathBuf],
@@ -421,6 +422,7 @@ struct Sources<'a> {
 fn diagnose_inner(sources: Sources<'_>) -> Report {
     let Sources {
         registry_dir,
+        graphs_dir,
         home,
         temp_dir,
         path_dirs,
@@ -480,7 +482,7 @@ fn diagnose_inner(sources: Sources<'_>) -> Report {
         skill_links,
         retired_links,
 
-        leaked_line: leaked_line(registry_dir),
+        leaked_line: leaked_line(registry_dir, graphs_dir),
     };
     assess(&inputs)
 }
@@ -495,8 +497,14 @@ fn diagnose(
     path_dirs: &[PathBuf],
     processes: &[String],
 ) -> Report {
+    // Manifests live at base/graphs, beside the scoped registry dir, not inside it.
+    let graphs_dir = registry_dir
+        .parent()
+        .map(|parent| parent.join("graphs"))
+        .unwrap_or_else(|| registry_dir.join("graphs"));
     diagnose_inner(Sources {
         registry_dir,
+        graphs_dir: &graphs_dir,
         home,
         temp_dir,
         path_dirs,
@@ -534,9 +542,18 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
         "lines: {:?}",
         report.lines
     );
-    // A battleplan run claims under its run id; its manifest in graphs/ makes it live.
+    // A manifest inside the scoped registry does not count.
     fs::create_dir_all(registry.join("graphs")).unwrap();
     fs::write(registry.join("graphs").join("dead-run.json"), "{}").unwrap();
+    let report = diagnose(&registry, &home, &temp, &[], &[]);
+    assert!(
+        report.lines.iter().any(|line| line.contains("leaked")),
+        "scoped graphs/ is not the manifest dir: {:?}",
+        report.lines
+    );
+    // A battleplan run claims under its run id; its manifest in base/graphs makes it live.
+    fs::create_dir_all(base.join("graphs")).unwrap();
+    fs::write(base.join("graphs").join("dead-run.json"), "{}").unwrap();
     let report = diagnose(&registry, &home, &temp, &[], &[]);
     assert!(
         !report.lines.iter().any(|line| line.contains("leaked")),
@@ -578,6 +595,7 @@ fn leaked_resources_and_retired_lab_commander_links_need_attention() {
     }
     let report = diagnose_inner(Sources {
         registry_dir: &registry,
+        graphs_dir: &registry.parent().unwrap().join("graphs"),
         home: &home,
         temp_dir: &temp,
         path_dirs: &[],
@@ -648,6 +666,7 @@ pub fn run(fix_hints: bool, set_system_one: Option<&Path>, check_nodes: bool) ->
     let system_one_lines = crate::battleplan::pick::doctor_report(None);
     let mut report = diagnose_inner(Sources {
         registry_dir: &crate::session::session_dir(),
+        graphs_dir: &crate::battleplan::manifest::dir(),
         home: &home,
         temp_dir: &env::temp_dir(),
         path_dirs: &path_dirs,
@@ -832,6 +851,7 @@ mod tests {
         let sys_lines = vec!["system-one: not found (looked: H1_SYSTEM_ONE_DIR (unset))".to_string(), "system-one sample pick: claude-sonnet-5-5 (via fallback: system-one unavailable: boom)".to_string()];
         let report = diagnose_inner(Sources {
             registry_dir: &registry,
+            graphs_dir: &registry.parent().unwrap().join("graphs"),
             home: &home,
             temp_dir: &root.join("tmp"),
             path_dirs: &[bin],
@@ -910,6 +930,7 @@ mod tests {
             vec!["81921 /Users/x/.local/bin/agent-cli-lab console".to_string()];
         let report = diagnose_inner(Sources {
             registry_dir: &registry,
+            graphs_dir: &registry.parent().unwrap().join("graphs"),
             home: &home,
             temp_dir: &tmp,
             path_dirs: std::slice::from_ref(&bin),
@@ -988,6 +1009,7 @@ mod tests {
         fs::write(bin.join("h1"), "fake").expect("fake h1");
         let report = diagnose_inner(Sources {
             registry_dir: &registry,
+            graphs_dir: &registry.parent().unwrap().join("graphs"),
             home: &home,
             temp_dir: &root.join("tmp"),
             path_dirs: &[bin],

@@ -3,14 +3,27 @@
 #![cfg(unix)]
 
 use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+
+const SCOPE: &str = "resources-race-test";
+
+fn scoped_dir(root: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    SCOPE.hash(&mut hasher);
+    root.join("scopes")
+        .join(format!("{:016x}", hasher.finish()))
+}
 use std::process::Command;
 
 fn run_h1(h1_dir: &Path, cfg: &Path, home: &Path, args: &[String]) -> (bool, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_h1"))
         .args(args)
         .env("H1_DIR", h1_dir)
+        .env("H1_SCOPE", SCOPE)
+        .env_remove("H1_PARENT_SCOPE")
         .env("H1_CONFIG_DIR", cfg)
         .env("H1_HOME", home)
         .env("H1_BIN", env!("CARGO_BIN_EXE_h1"))
@@ -56,7 +69,8 @@ impl Sandbox {
     }
 
     fn resources_json(&self) -> String {
-        fs::read_to_string(self.h1_dir.path().join("resources.json")).unwrap_or_default()
+        fs::read_to_string(scoped_dir(self.h1_dir.path()).join("resources.json"))
+            .unwrap_or_default()
     }
 }
 
@@ -249,7 +263,8 @@ fn release_run_a_concurrent_with_ports_alloc_run_b_keeps_b_port() {
 #[test]
 fn a_killed_lock_holder_does_not_wedge_the_registry() {
     let sb = Sandbox::new();
-    let lock = sb.h1_dir.path().join("resources.lock");
+    fs::create_dir_all(scoped_dir(sb.h1_dir.path())).expect("scoped dir");
+    let lock = scoped_dir(sb.h1_dir.path()).join("resources.lock");
     let has_flock = Command::new("flock")
         .arg("--version")
         .output()
@@ -280,6 +295,8 @@ fn a_killed_lock_holder_does_not_wedge_the_registry() {
     let mut claim = Command::new(env!("CARGO_BIN_EXE_h1"))
         .args(["alloc", "--run", "R", "port", "46990"])
         .env("H1_DIR", sb.h1_dir.path())
+        .env("H1_SCOPE", SCOPE)
+        .env_remove("H1_PARENT_SCOPE")
         .env("H1_CONFIG_DIR", sb.cfg.path())
         .env("H1_HOME", sb.home.path())
         .env_remove("H1_STORE")

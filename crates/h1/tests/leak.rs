@@ -4,11 +4,15 @@
 //! Runs on disposable `cat` labs in a private `H1_DIR` and stops every
 //! session it opened (the `Lab` drop is only a backstop). No gating:
 //! if the `relation` subcommands are missing in this binary, the test
-//! fails. Relations and signals are in-memory only, so after stop the
-//! private `H1_DIR` must be completely empty.
+//! fails. Relations and signals are in-memory only, so after stop no
+//! files may remain anywhere under the private `H1_DIR` (empty scope
+//! directories are ok).
 
 use std::{
+    collections::hash_map::DefaultHasher,
     fs,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -18,6 +22,10 @@ use serde_json::Value;
 
 /// Generous: only reached when a test is failing.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Pinned scope for the lab: session state lives under
+/// `H1_DIR/scopes/<hash of this key>` (see `src/scope.rs`).
+const SCOPE: &str = "leak-test";
 
 #[cfg(unix)]
 mod os {
@@ -67,6 +75,8 @@ impl Lab {
         let mut command = Command::new(binary());
         command
             .env("H1_DIR", self.directory.path())
+            .env("H1_SCOPE", SCOPE)
+            .env_remove("H1_PARENT_SCOPE")
             .env_remove("H1_SOCKET")
             .env_remove("H1_NAME");
         command.args(args);
@@ -114,6 +124,17 @@ impl Lab {
             .collect()
     }
 
+    /// Per-scope session dir for the pinned scope, mirroring
+    /// `scope::scope_dir` in `src/scope.rs`.
+    fn scoped_dir(&self) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        SCOPE.hash(&mut hasher);
+        self.directory
+            .path()
+            .join("scopes")
+            .join(format!("{:016x}", hasher.finish()))
+    }
+
     /// Stop every named session (failures ignored) and wait until the
     /// private dir lists none: the always-stopped guarantee of these tests.
     fn stop_all(&self, names: &[&str]) {
@@ -131,6 +152,28 @@ impl Drop for Lab {
             let _ = host.wait();
         }
     }
+}
+
+/// Every non-directory entry anywhere under `root`, recursively.
+/// Empty directories are not leaks; files, sockets and symlinks are.
+fn leftover_files(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 #[test]
@@ -154,14 +197,19 @@ fn no_leaked_sessions_sockets_processes_or_files_after_stop_all() {
     );
 
     // While running: both sessions are listed and both registry
-    // files are present in the private H1_DIR.
+    // files and sockets are present in the scoped session dir.
     let mut names = lab.list_names();
     names.sort();
     assert_eq!(names, ["consumer", "producer"], "{names:?}");
     for name in ["producer", "consumer"] {
         assert!(
-            lab.directory.path().join(format!("{name}.json")).exists(),
+            lab.scoped_dir().join(format!("{name}.json")).exists(),
             "registry file for {name} present while running"
+        );
+        #[cfg(unix)]
+        assert!(
+            lab.scoped_dir().join(format!("{name}.sock")).exists(),
+            "socket for {name} present while running"
         );
     }
 
@@ -172,14 +220,22 @@ fn no_leaked_sessions_sockets_processes_or_files_after_stop_all() {
     assert!(!lab.cli(&["status", "-n", "producer"]).status.success());
     assert!(!lab.cli(&["status", "-n", "consumer"]).status.success());
 
-    // No files: registry .json and socket .sock are both removed,
-    // leaving the private H1_DIR completely empty (relations and
-    // signals are in-memory only, so nothing else may appear).
-    wait_until(|| {
-        fs::read_dir(lab.directory.path())
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false)
-    });
+    // No files anywhere under H1_DIR, recursively: registry .json
+    // and socket .sock are both removed from the scoped dir, and
+    // nothing else may appear (relations and signals are in-memory
+    // only). Empty directories may remain; leftovers are named.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let leftovers = leftover_files(lab.directory.path());
+        if leftovers.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "files left under H1_DIR after stop_all: {leftovers:?}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
 
     // No processes: every host child has actually exited, not
     // just been forgotten by the registry.

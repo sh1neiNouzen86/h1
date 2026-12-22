@@ -1,7 +1,18 @@
 //! Integration test for the resource registry CLI (`alloc` / `resources` / `release` / `gc`).
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::path::Path;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+const SCOPE: &str = "resources-registry-test";
+
+fn scoped_dir(root: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    SCOPE.hash(&mut hasher);
+    root.join("scopes")
+        .join(format!("{:016x}", hasher.finish()))
+}
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -9,6 +20,8 @@ fn h1(dir: &Path, args: &[&str]) -> (String, bool) {
     let output = Command::new(env!("CARGO_BIN_EXE_h1"))
         .args(args)
         .env("H1_DIR", dir)
+        .env("H1_SCOPE", SCOPE)
+        .env_remove("H1_PARENT_SCOPE")
         .env_remove("H1_SOCKET")
         .env_remove("H1_NAME")
         .output()
@@ -111,7 +124,7 @@ fn alloc_each_kind_then_gc_leaves_nothing() {
         "expected no resources, got: {out}"
     );
 
-    let store = h1_dir.path().join("resources.json");
+    let store = scoped_dir(h1_dir.path()).join("resources.json");
     if store.exists() {
         let text = fs::read_to_string(&store).expect("read resources.json");
         assert!(
@@ -170,6 +183,8 @@ fn h1_in(cwd: &Path, dir: &Path, args: &[&str]) -> (String, bool) {
         .args(args)
         .current_dir(cwd)
         .env("H1_DIR", dir)
+        .env("H1_SCOPE", SCOPE)
+        .env_remove("H1_PARENT_SCOPE")
         .env_remove("H1_SOCKET")
         .env_remove("H1_NAME")
         .output()

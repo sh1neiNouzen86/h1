@@ -1,10 +1,11 @@
 //! The run manifest: the contract between `h1` (writer) and the readers
 //! (external UIs). SHARED CONTRACT, JSON, version 1.
 //!
-//! Location: `<session dir>/graphs/<run>.json`, where `<session dir>` is exactly what
-//! `h1` uses for its sockets and registry (`$H1_DIR`, else Windows
+//! Location: `<base>/graphs/<run>.json`, where `<base>` is the unscoped session
+//! base (`$H1_DIR`, else Windows
 //! `%LOCALAPPDATA%\h1\sessions`, else `$XDG_RUNTIME_DIR` / `$TMPDIR` / system temp +
-//! `h1`). Readers must tolerate unknown fields and a missing file; writers write
+//! `h1`). Scoped session dirs live under `<base>/scopes/<hash>`; manifests stay
+//! at the base. Readers must tolerate unknown fields and a missing file; writers write
 //! atomically (temp file + rename). The manifest never contains secrets or expanded `${env.*}`.
 //!
 //! ```json
@@ -94,7 +95,7 @@ pub struct Edge {
     pub kind: EdgeKind,
 }
 
-/// Same rule as h1's `session_dir`, plus `/graphs`.
+/// Same rule as h1's unscoped `session_dir_base`, plus `/graphs`.
 pub fn dir() -> PathBuf {
     use std::env;
     let non_empty = |name: &str| env::var_os(name).filter(|v| !v.is_empty());

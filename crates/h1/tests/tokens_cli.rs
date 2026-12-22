@@ -2,9 +2,15 @@
 //! program (a script that just reads its input) and a hand-written transcript.
 #![cfg(unix)]
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 use serde_json::Value;
+
+/// Pinned scope for the lab: session state lives under
+/// `H1_DIR/scopes/<hash of this key>` (see `src/scope.rs`).
+const SCOPE: &str = "tokens-test";
 
 /// A transcript with two messages. `m1` is written three times, as Claude Code does for a message
 /// with several content blocks. Spent: m1 = 1 + 10, m2 = 2 + 20 + 30 cache write = 63. The cache
@@ -46,10 +52,22 @@ impl Lab {
         lab
     }
 
+    /// Per-scope session dir for the pinned scope, mirroring `scope::scope_dir`.
+    fn scoped_dir(&self) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        SCOPE.hash(&mut hasher);
+        self.dir
+            .path()
+            .join("scopes")
+            .join(format!("{:016x}", hasher.finish()))
+    }
+
     fn h1(&self, args: &[&str]) -> (bool, String, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_h1"))
             .args(args)
             .env("H1_DIR", self.dir.path())
+            .env("H1_SCOPE", SCOPE)
+            .env_remove("H1_PARENT_SCOPE")
             .env("H1_HOME", self.home.path())
             .env("H1_BIN", env!("CARGO_BIN_EXE_h1"))
             .env("CLAUDE_CONFIG_DIR", self.claude.path())
@@ -77,7 +95,7 @@ impl Lab {
     /// Writes the transcript where Claude Code would, for the directory the session recorded.
     fn write_transcript(&self, name: &str) {
         let record: Value = serde_json::from_slice(
-            &fs::read(self.dir.path().join(format!("{name}.json"))).unwrap(),
+            &fs::read(self.scoped_dir().join(format!("{name}.json"))).unwrap(),
         )
         .unwrap();
         let cwd = record["cwd"]
@@ -157,7 +175,7 @@ fn guard_stops_re_arming_at_the_token_limit_and_not_before() {
         lab.h1(&["list"]).1.contains("tk"),
         "the running session is left alone"
     );
-    let log = fs::read_to_string(lab.dir.path().join("guard.log")).unwrap();
+    let log = fs::read_to_string(lab.scoped_dir().join("guard.log")).unwrap();
     assert!(log.contains("token limit 63 reached"), "{log}");
 
     // a dry run reports it too, and writes no log line of its own.
@@ -167,7 +185,7 @@ fn guard_stops_re_arming_at_the_token_limit_and_not_before() {
         !ok && out.contains("token limit 10 reached (63 used)"),
         "{out}"
     );
-    let after = fs::read_to_string(lab.dir.path().join("guard.log"))
+    let after = fs::read_to_string(lab.scoped_dir().join("guard.log"))
         .unwrap()
         .lines()
         .count();

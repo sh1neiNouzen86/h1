@@ -55,7 +55,7 @@ pub fn scope_hash(key: &str) -> String {
 }
 
 /// Directory holding per-scope state: sockets, registry, locks, pidfiles.
-/// `base` is [`session::session_dir()`] (already H1_DIR-aware).
+/// `base` is [`session::session_dir_base()`] (already H1_DIR-aware).
 pub fn scope_dir(base: &Path) -> PathBuf {
     base.join("scopes").join(scope_hash(&scope_key()))
 }
@@ -82,6 +82,7 @@ mod tests {
 
     #[test]
     fn scope_dir_nests_under_base() {
+        let _guard = env_lock().lock().unwrap();
         let dir = scope_dir(Path::new("/tmp/h1-base"));
         assert_eq!(
             dir,

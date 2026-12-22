@@ -8,11 +8,22 @@
 //! 5. Re-running `h1 apply` is a clean 0-change no-op (`changed: false, applied: 0`).
 //! 6. `h1 destroy` tears down all 4 sessions in reverse DAG order and leaves 0 sessions/locks/ports/tmp files.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::path::Path;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
+
+const SCOPE: &str = "fleet-m3-test";
+
+fn scoped_dir(root: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    SCOPE.hash(&mut hasher);
+    root.join("scopes")
+        .join(format!("{:016x}", hasher.finish()))
+}
 
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_h1")
@@ -21,6 +32,8 @@ fn binary() -> &'static str {
 fn h1(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new(binary())
         .env("H1_DIR", dir)
+        .env("H1_SCOPE", SCOPE)
+        .env_remove("H1_PARENT_SCOPE")
         .env_remove("H1_SOCKET")
         .env_remove("H1_NAME")
         .env_remove("H1_NO_DAEMON")
@@ -35,6 +48,7 @@ fn h1(dir: &Path, args: &[&str]) -> std::process::Output {
 fn m3_declarative_fleet_plan_apply_drift_heal_noop_destroy() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let scoped = scoped_dir(root);
 
     assert!(h1(root, &["daemon", "start"]).status.success());
 
@@ -298,8 +312,8 @@ to = "worker-2"
     );
 
     // Verify 0 stray lock/tmp/state files and 0 leaked port claims.
-    assert!(!root.join("fleet-m3-fleet.state.lock").exists());
-    assert!(!root.join("fleet-m3-fleet.state.json").exists());
+    assert!(!scoped.join("fleet-m3-fleet.state.lock").exists());
+    assert!(!scoped.join("fleet-m3-fleet.state.json").exists());
     let res_out = h1(root, &["resources", "--run", "fleet-m3-fleet"]);
     assert!(
         String::from_utf8_lossy(&res_out.stdout).contains("no resources"),

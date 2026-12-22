@@ -8,13 +8,24 @@
 //!    detach/re-attach replay check ->
 //!    `h1 stop --force` with 0 leaked PIDs, 0 zombies, 0 stale sockets, 0 stale registry entries.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+const SCOPE: &str = "soak-m1-test";
+
+fn scoped_dir(root: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    SCOPE.hash(&mut hasher);
+    root.join("scopes")
+        .join(format!("{:016x}", hasher.finish()))
+}
 
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_h1")
@@ -23,6 +34,8 @@ fn binary() -> &'static str {
 fn h1(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new(binary())
         .env("H1_DIR", dir)
+        .env("H1_SCOPE", SCOPE)
+        .env_remove("H1_PARENT_SCOPE")
         .env_remove("H1_SOCKET")
         .env_remove("H1_NAME")
         .env_remove("H1_NO_DAEMON")
@@ -65,6 +78,7 @@ fn is_pid_alive(pid: u32) -> bool {
 fn m1_twenty_cycle_daemon_soak_zero_leaks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let scoped = scoped_dir(root);
 
     // Start single persistent daemon.
     let start = h1(root, &["daemon", "start", "--json"]);
@@ -82,6 +96,7 @@ fn m1_twenty_cycle_daemon_soak_zero_leaks() {
     assert!(st.status.success());
     let st_json: Value = serde_json::from_slice(&st.stdout).unwrap();
     assert_eq!(st_json["socket_mode"], "0600");
+    assert!(scoped.join("daemon.sock").exists(), "daemon.sock missing");
 
     // Prepare a 12 KB markdown prompt with code blocks, unicode, and newlines.
     let mut prompt = String::with_capacity(12 * 1024);
@@ -192,6 +207,8 @@ fn m1_twenty_cycle_daemon_soak_zero_leaks() {
         } else {
             let mut child = Command::new(binary())
                 .env("H1_DIR", root)
+                .env("H1_SCOPE", SCOPE)
+                .env_remove("H1_PARENT_SCOPE")
                 .env_remove("H1_SOCKET")
                 .env_remove("H1_NAME")
                 .args([
@@ -281,11 +298,11 @@ fn m1_twenty_cycle_daemon_soak_zero_leaks() {
             String::from_utf8_lossy(&stopped.stderr)
         );
         assert!(
-            !root.join(format!("{name}.sock")).exists(),
+            !scoped.join(format!("{name}.sock")).exists(),
             "cycle {cycle} leaked socket"
         );
         assert!(
-            !root.join(format!("{name}.json")).exists(),
+            !scoped.join(format!("{name}.json")).exists(),
             "cycle {cycle} leaked registry json"
         );
     }
@@ -305,13 +322,13 @@ fn m1_twenty_cycle_daemon_soak_zero_leaks() {
     // Stop daemon and confirm clean teardown.
     let daemon_stop = h1(root, &["daemon", "stop", "--force"]);
     assert!(daemon_stop.status.success());
-    assert!(!root.join("daemon.sock").exists(), "daemon.sock leaked");
+    assert!(!scoped.join("daemon.sock").exists(), "daemon.sock leaked");
     assert!(
         !is_pid_alive(daemon_pid),
         "daemon pid {daemon_pid} still alive"
     );
 
-    let leftover_socks: Vec<_> = fs::read_dir(root)
+    let leftover_socks: Vec<_> = fs::read_dir(&scoped)
         .unwrap()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "sock"))
