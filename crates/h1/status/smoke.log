@@ -1,3 +1,0 @@
-smoke-lifecycle: log follows in crates/h1/status/smoke.log
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s
-smoke-lifecycle: BLOCKED waiting for A/B, missing commands: reap guard

@@ -1,0 +1,9 @@
+battleplan 1
+
+// What this scope needs. `h1 env check` fails when any of it is missing.
+env {
+  require = ["HOME", "PATH"]
+  tools   = ["git", "cargo", "zig", "pi", "muse", "anchor"]
+  anchors = ["github.com/sh1neiNouzen86"]
+  set     = { RUST_BACKTRACE = "1" }
+}

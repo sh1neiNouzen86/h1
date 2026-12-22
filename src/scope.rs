@@ -1,0 +1,42 @@
+//! Which scope a command belongs to, and where that scope keeps its state.
+
+use std::path::{Path, PathBuf};
+
+/// `H1_SCOPE`, then the parent agent's scope, then the git top level, then the
+/// current folder.
+pub fn find(cwd: &Path) -> PathBuf {
+    for name in ["H1_SCOPE", "H1_PARENT_SCOPE"] {
+        if let Some(v) = std::env::var_os(name).filter(|v| !v.is_empty()) {
+            return PathBuf::from(v);
+        }
+    }
+    cwd.ancestors()
+        .find(|d| d.join(".git").exists())
+        .unwrap_or(cwd)
+        .to_path_buf()
+}
+
+pub fn home() -> PathBuf {
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    var("H1_HOME")
+        .or_else(|| var("XDG_STATE_HOME").map(|p| p.join("h1")))
+        .or_else(|| var("LOCALAPPDATA").map(|p| p.join("h1")))
+        .or_else(|| var("HOME").map(|p| p.join(".local/state/h1")))
+        .unwrap_or_else(|| PathBuf::from(".h1"))
+}
+
+/// One folder per scope, named for the scope so it can be found by eye.
+pub fn state_dir(scope: &Path) -> PathBuf {
+    let hash = scope
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    let name = scope
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "root".into());
+    home().join("scopes").join(format!("{name}-{hash:016x}"))
+}
