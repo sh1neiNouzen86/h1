@@ -1,0 +1,21 @@
+battleplan 1
+
+// Three services: each waits for the one before it to pass its health check.
+production "store" {
+  run     = ["python3", "-m", "http.server", "7101", "--bind", "127.0.0.1"]
+  cwd     = "examples"
+  health  = "tcp:7101"
+}
+
+production "api" {
+  run    = ["python3", "-m", "http.server", "7102", "--bind", "127.0.0.1"]
+  cwd    = "examples"
+  health = "http://127.0.0.1:7102/"
+  after  = ["store"]
+}
+
+production "ticker" {
+  run    = ["sh", "-c", "echo ticker ready; while true; do date +%T; sleep 1; done"]
+  health = "log:ticker ready"
+  after  = ["api"]
+}

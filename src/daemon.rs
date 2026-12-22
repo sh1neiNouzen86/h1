@@ -3,6 +3,8 @@
 
 use crate::client::{Info, info_file};
 use crate::mux::{Mux, MuxMsg, SpawnSpec};
+use crate::plan::Plan;
+use crate::run::{Probed, Run};
 use crate::scope;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -19,6 +21,7 @@ const MAX_BODY: u64 = 4 << 20;
 
 pub enum Msg {
     Mux(MuxMsg),
+    Probe(Probed),
     Api {
         path: String,
         body: Value,
@@ -36,6 +39,8 @@ extern "C" fn on_signal(_: libc::c_int) {
 struct Daemon {
     scope: PathBuf,
     mux: Mux,
+    queue: Sender<Msg>,
+    run: Option<Run>,
     stopping: Option<Instant>,
 }
 
@@ -69,7 +74,7 @@ impl Daemon {
     fn api(&mut self, path: &str, body: Value) -> Result<Value, String> {
         match path {
             "ping" => Ok(json!({ "scope": self.scope, "stopping": self.stopping.is_some() })),
-            "run" if self.stopping.is_some() => Err("h1 is stopping".into()),
+            "run" | "up" if self.stopping.is_some() => Err("h1 is stopping".into()),
             "run" => {
                 let spec: SpawnSpec = serde_json::from_value(body).map_err(|e| e.to_string())?;
                 let name = spec.name.clone();
@@ -104,6 +109,24 @@ impl Daemon {
                 let pane = self.mux.named(&name);
                 let pane = pane.ok_or_else(|| format!("no pane named {name}"))?;
                 Ok(json!({ "text": pane.text(), "alive": pane.alive() }))
+            }
+            "up" => {
+                let plan: Plan = serde_json::from_value(body).map_err(|e| e.to_string())?;
+                if let Some(run) = self.run.as_ref().filter(|r| r.active()) {
+                    return Err(format!(
+                        "{} is already up; `h1 down` first",
+                        run.plan.file.display()
+                    ));
+                }
+                self.mux.event("plan", "", format!("up {}", plan.file.display()));
+                let queue = self.queue.clone();
+                self.run = Some(Run::new(
+                    plan,
+                    Arc::new(move |p| {
+                        let _ = queue.send(Msg::Probe(p));
+                    }),
+                ));
+                Ok(json!({}))
             }
             "state" => Ok(self.state(&body)),
             "down" => {
@@ -145,11 +168,14 @@ impl Daemon {
             })
             .collect();
         let events: Vec<_> = self.mux.events.iter().filter(|e| e.seq > since).collect();
-        json!({ "scope": self.scope, "panes": panes, "events": events })
+        let run = self.run.as_ref().map(Run::status);
+        json!({ "scope": self.scope, "panes": panes, "events": events, "run": run })
     }
 
     fn stop(&mut self) {
         if self.stopping.is_none() {
+            // Drop the run first, or it would restart what is being killed.
+            self.run = None;
             self.mux.kill_all();
             self.stopping = Some(Instant::now() + Duration::from_secs(6));
         }
@@ -160,6 +186,11 @@ impl Daemon {
         loop {
             match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Msg::Mux(m)) => self.mux.handle(m),
+                Ok(Msg::Probe(p)) => {
+                    if let Some(run) = &mut self.run {
+                        run.probed(&mut self.mux, p);
+                    }
+                }
                 Ok(Msg::Api { path, body, reply }) => {
                     let _ = reply.send(self.api(&path, body));
                 }
@@ -169,6 +200,9 @@ impl Daemon {
                 next = Instant::now() + TICK;
                 if STOP.load(Ordering::SeqCst) {
                     self.stop();
+                }
+                if let Some(run) = &mut self.run {
+                    run.tick(&mut self.mux);
                 }
                 self.mux.tick();
                 if let Some(deadline) = self.stopping
@@ -276,6 +310,8 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         mux: Mux::new(Arc::new(move |m| {
             let _ = sink.send(Msg::Mux(m));
         })),
+        queue: queue.clone(),
+        run: None,
         stopping: None,
     };
     {

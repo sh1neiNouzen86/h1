@@ -6,4 +6,8 @@ pub mod client;
 pub mod daemon;
 pub mod env;
 pub mod mux;
+pub mod plan;
+pub mod probe;
+pub mod run;
 pub mod scope;
+pub mod services;

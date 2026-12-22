@@ -183,7 +183,7 @@ async function poll() {
       const [cls, label] = status(p, s.run);
       t.el.className = "tile " + cls + (focus === p.id ? " focus" : "");
       const [a, b, c] = t.el.querySelectorAll("header span");
-      a.textContent = p.name; b.textContent = p.tag.house || p.command || "";
+      a.textContent = p.name; b.textContent = p.tag.house || (p.command || "").split("/").pop();
       c.textContent = p.exit === null && cls === "running" ? `running · quiet ${p.quiet}s` : cls;
       if (p.screen) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[p.id] = p.rev; }
       let banner = t.el.querySelector(".banner");

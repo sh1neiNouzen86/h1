@@ -1,0 +1,169 @@
+//! Suite 3: service start order, health and restart, with real processes.
+
+use h1::env::Vars;
+use h1::mux::{Mux, MuxMsg};
+use h1::plan::{Input, build};
+use h1::run::{Probed, Run};
+use h1::services::State;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+enum Msg {
+    Mux(MuxMsg),
+    Probe(Probed),
+}
+
+struct Rig {
+    dir: PathBuf,
+    mux: Mux,
+    run: Run,
+    inbox: Receiver<Msg>,
+}
+
+impl Rig {
+    fn new(name: &str, bp: &str) -> Rig {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("svc-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+        let (plan, _) = build(Input {
+            file: &dir.join("t.bp"),
+            text: bp,
+            scope: &dir,
+            process: &process,
+            vars: &Vars::new(),
+            probe: false,
+        })
+        .unwrap();
+        let (tx, inbox) = channel();
+        let tx = Arc::new(Mutex::new(tx));
+        let to_mux = tx.clone();
+        let mux = Mux::new(Arc::new(move |m| {
+            let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+        }));
+        let run = Run::new(
+            plan,
+            Arc::new(move |p| {
+                let _ = tx.lock().unwrap().send(Msg::Probe(p));
+            }),
+        );
+        Rig {
+            dir,
+            mux,
+            run,
+            inbox,
+        }
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            assert!(Instant::now() < end, "never: {what}; {:#?}", self.mux.events);
+            match self.inbox.recv_timeout(Duration::from_millis(30)) {
+                Ok(Msg::Mux(m)) => self.mux.handle(m),
+                Ok(Msg::Probe(p)) => self.run.probed(&mut self.mux, p),
+                Err(_) => {}
+            }
+            self.run.tick(&mut self.mux);
+            self.mux.tick();
+        }
+    }
+
+    fn state(&self, name: &str) -> State {
+        let list = &self.run.services.list;
+        list.iter().find(|s| s.name == name).unwrap().state
+    }
+
+    fn events(&self, kind: &str) -> Vec<String> {
+        let all = self.mux.events.iter().filter(|e| e.kind == kind);
+        all.map(|e| e.pane.clone()).collect()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.mux.kill_all();
+    }
+}
+
+#[test]
+fn starts_in_order_once_each_dependency_is_healthy() {
+    let mut rig = Rig::new(
+        "order",
+        r#"
+        production "web" {
+          run = ["sh", "-c", "echo listening; sleep 60"]
+          health = "log:listening"
+          after = ["db"]
+        }
+        production "db" {
+          run = ["sh", "-c", "sleep 0.4; touch up; sleep 60"]
+          health = "cmd:test -f up"
+          every = "100ms"
+        }
+        "#,
+    );
+    rig.until("all healthy", |r| r.run.services.all_healthy());
+    let log: Vec<(&str, &str)> = rig
+        .mux
+        .events
+        .iter()
+        .map(|e| (e.kind.as_str(), e.pane.as_str()))
+        .collect();
+    assert_eq!(
+        log,
+        [
+            ("spawned", "db"),
+            ("healthy", "db"),
+            ("spawned", "web"),
+            ("healthy", "web")
+        ]
+    );
+}
+
+#[test]
+fn restarts_with_a_cap_and_holds_back_dependents() {
+    let mut rig = Rig::new(
+        "cap",
+        r#"
+        production "crash" { run = ["sh", "-c", "exit 7"] restart = 1 }
+        production "later" { run = ["sleep", "60"] after = ["crash"] }
+        "#,
+    );
+    rig.until("gave up", |r| r.state("crash") == State::Failed);
+    assert_eq!(rig.events("spawned"), ["crash", "crash"]);
+    assert_eq!(rig.state("later"), State::Waiting);
+    assert!(rig.run.services.list[0].note.contains("code 7"));
+}
+
+#[test]
+fn a_failing_health_check_replaces_the_process() {
+    let mut rig = Rig::new(
+        "health",
+        r#"
+        production "flaky" {
+          run = ["sh", "-c", "touch up; sleep 60"]
+          health = "cmd:test -f up"
+          every = "100ms"
+        }
+        "#,
+    );
+    rig.until("healthy", |r| r.state("flaky") == State::Healthy);
+    let first = rig.run.services.list[0].pane;
+    std::fs::remove_file(rig.dir.join("up")).unwrap();
+    rig.until("restarted", |r| r.run.services.list[0].restarts == 1);
+    rig.until("healthy again", |r| r.state("flaky") == State::Healthy);
+    assert_ne!(rig.run.services.list[0].pane, first);
+
+    // A port somebody else holds must not pass for this service's health.
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let mut rig = Rig::new(
+        "port",
+        &format!(r#"production "p" {{ run = ["sleep", "60"] health = "tcp:{port}" }}"#),
+    );
+    rig.until("refused", |r| r.state("p") == State::Failed);
+    assert!(rig.events("spawned").is_empty());
+}

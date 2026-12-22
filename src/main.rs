@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use h1::client::Client;
 use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
+use h1::plan::{self, Check, Kind, Plan};
 use h1::{daemon, scope};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Check a battle plan and show the production build, without starting it
+    Plan {
+        file: PathBuf,
+        /// Set a plan variable: name=value
+        #[arg(long = "var", value_parser = pair)]
+        vars: Vec<(String, String)>,
+    },
+    /// Build a battle plan and run it
+    Up {
+        file: PathBuf,
+        #[arg(long = "var", value_parser = pair)]
+        vars: Vec<(String, String)>,
+    },
+    /// Services, units and houses of the running plan
+    Status,
     /// Host a command in a terminal of this scope's mux
     Run {
         name: String,
@@ -78,6 +94,115 @@ enum EnvCmd {
 
 fn here() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn pair(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| "use name=value".into())
+}
+
+fn build(scope: &Path, file: &Path, vars: Vec<(String, String)>) -> Result<Plan, String> {
+    let file = std::path::absolute(file).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let built = plan::build(plan::Input {
+        file: &file,
+        text: &text,
+        scope,
+        process: &process_vars(),
+        vars: &vars.into_iter().collect(),
+        probe: true,
+    });
+    match built {
+        Ok((plan, _)) => Ok(plan),
+        Err(problems) => Err(format!("the plan does not build:\n  {}", problems.join("\n  "))),
+    }
+}
+
+fn check_text(c: &Check) -> String {
+    match c {
+        Check::None => "stays up".into(),
+        Check::Tcp(p) => format!("tcp:{p}"),
+        Check::Http(u) => u.clone(),
+        Check::Cmd(s) => format!("cmd:{s}"),
+        Check::Log(s) => format!("log:{s}"),
+        Check::File(p) => format!("file:{}", p.display()),
+    }
+}
+
+fn print_plan(plan: &Plan) {
+    println!("BUILD  {}  ({} variables)", plan.file.display(), plan.env.len());
+    for h in &plan.houses {
+        println!("house      {:<12} {} slots   {}", h.name, h.slots, h.run.join(" "));
+    }
+    for (step, p) in plan.productions.iter().enumerate() {
+        let after = if p.after.is_empty() {
+            String::new()
+        } else {
+            format!("  after {}", p.after.join(", "))
+        };
+        match &p.kind {
+            Kind::Service(s) => println!(
+                "{:>2}. service {:<12} health {}  restart {}{after}\n      {}",
+                step + 1,
+                p.name,
+                check_text(&s.health),
+                s.restart,
+                s.run.join(" ")
+            ),
+            Kind::Agent(a) => println!(
+                "{:>2}. units   {:<12} x{}  houses {}  stall {}s  respawn {}  done {}{}{after}",
+                step + 1,
+                p.name,
+                a.units,
+                a.houses.join(" > "),
+                a.stall_s,
+                a.respawn,
+                a.done.as_ref().map_or("h1 done".into(), check_text),
+                a.budget.map_or(String::new(), |b| format!("  budget {b}")),
+            ),
+        }
+    }
+}
+
+fn print_status(run: &Value) {
+    println!("PLAN {}", run["file"].as_str().unwrap_or(""));
+    println!("\nSERVICE        STATE        RESTARTS  NOTE");
+    for s in run["services"].as_array().into_iter().flatten() {
+        println!(
+            "{:<14} {:<12} {:>8}  {}",
+            s["name"].as_str().unwrap_or(""),
+            s["state"].as_str().unwrap_or(""),
+            s["restarts"],
+            s["note"].as_str().unwrap_or("")
+        );
+    }
+    let units = run["units"].as_array().cloned().unwrap_or_default();
+    if units.is_empty() {
+        return;
+    }
+    println!("\nUNIT           STATE      HOUSE        TRY  TOKENS  NOTE");
+    for u in &units {
+        println!(
+            "{:<14} {:<10} {:<12} {:>3}  {:>6}  {}",
+            u["name"].as_str().unwrap_or(""),
+            u["state"].as_str().unwrap_or(""),
+            u["house"].as_str().unwrap_or(""),
+            u["attempt"],
+            u["tokens"].as_u64().map_or("-".into(), |t| t.to_string()),
+            u["note"].as_str().unwrap_or("")
+        );
+    }
+    println!("\nHOUSE          BUSY/SLOTS");
+    for h in run["houses"].as_array().into_iter().flatten() {
+        println!(
+            "{:<14} {}/{}{}",
+            h["name"].as_str().unwrap_or(""),
+            h["busy"],
+            h["slots"],
+            if h["down"] == true { "  down" } else { "" }
+        );
+    }
 }
 
 fn process_vars() -> Vars {
@@ -224,6 +349,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             if lines.is_empty() {
                 println!("no difference");
+            }
+        }
+        Cmd::Plan { file, vars } => print_plan(&build(&scope, &file, vars)?),
+        Cmd::Up { file, vars } => {
+            let plan = build(&scope, &file, vars)?;
+            let body = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
+            Client::start(&scope)?.call("up", body)?;
+            println!(
+                "{} productions starting; watch with: h1 status  |  h1 canvas",
+                plan.productions.len()
+            );
+        }
+        Cmd::Status => {
+            let s = state(&client(&scope)?, 0)?;
+            match s["run"].is_null() {
+                true => println!("no plan is up; `h1 ls` lists terminals"),
+                false => print_status(&s["run"]),
             }
         }
         Cmd::Run { name, cwd, command } => {

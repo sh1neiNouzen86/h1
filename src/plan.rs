@@ -1,0 +1,525 @@
+//! Layer 4: a `.bp` file and the production build made from it. A build either
+//! succeeds completely or reports every problem, before anything starts.
+//!
+//! `production` is the one block for both services (`run`) and agent units
+//! (`houses`).
+
+use crate::bp::{self, Attr, Block};
+use crate::env::{self, Resolved, Vars};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const MAX_UNITS: u32 = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum Check {
+    /// Healthy once it has stayed up for a moment.
+    None,
+    Tcp(u16),
+    Http(String),
+    Cmd(String),
+    /// Text that shows up on the terminal.
+    Log(String),
+    File(PathBuf),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Service {
+    pub run: Vec<String>,
+    pub health: Check,
+    pub restart: u32,
+    pub every_ms: u64,
+    pub timeout_s: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Agent {
+    /// The ladder: first choice first.
+    pub houses: Vec<String>,
+    pub units: u32,
+    pub brief: String,
+    pub done: Option<Check>,
+    pub stall_s: u64,
+    /// Tokens one unit may use before it is replaced.
+    pub budget: Option<u64>,
+    pub respawn: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Kind {
+    Service(Service),
+    Agent(Agent),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Production {
+    pub name: String,
+    pub after: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vars,
+    pub kind: Kind,
+}
+
+/// Provider capacity: how one unit is started there, and how many fit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct House {
+    pub name: String,
+    pub run: Vec<String>,
+    pub slots: u32,
+    pub env: Vars,
+    /// Screen text that means the provider, not the unit, is in trouble.
+    pub fail: Vec<String>,
+    /// Typed into a unit at half its token budget.
+    pub compact: Option<String>,
+    pub cooldown_s: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plan {
+    pub file: PathBuf,
+    pub scope: PathBuf,
+    pub env: Vars,
+    pub houses: Vec<House>,
+    /// In build order: everything comes after what it waits for.
+    pub productions: Vec<Production>,
+    pub spawn_every_ms: u64,
+}
+
+pub struct Input<'a> {
+    pub file: &'a Path,
+    pub text: &'a str,
+    pub scope: &'a Path,
+    pub process: &'a Vars,
+    pub vars: &'a Vars,
+    pub probe: bool,
+}
+
+/// `500ms`, `30s`, `10m`, `2h`, or a plain number of seconds; in milliseconds.
+pub fn duration_ms(v: &bp::Value) -> Option<u64> {
+    if let Ok(n) = v.as_num() {
+        return Some(n as u64 * 1000);
+    }
+    let s = v.as_str().ok()?;
+    let split = s.find(|c: char| !c.is_ascii_digit())?;
+    let n: u64 = s[..split].parse().ok()?;
+    let unit = match &s[split..] {
+        "ms" => 1,
+        "s" => 1000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        _ => return None,
+    };
+    n.checked_mul(unit)
+}
+
+fn check(text: &str) -> Option<Check> {
+    let (kind, rest) = text.split_once(':')?;
+    let rest = rest.trim();
+    Some(match kind {
+        "tcp" => Check::Tcp(rest.parse().ok()?),
+        "http" | "https" => {
+            // Only plain HTTP can be probed.
+            Some(text).filter(|t| t.starts_with("http://"))?;
+            Check::Http(text.to_owned())
+        }
+        "cmd" if !rest.is_empty() => Check::Cmd(rest.to_owned()),
+        "log" if !rest.is_empty() => Check::Log(rest.to_owned()),
+        "file" if !rest.is_empty() => Check::File(rest.into()),
+        _ => return None,
+    })
+}
+
+/// The attributes of one block, taken one by one so leftovers are reported.
+struct Fields<'a> {
+    what: String,
+    left: BTreeMap<&'a str, &'a Attr>,
+    known: Vec<&'static str>,
+}
+
+impl<'a> Fields<'a> {
+    fn new(block: &'a Block) -> Fields<'a> {
+        Fields {
+            what: match &block.name {
+                Some(n) => format!("{} \"{n}\"", block.kind),
+                None => block.kind.clone(),
+            },
+            left: block.attrs.iter().map(|a| (a.key.as_str(), a)).collect(),
+            known: Vec::new(),
+        }
+    }
+
+    fn take<T>(
+        &mut self,
+        key: &'static str,
+        want: &str,
+        problems: &mut Vec<String>,
+        read: impl Fn(&bp::Value) -> Option<T>,
+    ) -> Option<T> {
+        self.known.push(key);
+        let attr = self.left.remove(key)?;
+        let out = read(&attr.value);
+        if out.is_none() {
+            problems.push(format!(
+                "line {}: {}: `{key}` must be {want}",
+                attr.line, self.what
+            ));
+        }
+        out
+    }
+
+    fn finish(self, problems: &mut Vec<String>) {
+        for attr in self.left.values() {
+            problems.push(format!(
+                "line {}: {} has no `{}`; it takes {}",
+                attr.line,
+                self.what,
+                attr.key,
+                self.known.join(", ")
+            ));
+        }
+    }
+}
+
+/// Order productions so each follows what it waits for, or name the cycle.
+fn order(mut left: Vec<Production>, problems: &mut Vec<String>) -> Vec<Production> {
+    let mut out: Vec<Production> = Vec::new();
+    while !left.is_empty() {
+        let ready = left
+            .iter()
+            .position(|p| p.after.iter().all(|a| !left.iter().any(|l| &l.name == a)));
+        match ready {
+            Some(i) => out.push(left.remove(i)),
+            None => {
+                let names: Vec<&str> = left.iter().map(|p| p.name.as_str()).collect();
+                problems.push(format!("`after` goes round in a circle: {}", names.join(", ")));
+                out.append(&mut left);
+            }
+        }
+    }
+    out
+}
+
+pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
+    let file = input.file.display().to_string();
+    let blocks = bp::parse(input.text).map_err(|e| vec![format!("{file}: {e}")])?;
+    let dir = input.file.parent().unwrap_or(input.scope);
+    let mut problems = Vec::new();
+
+    let mut spec = env::Spec::for_scope(input.scope).map_err(|e| vec![e])?;
+    for block in blocks.iter().filter(|b| b.kind == "env") {
+        // The scope's own h1.bp is already in.
+        if input.file != input.scope.join("h1.bp")
+            && let Err(e) = spec.add(block, dir, &file)
+        {
+            problems.push(e);
+        }
+    }
+    let resolved = env::resolve(env::Request {
+        scope: input.scope,
+        process: input.process,
+        spec: &spec,
+        probe: input.probe,
+    });
+    problems.extend(resolved.problems.iter().cloned());
+    let base_env = resolved.child_env();
+
+    // Variables first, so every later string can use them.
+    let mut vars = input.vars.clone();
+    for block in blocks.iter().filter(|b| b.kind == "variable") {
+        let Some(name) = block.name.clone() else {
+            problems.push(format!("line {}: variable needs a name", block.line));
+            continue;
+        };
+        let mut f = Fields::new(block);
+        let default = f.take("default", "a string", &mut problems, |v| {
+            v.as_str().ok().map(str::to_owned)
+        });
+        f.finish(&mut problems);
+        match (vars.contains_key(&name), default) {
+            (true, _) => {}
+            (false, Some(d)) => {
+                vars.insert(name, d);
+            }
+            (false, None) => problems.push(format!("variable {name} has no value; use --var")),
+        }
+    }
+    for name in input.vars.keys() {
+        let declared = |b: &Block| b.kind == "variable" && b.name.as_deref() == Some(name);
+        if !blocks.iter().any(declared) {
+            problems.push(format!("--var {name}: the plan has no such variable"));
+        }
+    }
+    let scope_text = input.scope.display().to_string();
+    let fill = |text: &str| {
+        bp::expand(text, |name| {
+            if name == "scope" {
+                Some(scope_text.clone())
+            } else if let Some(v) = name.strip_prefix("var.") {
+                vars.get(v).cloned()
+            } else {
+                name.strip_prefix("env.")
+                    .map(|v| base_env.get(v).cloned().unwrap_or_default())
+            }
+        })
+    };
+    let string = |v: &bp::Value| v.as_str().ok().map(&fill);
+    let strings = |v: &bp::Value| {
+        v.as_strings()
+            .ok()
+            .map(|l| l.iter().map(|s| fill(s)).collect::<Vec<_>>())
+    };
+    let pairs = |v: &bp::Value| {
+        v.as_pairs()
+            .ok()
+            .map(|l| l.into_iter().map(|(k, v)| (k, fill(&v))).collect::<Vars>())
+    };
+    let number = |v: &bp::Value| v.as_num().ok().and_then(|n| u32::try_from(n).ok());
+
+    let mut deny = vec!["claude".to_owned(), "anthropic".to_owned()];
+    let mut spawn_every_ms = 1000;
+    for block in blocks.iter().filter(|b| b.kind == "defaults") {
+        let mut f = Fields::new(block);
+        if let Some(list) = f.take("deny", "a list of strings", &mut problems, strings) {
+            deny = list;
+        }
+        if let Some(ms) = f.take("spawn_every", "a duration", &mut problems, duration_ms) {
+            spawn_every_ms = ms;
+        }
+        f.finish(&mut problems);
+    }
+
+    // A command must exist, and must not be something this plan forbids.
+    let command = |what: &str,
+                   argv: &mut Vec<String>,
+                   cwd: &Path,
+                   env: &Vars,
+                   problems: &mut Vec<String>| {
+        if let Some(word) = deny.iter().find(|w| {
+            let w = w.to_lowercase();
+            argv.iter().any(|a| a.to_lowercase().contains(&w))
+                || env.values().any(|v| v.to_lowercase() == w)
+        }) {
+            problems.push(format!("{what}: `{word}` is denied here (defaults {{ deny }})"));
+        }
+        let Some(program) = argv.first_mut() else {
+            problems.push(format!("{what}: `run` is empty"));
+            return;
+        };
+        let path = env.get("PATH").map(String::as_str).unwrap_or("");
+        let given = if program.contains('/') {
+            cwd.join(&*program).display().to_string()
+        } else {
+            program.clone()
+        };
+        match env::which(&given, path) {
+            Some(found) => *program = found.display().to_string(),
+            None => problems.push(format!("{what}: no program `{program}`")),
+        }
+    };
+
+    let mut houses: Vec<House> = Vec::new();
+    for block in blocks.iter().filter(|b| b.kind == "house") {
+        let Some(name) = block.name.clone() else {
+            problems.push(format!("line {}: house needs a name", block.line));
+            continue;
+        };
+        let what = format!("house \"{name}\"");
+        let mut f = Fields::new(block);
+        let mut run = f
+            .take("run", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        let slots = f.take("slots", "a number", &mut problems, number).unwrap_or(1);
+        let house_env = f
+            .take("env", "a map of strings", &mut problems, pairs)
+            .unwrap_or_default();
+        let fail = f.take("fail", "a list of strings", &mut problems, strings);
+        let compact = f.take("compact", "a string", &mut problems, string);
+        let cooldown = f.take("cooldown", "a duration", &mut problems, duration_ms);
+        f.finish(&mut problems);
+        let mut all = base_env.clone();
+        all.extend(house_env.clone());
+        command(&what, &mut run, input.scope, &all, &mut problems);
+        if houses.iter().any(|h| h.name == name) {
+            problems.push(format!("{what} is declared twice"));
+        }
+        houses.push(House {
+            name,
+            run,
+            slots,
+            env: house_env,
+            fail: fail.unwrap_or_else(|| {
+                [
+                    "rate limit",
+                    "Too Many Requests",
+                    "communication failed",
+                    "quota exceeded",
+                    "Not logged in",
+                ]
+                .map(String::from)
+                .to_vec()
+            }),
+            compact,
+            cooldown_s: cooldown.map_or(120, |ms| ms / 1000),
+        });
+    }
+
+    let mut productions: Vec<Production> = Vec::new();
+    for block in blocks.iter().filter(|b| b.kind == "production") {
+        let Some(name) = block.name.clone() else {
+            problems.push(format!("line {}: production needs a name", block.line));
+            continue;
+        };
+        let what = format!("production \"{name}\"");
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)) {
+            problems.push(format!("{what}: names use letters, digits, - and _"));
+        }
+        if productions.iter().any(|p| p.name == name) {
+            problems.push(format!("{what} is declared twice"));
+        }
+        let service = block.attrs.iter().any(|a| a.key == "run");
+        let agent = block.attrs.iter().any(|a| a.key == "houses");
+        let mut f = Fields::new(block);
+        let after = f
+            .take("after", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        let cwd = f
+            .take("cwd", "a string", &mut problems, string)
+            .map_or_else(|| input.scope.to_path_buf(), |c| input.scope.join(c));
+        if !cwd.is_dir() {
+            problems.push(format!("{what}: no folder {}", cwd.display()));
+        }
+        let own_env = f
+            .take("env", "a map of strings", &mut problems, pairs)
+            .unwrap_or_default();
+        let mut all = base_env.clone();
+        all.extend(own_env.clone());
+
+        let kind = match (service, agent) {
+            (true, false) => {
+                let mut run = f
+                    .take("run", "a list of strings", &mut problems, strings)
+                    .unwrap_or_default();
+                let health = f
+                    .take(
+                        "health",
+                        "tcp:PORT, http://..., cmd:..., log:... or file:...",
+                        &mut problems,
+                        |v| check(&fill(v.as_str().ok()?)),
+                    )
+                    .unwrap_or(Check::None);
+                let restart = f.take("restart", "a number", &mut problems, number);
+                let every = f.take("every", "a duration", &mut problems, duration_ms);
+                let timeout = f.take("timeout", "a duration", &mut problems, duration_ms);
+                command(&what, &mut run, &cwd, &all, &mut problems);
+                Kind::Service(Service {
+                    run,
+                    health,
+                    restart: restart.unwrap_or(3),
+                    every_ms: every.unwrap_or(2000).max(100),
+                    timeout_s: timeout.map_or(30, |ms| ms / 1000),
+                })
+            }
+            (false, true) => {
+                let ladder = f
+                    .take("houses", "a list of strings", &mut problems, strings)
+                    .unwrap_or_default();
+                let units = f.take("units", "a number", &mut problems, number).unwrap_or(1);
+                let brief = f
+                    .take("brief", "a string", &mut problems, string)
+                    .unwrap_or_default();
+                let done = f.take("done", "file:..., cmd:... or log:...", &mut problems, |v| {
+                    check(&fill(v.as_str().ok()?))
+                        .filter(|c| matches!(c, Check::File(_) | Check::Cmd(_) | Check::Log(_)))
+                });
+                let stall = f.take("stall", "a duration", &mut problems, duration_ms);
+                let budget = f.take("budget", "a number of tokens", &mut problems, |v| {
+                    v.as_num().ok().map(|n| n as u64)
+                });
+                let respawn = f.take("respawn", "a number", &mut problems, number);
+                if brief.trim().is_empty() {
+                    problems.push(format!("{what}: units need a `brief`"));
+                }
+                if units == 0 || units > MAX_UNITS {
+                    problems.push(format!("{what}: `units` must be 1 to {MAX_UNITS}"));
+                }
+                if ladder.is_empty() {
+                    problems.push(format!("{what}: `houses` is empty"));
+                }
+                for h in &ladder {
+                    match houses.iter().find(|x| &x.name == h) {
+                        None => problems.push(format!("{what}: no house \"{h}\"")),
+                        Some(x) if x.slots == 0 && ladder.len() == 1 => {
+                            problems.push(format!("{what}: its only house \"{h}\" has no slots"));
+                        }
+                        Some(_) => {}
+                    }
+                }
+                Kind::Agent(Agent {
+                    houses: ladder,
+                    units,
+                    brief,
+                    done,
+                    stall_s: stall.map_or(600, |ms| ms / 1000),
+                    budget,
+                    respawn: respawn.unwrap_or(2),
+                })
+            }
+            _ => {
+                problems.push(format!(
+                    "{what}: give it `run` (a service) or `houses` (agent units), not both"
+                ));
+                continue;
+            }
+        };
+        f.finish(&mut problems);
+        productions.push(Production {
+            name,
+            after,
+            cwd,
+            env: own_env,
+            kind,
+        });
+    }
+
+    for block in &blocks {
+        if !["env", "variable", "defaults", "house", "production"].contains(&block.kind.as_str()) {
+            problems.push(format!(
+                "line {}: unknown block `{}`; blocks are env, variable, defaults, house, production",
+                block.line, block.kind
+            ));
+        }
+    }
+    for p in &productions {
+        for a in &p.after {
+            match productions.iter().find(|x| &x.name == a) {
+                None => problems.push(format!("production \"{}\": no production \"{a}\"", p.name)),
+                Some(x)
+                    if matches!(p.kind, Kind::Service(_)) && matches!(x.kind, Kind::Agent(_)) =>
+                {
+                    problems.push(format!(
+                        "production \"{}\": a service cannot wait for agent units",
+                        p.name
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    let mut productions = order(productions, &mut problems);
+    // Services always build before agents.
+    productions.sort_by_key(|p| matches!(p.kind, Kind::Agent(_)));
+
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let plan = Plan {
+        file: input.file.to_path_buf(),
+        scope: input.scope.to_path_buf(),
+        env: base_env,
+        houses,
+        productions,
+        spawn_every_ms,
+    };
+    Ok((plan, resolved))
+}
