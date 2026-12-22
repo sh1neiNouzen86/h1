@@ -33,6 +33,10 @@ fn until(mux: &mut Mux, rx: &Receiver<MuxMsg>, done: impl Fn(&mut Mux) -> bool) 
         assert!(Instant::now() < end, "timed out; events: {:?}", mux.events);
         if let Ok(m) = rx.recv_timeout(Duration::from_millis(50)) {
             mux.handle(m);
+            // A flood arrives in thousands of pieces; take what is waiting.
+            for m in rx.try_iter().take(512) {
+                mux.handle(m);
+            }
         }
         mux.tick();
     }
