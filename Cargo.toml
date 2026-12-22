@@ -7,6 +7,9 @@ license = "MIT"
 description = "One runtime per scope: environment, terminals, services and agent units from one battle plan"
 publish = false
 
+[workspace]
+members = ["crates/h1-vec"]
+
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.3"
@@ -29,3 +32,6 @@ lto = "thin"
 [profile.dev.package.libghostty-vt-sys]
 opt-level = 3
 debug = false
+
+[profile.dev.package.h1-vec]
+opt-level = 3
