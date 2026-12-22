@@ -80,6 +80,7 @@ fn auth_required(path: &str) -> bool {
         || path == "/canvas.js"
         || path == "/canvas_mirror.js"
         || path == "/canvas_interact.js"
+        || path == "/canvas_view_switch.js"
         || path == "/canvas_links.js"
 }
 
@@ -127,6 +128,10 @@ fn static_route(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/canvas_interact.js" => Some((
             "text/javascript; charset=utf-8",
             CANVAS_INTERACT_JS.as_bytes(),
+        )),
+        "/canvas_view_switch.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_str!("canvas_view_switch.js").as_bytes(),
         )),
         _ => None,
     }
@@ -683,5 +688,16 @@ mod tests {
         assert_eq!(screen_route_name("/v1/screen/%zz"), None);
         let state = DaemonState::new(std::path::PathBuf::from("/tmp/h1-screen-test.sock"));
         assert!(state.screen_json("no-such-unit").is_none());
+    }
+
+    #[test]
+    fn view_switch_module_is_served_and_auth_gated() {
+        assert!(auth_required("/canvas_view_switch.js"));
+        let (ct, body) = static_route("/canvas_view_switch.js").expect("served");
+        assert_eq!(ct, "text/javascript; charset=utf-8");
+        let js = String::from_utf8_lossy(body);
+        assert!(js.contains("mountRts"));
+        let html = String::from_utf8_lossy(CANVAS_HTML.as_bytes());
+        assert!(html.contains("/canvas_view_switch.js"));
     }
 }
