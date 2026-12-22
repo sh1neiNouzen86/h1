@@ -1,13 +1,20 @@
 mod codec;
+mod frame;
 mod kernels;
 mod search;
+mod state;
+mod store;
+mod writer;
+
 pub use codec::*;
 
-use search::{CHUNK, Chunk, Live, Segment, Snapshot, Tails};
+use frame::HeadRow;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, RwLock};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,6 +66,19 @@ pub struct Stats {
     pub rows_written: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Damage {
+    pub file: String,
+    pub offset: u64,
+    pub what: String,
+}
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Fault {
+    pub after: std::sync::atomic::AtomicU64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub dim: usize,
@@ -68,6 +88,8 @@ pub struct Options {
     pub group_wait: Duration,
     pub file_bytes: u64,
     pub seed: u64,
+    #[doc(hidden)]
+    pub fault: Option<Arc<Fault>>,
 }
 
 impl Options {
@@ -80,6 +102,7 @@ impl Options {
             group_wait: Duration::from_secs(1),
             file_bytes: 64 * 1024 * 1024,
             seed: 1,
+            fault: None,
         }
     }
 }
@@ -88,6 +111,10 @@ impl Options {
 pub enum Error {
     BadVector(&'static str),
     Io(std::io::Error),
+    Locked,
+    Mismatch(String),
+    Closed,
+    Damaged(Damage),
 }
 
 impl std::fmt::Display for Error {
@@ -95,6 +122,10 @@ impl std::fmt::Display for Error {
         match self {
             Self::BadVector(s) => f.write_str(s),
             Self::Io(e) => std::fmt::Display::fmt(e, f),
+            Self::Locked => f.write_str("store is locked"),
+            Self::Mismatch(s) => write!(f, "mismatch: {s}"),
+            Self::Closed => f.write_str("store is closed"),
+            Self::Damaged(d) => write!(f, "damaged {} at {}: {}", d.file, d.offset, d.what),
         }
     }
 }
@@ -107,201 +138,148 @@ impl From<std::io::Error> for Error {
     }
 }
 
-struct MemTails(RwLock<Vec<u8>>);
-
-impl Tails for MemTails {
-    fn read(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
-        let data = self.0.read().unwrap();
-        let start = offset as usize;
-        let end = start + out.len();
-        if end > data.len() {
-            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
-        }
-        out.copy_from_slice(&data[start..end]);
-        Ok(())
-    }
-}
-
-struct Inner {
-    chunks: Vec<(Arc<Chunk>, Arc<Live>)>,
-    segments: Vec<Arc<Segment>>,
-    index: HashMap<u64, (usize, usize)>,
-    live: u64,
-    dead: u64,
-    bytes_written: u64,
-    rows_written: u64,
-}
-
 pub struct Store {
     codec: Codec,
-    centroid: Centroid,
-    tails: Arc<MemTails>,
-    inner: Mutex<Inner>,
+    shared: Arc<writer::Shared>,
+    tx: Option<SyncSender<writer::Msg>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Store {
-    pub fn in_memory(options: Options) -> Result<Store, Error> {
+    pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<Store, Error> {
         if options.dim == 0 {
             return Err(Error::BadVector("zero dimension"));
         }
-        let codec = Codec::new(options.dim, options.bits, options.seed);
-        let centroid = codec.zero_centroid();
-        let tails = Arc::new(MemTails(RwLock::new(Vec::new())));
-        let segment = Segment {
-            centroid: centroid.clone(),
-            tails: tails.clone() as Arc<dyn Tails>,
-        };
+        let dir = dir.as_ref();
+        let opened = store::open(dir, &options)?;
+        let codec = opened.codec.clone();
+        let (shared, tx, thread) = writer::spawn(opened, dir.to_path_buf(), &options);
         Ok(Self {
             codec,
-            centroid,
-            tails,
-            inner: Mutex::new(Inner {
-                chunks: Vec::new(),
-                segments: vec![Arc::new(segment)],
-                index: HashMap::new(),
-                live: 0,
-                dead: 0,
-                bytes_written: 0,
-                rows_written: 0,
-            }),
+            shared,
+            tx: Some(tx),
+            thread: Some(thread),
         })
     }
 
-    fn row_bytes(&self) -> u64 {
-        (56 + self.codec.d / 8 + self.codec.bits.extra_len(self.codec.d)) as u64
+    fn tx(&self) -> Result<&SyncSender<writer::Msg>, Error> {
+        self.tx.as_ref().ok_or(Error::Closed)
     }
 
     pub fn put(&self, rows: &[Row<'_>]) -> Result<Written, Error> {
-        let mut codes = Vec::with_capacity(rows.len());
+        let centroid = self.codec.zero_centroid();
+        let mut pending = Vec::with_capacity(rows.len());
         for row in rows {
             let x = self
                 .codec
                 .normalize(&row.vector)
                 .map_err(Error::BadVector)?;
-            codes.push(self.codec.encode(&x, &self.centroid));
+            let code = self.codec.encode(&x, &centroid);
+            pending.push(writer::Pending {
+                row: HeadRow {
+                    key: row.key,
+                    hash: row.hash,
+                    at: row.at,
+                    time: row.time,
+                    tags: row.tags,
+                    f1: code.f1,
+                    e1: code.e1,
+                    f5: code.f5,
+                    cx: code.cx,
+                    bits: code.bits,
+                },
+                extra: code.extra,
+            });
         }
-        let extra_len = self.codec.bits.extra_len(self.codec.d);
-        let stride = search::stride(self.codec.d);
-        let mut inner = self.inner.lock().unwrap();
-        let mut accepted = 0u64;
-        for (row, code) in rows.iter().zip(codes) {
-            if let Some(&(ci, ri)) = inner.index.get(&row.key) {
-                if inner.chunks[ci].0.hashes[ri] == row.hash {
-                    continue;
-                }
-                let live = Arc::make_mut(&mut inner.chunks[ci].1);
-                live.alive[ri / 64] &= !(1u64 << (ri % 64));
-                inner.live -= 1;
-                inner.dead += 1;
-            }
-            if inner
-                .chunks
-                .last()
-                .is_none_or(|(c, _)| c.keys.len() >= CHUNK)
-            {
-                let offset = self.tails.0.read().unwrap().len() as u64;
-                let chunk = Chunk {
-                    seg: 0,
-                    bits: Vec::new(),
-                    keys: Vec::new(),
-                    hashes: Vec::new(),
-                    at: Vec::new(),
-                    time: Vec::new(),
-                    f1: Vec::new(),
-                    e1: Vec::new(),
-                    f5: Vec::new(),
-                    cx: Vec::new(),
-                    runs: if extra_len > 0 {
-                        vec![(0, offset)]
-                    } else {
-                        Vec::new()
-                    },
-                };
-                let live = Live {
-                    alive: [0; 16],
-                    tags: Vec::new(),
-                };
-                inner.chunks.push((Arc::new(chunk), Arc::new(live)));
-            }
-            let ci = inner.chunks.len() - 1;
-            let ri = inner.chunks[ci].0.keys.len();
-            {
-                let chunk = Arc::make_mut(&mut inner.chunks[ci].0);
-                chunk.bits.extend_from_slice(&code.bits);
-                chunk.bits.resize((ri + 1) * stride, 0);
-                chunk.keys.push(row.key);
-                chunk.hashes.push(row.hash);
-                chunk.at.push(row.at);
-                chunk.time.push(row.time);
-                chunk.f1.push(code.f1);
-                chunk.e1.push(code.e1);
-                chunk.f5.push(code.f5);
-                chunk.cx.push(code.cx);
-            }
-            {
-                let live = Arc::make_mut(&mut inner.chunks[ci].1);
-                live.alive[ri / 64] |= 1u64 << (ri % 64);
-                live.tags.push(row.tags);
-            }
-            if extra_len > 0 {
-                self.tails.0.write().unwrap().extend_from_slice(&code.extra);
-            }
-            inner.index.insert(row.key, (ci, ri));
-            inner.live += 1;
-            accepted += 1;
-        }
-        let written = Written {
-            rows: accepted,
-            bytes: accepted * self.row_bytes(),
+        let (reply_tx, reply_rx) = sync_channel(1);
+        self.tx()?
+            .send(writer::Msg::Put(pending, reply_tx))
+            .map_err(|_| Error::Closed)?;
+        let count = reply_rx.recv().map_err(|_| Error::Closed)??;
+        let row_bytes = (56 + self.codec.d / 8 + self.codec.bits.extra_len(self.codec.d)) as u64;
+        Ok(Written {
+            rows: count,
+            bytes: count * row_bytes,
+        })
+    }
+
+    pub fn flush(&self) -> Result<Written, Error> {
+        let (reply_tx, reply_rx) = sync_channel(1);
+        self.tx()?
+            .send(writer::Msg::Flush(reply_tx))
+            .map_err(|_| Error::Closed)?;
+        reply_rx.recv().map_err(|_| Error::Closed)?
+    }
+
+    pub fn verify(&self) -> Result<(), Damage> {
+        let closed = || Damage {
+            file: String::new(),
+            offset: 0,
+            what: "store is closed".to_string(),
         };
-        inner.rows_written += written.rows;
-        inner.bytes_written += written.bytes;
-        Ok(written)
+        let (reply_tx, reply_rx) = sync_channel(1);
+        let tx = self.tx.as_ref().ok_or_else(closed)?;
+        tx.send(writer::Msg::Verify(reply_tx))
+            .map_err(|_| closed())?;
+        reply_rx.recv().map_err(|_| closed())?
     }
 
     pub fn search(&self, vector: &[f32], filter: &Filter, k: usize) -> Result<Vec<Hit>, Error> {
-        let snap = {
-            let inner = self.inner.lock().unwrap();
-            Snapshot {
-                chunks: inner.chunks.clone(),
-                segments: inner.segments.clone(),
-            }
-        };
+        let snap = self.shared.snapshot.lock().unwrap().clone();
         search::search(&self.codec, &snap, vector, filter, k)
     }
 
+    pub fn get(&self, key: u64) -> Result<Option<Row<'static>>, Error> {
+        let index = self.shared.index.read().unwrap();
+        let Some((ci, ri)) = index.get(&key).copied() else {
+            return Ok(None);
+        };
+        let snap = self.shared.snapshot.lock().unwrap().clone();
+        drop(index);
+        let Some((chunk, live)) = snap.chunks.get(ci) else {
+            return Ok(None);
+        };
+        if ri >= chunk.keys.len()
+            || chunk.keys[ri] != key
+            || live.alive[ri / 64] >> (ri % 64) & 1 == 0
+        {
+            return Ok(None);
+        }
+        let Some(segment) = snap.segments.get(chunk.seg) else {
+            return Ok(None);
+        };
+        let extra_len = self.codec.bits.extra_len(self.codec.d);
+        let mut extra = vec![0u8; extra_len];
+        if extra_len > 0 {
+            segment
+                .tails
+                .read(search::extra_offset(chunk, ri, extra_len), &mut extra)?;
+        }
+        let stride = search::stride(self.codec.d);
+        let bits = &chunk.bits[ri * stride..ri * stride + self.codec.d / 64];
+        let vector = self
+            .codec
+            .decode(bits, &extra, chunk.f5[ri], &segment.centroid);
+        Ok(Some(Row {
+            key,
+            hash: chunk.hashes[ri],
+            at: chunk.at[ri],
+            time: chunk.time[ri],
+            tags: live.tags.get(ri).copied().unwrap_or([0; 4]),
+            vector: Cow::Owned(vector),
+        }))
+    }
+
     pub fn stats(&self) -> Stats {
-        let inner = self.inner.lock().unwrap();
-        let mut ram = (16 * self.codec.d) as u64;
-        ram += inner.chunks.capacity() as u64 * 16;
-        ram += inner.segments.capacity() as u64 * 8;
-        for seg in &inner.segments {
-            ram += (seg.centroid.c.capacity() + seg.centroid.rot.capacity()) as u64 * 4;
-        }
-        for (chunk, live) in &inner.chunks {
-            ram += chunk.bits.capacity() as u64 * 8;
-            ram += chunk.keys.capacity() as u64 * 8;
-            ram += chunk.hashes.capacity() as u64 * 8;
-            ram += chunk.at.capacity() as u64 * std::mem::size_of::<Ref>() as u64;
-            ram += chunk.time.capacity() as u64 * 4;
-            ram += (chunk.f1.capacity()
-                + chunk.e1.capacity()
-                + chunk.f5.capacity()
-                + chunk.cx.capacity()) as u64
-                * 4;
-            ram += chunk.runs.capacity() as u64 * 16;
-            ram += live.tags.capacity() as u64 * 8 + 128;
-        }
-        ram += self.tails.0.read().unwrap().capacity() as u64;
-        ram += inner.index.capacity() as u64
-            * (std::mem::size_of::<(u64, (usize, usize))>() as u64 + 1);
-        Stats {
-            rows: inner.live,
-            dead: inner.dead,
-            ram_bytes: ram,
-            disk_bytes: (inner.live + inner.dead) * self.row_bytes(),
-            bytes_written: inner.bytes_written,
-            rows_written: inner.rows_written,
+        *self.shared.stats.lock().unwrap()
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }

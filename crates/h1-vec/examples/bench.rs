@@ -1,5 +1,6 @@
 use h1_vec::{Bits, Filter, Options, Ref, Row, Store};
 use std::borrow::Cow;
+use std::io::Write as _;
 use std::time::Instant;
 
 struct Rng {
@@ -104,12 +105,110 @@ fn percentile(sorted_ms: &[f64], p: f64) -> f64 {
     sorted_ms[idx]
 }
 
+fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w[0] == name)
+        .map(|w| w[1].as_str())
+}
+
+fn add_mode(args: &[String]) -> ! {
+    let Some(dir) = arg_value(args, "--dir") else {
+        eprintln!("usage: bench add --dir D");
+        std::process::exit(2);
+    };
+    let store = match Store::open(dir, Options::new(768)) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("open failed: {e:?}");
+            std::process::exit(1);
+        }
+    };
+    let data = Data::new(768);
+    let mut next = store.stats().rows;
+    loop {
+        let batch: Vec<Row<'_>> = (next..next + 100)
+            .map(|i| Row {
+                key: i,
+                hash: i,
+                at: Ref::default(),
+                time: 0,
+                tags: [0; 4],
+                vector: Cow::Owned(data.vector(i as usize)),
+            })
+            .collect();
+        if let Err(e) = store.put(&batch).and_then(|_| store.flush()) {
+            eprintln!("write failed: {e:?}");
+            std::process::exit(1);
+        }
+        next += 100;
+        println!("confirmed {next}");
+        if std::io::stdout().flush().is_err() {
+            std::process::exit(1);
+        }
+    }
+}
+
+fn check_mode(args: &[String]) -> ! {
+    let (Some(dir), Some(confirmed)) = (
+        arg_value(args, "--dir"),
+        arg_value(args, "--confirmed").and_then(|v| v.parse::<u64>().ok()),
+    ) else {
+        eprintln!("usage: bench check --dir D --confirmed N");
+        std::process::exit(2);
+    };
+    let store = match Store::open(dir, Options::new(768)) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("open failed: {e:?}");
+            std::process::exit(1);
+        }
+    };
+    let data = Data::new(768);
+    let mut missing = 0u64;
+    let mut wrong = 0u64;
+    for key in 0..confirmed {
+        match store.get(key) {
+            Ok(Some(row)) => {
+                let dot: f32 = row
+                    .vector
+                    .iter()
+                    .zip(data.vector(key as usize))
+                    .map(|(a, b)| a * b)
+                    .sum();
+                if row.hash != key || dot < 0.9 {
+                    wrong += 1;
+                }
+            }
+            Ok(None) => missing += 1,
+            Err(_) => wrong += 1,
+        }
+    }
+    let verify = match store.verify() {
+        Ok(()) => "Ok".to_string(),
+        Err(d) => format!("{d:?}"),
+    };
+    println!(
+        "rows {} confirmed {} missing {} wrong {} verify {}",
+        store.stats().rows,
+        confirmed,
+        missing,
+        wrong,
+        verify
+    );
+    std::process::exit(if missing == 0 && wrong == 0 { 0 } else { 1 });
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("add") => add_mode(&args[1..]),
+        Some("check") => check_mode(&args[1..]),
+        _ => {}
+    }
     let mut rows = 50000usize;
     let mut dim = 768usize;
     let mut bits_n = 5usize;
     let mut queries_n = 100usize;
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         let value: usize = args
@@ -157,7 +256,9 @@ fn main() {
     }
     let mut options = Options::new(dim);
     options.bits = bits;
-    let store = Store::in_memory(options).unwrap();
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/bench-store");
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir, options).unwrap();
     let mut put_time = std::time::Duration::ZERO;
     let mut start = 0;
     while start < rows {
@@ -177,6 +278,7 @@ fn main() {
         put_time += t.elapsed();
         start = end;
     }
+    store.flush().unwrap();
     let filter = Filter::default();
     for q in &queries {
         store.search(q, &filter, 10).unwrap();
@@ -218,4 +320,6 @@ fn main() {
         stats.disk_bytes / rows.max(1) as u64,
         formula
     );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
