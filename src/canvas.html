@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>h1 battlefield</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #d6d9de;
+    font: 13px system-ui, sans-serif; }
+  #field { position: absolute; inset: 0; cursor: grab;
+    background-image: radial-gradient(#1c2129 1px, transparent 1px); background-size: 28px 28px; }
+  #world { position: absolute; transform-origin: 0 0; }
+  .label { position: absolute; font-size: 22px; font-weight: 600; color: #8f98a6; white-space: nowrap; }
+  .tile { position: absolute; background: #101317; border: 2px solid #2b323d; border-radius: 6px; overflow: hidden; }
+  .tile header { display: flex; gap: 10px; padding: 4px 8px; background: #181d24; cursor: move;
+    font-weight: 600; white-space: nowrap; }
+  .tile header span:last-child { margin-left: auto; }
+  .tile pre { margin: 0; padding: 4px 6px; overflow: hidden; color: #c9cdd3;
+    font: 11px/13px "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; }
+  .tile.running, .tile.healthy { border-color: #2f9e5b; }
+  .tile.starting, .tile.unhealthy { border-color: #c99a2e; }
+  .tile.done { border-color: #3b82c4; }
+  .tile.kia, .tile.failed { border-color: #d64545; }
+  .tile.kia pre, .tile.failed pre, .tile.exited pre { opacity: .35; }
+  .tile.focus { box-shadow: 0 0 0 3px #e8e8e8; }
+  .banner { position: absolute; left: 0; right: 0; top: 45%; text-align: center; font-size: 26px;
+    font-weight: 700; padding: 6px; background: #d64545e0; color: #fff; }
+  .tile.done .banner { background: #2563a8e0; }
+  #bar { position: fixed; left: 0; right: 0; top: 0; display: flex; gap: 22px; padding: 8px 14px;
+    background: #11151bee; border-bottom: 1px solid #252b35; align-items: center; }
+  #bar b { color: #fff; }
+  #bar button { margin-left: auto; background: #222936; color: #d6d9de; border: 1px solid #39424f;
+    border-radius: 4px; padding: 3px 14px; cursor: pointer; }
+  #log { position: fixed; left: 10px; bottom: 10px; max-width: 640px; padding: 8px 12px; background: #11151bee;
+    border: 1px solid #252b35; border-radius: 6px; font: 12px/17px monospace; }
+  #log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log .killed, #log .kia { color: #ff8080; }
+  #log .done, #log .healthy { color: #7fd69c; }
+</style>
+</head>
+<body>
+<div id="field"><div id="world"></div></div>
+<div id="bar"><b>h1</b><span id="scope"></span><span id="counts"></span><span id="houses"></span>
+  <button id="fit">fit (F)</button></div>
+<div id="log"></div>
+<script>
+"use strict";
+const token = new URLSearchParams(location.hash.slice(1)).get("t") || sessionStorage.getItem("h1t") || "";
+sessionStorage.setItem("h1t", token);
+const $ = id => document.getElementById(id);
+const field = $("field"), world = $("world");
+const CW = 6.62, LH = 13, HEAD = 26, GAP = 26;
+const tiles = new Map(), known = {}, labels = new Map(), events = [];
+let view = { x: 20, y: 60, z: 1 }, touched = false, focus = null, since = 0, lastCount = 0;
+
+async function api(path, body) {
+  const r = await fetch("/v1/" + path, { method: "POST", body: JSON.stringify(body),
+    headers: { "x-h1-token": token, "content-type": "application/json" } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error);
+  return j;
+}
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const apply = () => world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.z})`;
+
+function screenHtml(rows) {
+  return rows.map(runs => runs.map(r => {
+    let css = "";
+    if (r.f) css += `color:${r.f};`;
+    if (r.b) css += `background:${r.b};`;
+    if (r.bold) css += "font-weight:700;";
+    return css ? `<span style="${css}">${esc(r.t)}</span>` : esc(r.t);
+  }).join("")).join("\n");
+}
+
+function makeTile(p) {
+  const el = document.createElement("div");
+  el.className = "tile";
+  el.innerHTML = "<header><span></span><span></span><span></span></header><pre></pre>";
+  world.appendChild(el);
+  const t = { el, moved: null, p };
+  el.addEventListener("pointerdown", e => {
+    e.stopPropagation();
+    focus = p.id;
+    for (const o of tiles.values()) o.el.classList.toggle("focus", o === t);
+    if (!e.target.closest("header")) return;
+    const sx = e.clientX, sy = e.clientY, ox = el.offsetLeft, oy = el.offsetTop;
+    const move = m => {
+      t.moved = [ox + (m.clientX - sx) / view.z, oy + (m.clientY - sy) / view.z];
+      el.style.left = t.moved[0] + "px"; el.style.top = t.moved[1] + "px";
+    };
+    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+    addEventListener("pointermove", move); addEventListener("pointerup", up);
+  });
+  tiles.set(p.id, t);
+  return t;
+}
+
+/* What a tile shows: the plan's view of it first, then the process's. */
+function status(p, run) {
+  const svc = run && run.services.find(s => s.pane === p.id);
+  if (p.note.startsWith("KIA")) return ["kia", p.note];
+  if (p.note.startsWith("done")) return ["done", "done"];
+  if (svc) return [svc.state, svc.state];
+  if (p.exit === null) return ["running", "running"];
+  return [p.exit === 0 ? "exited" : "failed", `exit ${p.exit}`];
+}
+
+/* One column per production, one row per unit, later generations to the right. */
+function layout(panes, run) {
+  const order = run ? run.order : [];
+  const groups = new Map();
+  for (const p of panes) {
+    const g = p.tag.production || "shells";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(p);
+  }
+  const names = [...groups.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  let x = 0, serviceY = 0, serviceX = null;
+  for (const name of names) {
+    const list = groups.get(name);
+    const isService = list[0].tag.kind === "service";
+    const w = Math.max(...list.map(p => p.cols * CW + 16)), h = Math.max(...list.map(p => p.rows * LH + HEAD + 10));
+    const gens = new Map();
+    let cx = x, cy = 0;
+    if (isService) { if (serviceX === null) { serviceX = x; x += w + GAP * 2; } cx = serviceX; cy = serviceY; }
+    let label = labels.get(name);
+    if (!label) { label = document.createElement("div"); label.className = "label"; world.appendChild(label); labels.set(name, label); }
+    label.textContent = name; label.style.left = cx + "px"; label.style.top = cy + "px";
+    const rows = [...new Set(list.map(p => p.tag.index || (p.tag.kind === "shell" ? p.id : 0)))].sort((a, b) => a - b);
+    let widest = 1, tallest = 0;
+    for (const p of list) {
+      const row = rows.indexOf(p.tag.index || (p.tag.kind === "shell" ? p.id : 0));
+      const col = gens.get(row) || 0;
+      gens.set(row, col + 1);
+      widest = Math.max(widest, col + 1);
+      tallest = Math.max(tallest, row + 1);
+      const t = tiles.get(p.id);
+      const [tx, ty] = t.moved || [cx + col * (w + 8), cy + 36 + row * (h + GAP)];
+      t.el.style.left = tx + "px"; t.el.style.top = ty + "px";
+      t.el.style.width = w + "px"; t.el.style.height = h + "px";
+    }
+    if (isService) serviceY += 36 + tallest * (h + GAP) + GAP;
+    else x += widest * (w + 8) + GAP * 2;
+  }
+  for (const [name, l] of labels) if (!groups.has(name)) { l.remove(); labels.delete(name); }
+}
+
+function fit() {
+  if (!tiles.size) return;
+  let w = 1, h = 1;
+  for (const { el } of tiles.values()) {
+    w = Math.max(w, el.offsetLeft + el.offsetWidth);
+    h = Math.max(h, el.offsetTop + el.offsetHeight);
+  }
+  view.z = Math.min(1.2, (innerWidth - 40) / w, (innerHeight - 90) / h);
+  view.x = 20; view.y = 60; apply();
+}
+
+function bar(s) {
+  $("scope").textContent = s.scope + (s.run ? "  ·  " + s.run.file.split("/").pop() : "");
+  const live = s.panes.filter(p => p.exit === null).length;
+  const kia = s.run ? s.run.kia : s.panes.filter(p => p.note.startsWith("KIA")).length;
+  let text = `<b>${live}</b> live terminals · <b>${kia}</b> KIA`;
+  if (s.run) {
+    const ok = s.run.services.filter(x => x.state === "healthy").length;
+    const n = st => s.run.units.filter(u => u.state === st).length;
+    text = `services <b>${ok}/${s.run.services.length}</b> healthy · units <b>${n("running")}</b> running, ` +
+      `<b>${n("waiting")}</b> waiting, <b>${n("done")}</b> done, <b>${n("failed")}</b> failed · ` + text;
+    $("houses").innerHTML = s.run.houses.map(h =>
+      `${esc(h.name)} <b>${h.busy}/${h.slots}</b>${h.down ? ' <span style="color:#ff8080">down</span>' : ""}`).join(" · ");
+  }
+  $("counts").innerHTML = text;
+}
+
+async function poll() {
+  try {
+    const s = await api("state", { known, screens: true, since });
+    const seen = new Set();
+    for (const p of s.panes) {
+      seen.add(p.id);
+      const t = tiles.get(p.id) || makeTile(p);
+      t.p = p;
+      const [cls, label] = status(p, s.run);
+      t.el.className = "tile " + cls + (focus === p.id ? " focus" : "");
+      const [a, b, c] = t.el.querySelectorAll("header span");
+      a.textContent = p.name; b.textContent = p.tag.house || p.command || "";
+      c.textContent = p.exit === null && cls === "running" ? `running · quiet ${p.quiet}s` : cls;
+      if (p.screen) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[p.id] = p.rev; }
+      let banner = t.el.querySelector(".banner");
+      if (cls === "kia" || cls === "done" || (cls === "failed" && p.exit !== null)) {
+        if (!banner) { banner = document.createElement("div"); banner.className = "banner"; t.el.appendChild(banner); }
+        banner.textContent = label;
+      } else if (banner) banner.remove();
+    }
+    for (const [id, t] of tiles) if (!seen.has(id)) { t.el.remove(); tiles.delete(id); delete known[id]; }
+    layout(s.panes, s.run);
+    bar(s);
+    for (const e of s.events) { events.push(e); since = e.seq; }
+    events.splice(0, events.length - 12);
+    $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">` +
+      `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ${esc(e.detail.slice(0, 90))}</div>`).join("");
+    if (!touched && tiles.size !== lastCount) { lastCount = tiles.size; fit(); }
+  } catch (e) {
+    $("counts").textContent = "daemon not reachable: " + e.message;
+  }
+  setTimeout(poll, 500);
+}
+
+field.addEventListener("pointerdown", e => {
+  focus = null;
+  for (const o of tiles.values()) o.el.classList.remove("focus");
+  const sx = e.clientX - view.x, sy = e.clientY - view.y;
+  const move = m => { touched = true; view.x = m.clientX - sx; view.y = m.clientY - sy; apply(); };
+  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+});
+field.addEventListener("wheel", e => {
+  e.preventDefault(); touched = true;
+  const z = Math.min(3, Math.max(.05, view.z * Math.exp(-e.deltaY * .0012)));
+  view.x = e.clientX - (e.clientX - view.x) * z / view.z;
+  view.y = e.clientY - (e.clientY - view.y) * z / view.z;
+  view.z = z; apply();
+}, { passive: false });
+$("fit").onclick = () => { touched = false; for (const t of tiles.values()) t.moved = null; lastCount = 0; };
+addEventListener("resize", () => { if (!touched) fit(); });
+
+/* Keys go to the focused terminal. */
+addEventListener("keydown", e => {
+  if (focus === null) { if (e.key === "f") $("fit").onclick(); return; }
+  if (e.metaKey) return;
+  const named = { Enter: "\r", Tab: "\t", Escape: "\x1b", Backspace: "\x7f", ArrowUp: "\x1b[A",
+    ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D" };
+  let data = named[e.key];
+  if (!data && e.key.length === 1) data = e.ctrlKey ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31) : e.key;
+  const t = tiles.get(focus);
+  if (!data || !t) return;
+  e.preventDefault();
+  api("send", { name: t.p.name, text: data }).catch(() => {});
+});
+apply();
+poll();
+</script>
+</body>
+</html>

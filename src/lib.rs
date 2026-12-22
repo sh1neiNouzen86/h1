@@ -2,5 +2,8 @@
 //! productions, agent units.
 
 pub mod bp;
+pub mod client;
+pub mod daemon;
 pub mod env;
+pub mod mux;
 pub mod scope;

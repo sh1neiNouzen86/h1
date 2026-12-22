@@ -1,0 +1,443 @@
+//! Layer 2: the terminal multiplexer. Every hosted process gets a PTY this
+//! owns, and a libghostty-vt terminal that holds its screen.
+//!
+//! The mux lives on one thread. Reader and waiter threads only send messages
+//! to the owner, which hands them back through [`Mux::handle`].
+
+use crate::env::Vars;
+use libghostty_vt::{RenderState, Terminal, TerminalOptions, render};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const SCROLLBACK_BYTES: usize = 200_000;
+const EVENTS_KEPT: usize = 500;
+const DEAD_PANES_KEPT: usize = 60;
+const KILL_GRACE: Duration = Duration::from_secs(3);
+
+pub enum MuxMsg {
+    Output(u64, Vec<u8>),
+    Exit(u64, i32),
+}
+
+pub type Sink = Arc<dyn Fn(MuxMsg) + Send + Sync>;
+
+/// Where a pane sits in a battle plan.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Tag {
+    /// `service`, `agent` or `shell`.
+    pub kind: String,
+    pub production: String,
+    pub index: usize,
+    pub generation: u32,
+    pub house: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpawnSpec {
+    pub name: String,
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    /// The whole environment of the child.
+    pub env: Vars,
+    pub cols: u16,
+    pub rows: u16,
+    #[serde(default)]
+    pub tag: Tag,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: u64,
+    pub at_ms: u64,
+    pub kind: String,
+    pub pane: String,
+    pub detail: String,
+}
+
+/// A run of cells that share a style.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Run {
+    pub t: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+}
+
+pub struct Pane {
+    pub id: u64,
+    pub name: String,
+    pub argv: Vec<String>,
+    pub tag: Tag,
+    pub cols: u16,
+    pub rows: u16,
+    pub pid: Option<u32>,
+    pub exit: Option<i32>,
+    /// Why it was killed, or what became of it.
+    pub note: String,
+    /// Bumped on every screen change.
+    pub rev: u64,
+    pub started: Instant,
+    last_change: Instant,
+    screen_hash: u64,
+    kill_at: Option<Instant>,
+    terminal: Terminal<'static, 'static>,
+    render: RenderState<'static>,
+    replies: Rc<RefCell<Vec<u8>>>,
+    input: Sender<Vec<u8>>,
+    _master: Box<dyn MasterPty + Send>,
+}
+
+impl Pane {
+    pub fn alive(&self) -> bool {
+        self.exit.is_none()
+    }
+
+    /// How long the screen has not changed.
+    pub fn quiet(&self) -> Duration {
+        self.last_change.elapsed()
+    }
+
+    /// The visible screen, one list of styled runs per row.
+    pub fn styled(&mut self) -> Vec<Vec<Run>> {
+        self.try_styled().unwrap_or_default()
+    }
+
+    fn try_styled(&mut self) -> libghostty_vt::error::Result<Vec<Vec<Run>>> {
+        let snapshot = self.render.update(&self.terminal)?;
+        let mut rows = render::RowIterator::new()?;
+        let mut cells = render::CellIterator::new()?;
+        let mut row_iter = rows.update(&snapshot)?;
+        let mut out = Vec::new();
+        let hex = |c: libghostty_vt::style::RgbColor| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        let mut text = String::new();
+        while let Some(row) = row_iter.next() {
+            let mut runs: Vec<Run> = Vec::new();
+            let mut cell_iter = cells.update(row)?;
+            while let Some(cell) = cell_iter.next() {
+                text.clear();
+                if cell.graphemes_len()? > 0 {
+                    cell.graphemes_utf8(&mut text)?;
+                } else {
+                    text.push(' ');
+                }
+                let mut f = cell.fg_color()?.map(hex);
+                let mut b = cell.bg_color()?.map(hex);
+                let mut bold = false;
+                if cell.has_styling()? {
+                    let style = cell.style()?;
+                    bold = style.bold;
+                    if style.inverse {
+                        let (nf, nb) = (
+                            b.take().unwrap_or_else(|| "#101014".into()),
+                            f.take().unwrap_or_else(|| "#d0d0d0".into()),
+                        );
+                        f = Some(nf);
+                        b = Some(nb);
+                    }
+                }
+                match runs.last_mut() {
+                    Some(r) if r.f == f && r.b == b && r.bold == bold => r.t.push_str(&text),
+                    _ => runs.push(Run {
+                        t: text.clone(),
+                        f,
+                        b,
+                        bold,
+                    }),
+                }
+            }
+            if let Some(last) = runs.last_mut()
+                && last.b.is_none()
+            {
+                last.t.truncate(last.t.trim_end().len());
+            }
+            out.push(runs);
+        }
+        Ok(out)
+    }
+
+    /// The visible screen as plain text, without trailing blank lines.
+    pub fn text(&mut self) -> String {
+        let mut lines: Vec<String> = self
+            .styled()
+            .iter()
+            .map(|row| {
+                let line: String = row.iter().map(|r| r.t.as_str()).collect();
+                line.trim_end().to_owned()
+            })
+            .collect();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
+}
+
+pub struct Mux {
+    pub panes: Vec<Pane>,
+    pub events: VecDeque<Event>,
+    seq: u64,
+    next_id: u64,
+    sink: Sink,
+}
+
+/// Signal a child and everything in its session.
+fn signal(pid: u32, hard: bool) {
+    #[cfg(unix)]
+    unsafe {
+        let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
+        libc::killpg(pid as libc::pid_t, sig);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = hard;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .status();
+    }
+}
+
+impl Mux {
+    pub fn new(sink: Sink) -> Mux {
+        Mux {
+            panes: Vec::new(),
+            events: VecDeque::new(),
+            seq: 0,
+            next_id: 1,
+            sink,
+        }
+    }
+
+    pub fn event(&mut self, kind: &str, pane: &str, detail: impl Into<String>) {
+        self.seq += 1;
+        self.events.push_back(Event {
+            seq: self.seq,
+            at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            kind: kind.into(),
+            pane: pane.into(),
+            detail: detail.into(),
+        });
+        while self.events.len() > EVENTS_KEPT {
+            self.events.pop_front();
+        }
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Pane> {
+        self.panes.iter().find(|p| p.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Pane> {
+        self.panes.iter_mut().find(|p| p.id == id)
+    }
+
+    /// The newest pane with this name.
+    pub fn named(&mut self, name: &str) -> Option<&mut Pane> {
+        self.panes.iter_mut().rev().find(|p| p.name == name)
+    }
+
+    pub fn spawn(&mut self, spec: SpawnSpec) -> Result<u64, String> {
+        let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", spec.name);
+        let Some(program) = spec.argv.first() else {
+            return Err(fail(&"no command"));
+        };
+        if self.panes.iter().any(|p| p.name == spec.name && p.alive()) {
+            return Err(fail(&"a pane with this name is already running"));
+        }
+        let (cols, rows) = (spec.cols.clamp(20, 500), spec.rows.clamp(5, 200));
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                cols,
+                rows,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| fail(&e))?;
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(&spec.argv[1..]);
+        cmd.cwd(&spec.cwd);
+        cmd.env_clear();
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+
+        let mut terminal = Terminal::new(TerminalOptions {
+            cols,
+            rows,
+            max_scrollback: SCROLLBACK_BYTES,
+        })
+        .map_err(|e| fail(&e))?;
+        // Programs ask the terminal questions; the answers go back to them.
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let sink_replies = replies.clone();
+        terminal
+            .on_pty_write(move |_, data| sink_replies.borrow_mut().extend_from_slice(data))
+            .map_err(|e| fail(&e))?;
+        let render = RenderState::new().map_err(|e| fail(&e))?;
+
+        let mut reader = pair.master.try_clone_reader().map_err(|e| fail(&e))?;
+        let mut writer = pair.master.take_writer().map_err(|e| fail(&e))?;
+        let mut child = pair.slave.spawn_command(cmd).map_err(|e| fail(&e))?;
+        drop(pair.slave);
+        let pid = child.process_id();
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let sink = self.sink.clone();
+        let (drained_tx, drained) = channel::<()>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink(MuxMsg::Output(id, buf[..n].to_vec()));
+            }
+            let _ = drained_tx.send(());
+        });
+        let sink = self.sink.clone();
+        std::thread::spawn(move || {
+            let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+            // Let the last output arrive first; a grandchild may keep the PTY.
+            let _ = drained.recv_timeout(Duration::from_millis(500));
+            sink(MuxMsg::Exit(id, code));
+        });
+        let (input, queued) = channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for data in queued {
+                if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let now = Instant::now();
+        self.event("spawned", &spec.name, spec.argv.join(" "));
+        self.panes.push(Pane {
+            id,
+            name: spec.name,
+            argv: spec.argv,
+            tag: spec.tag,
+            cols,
+            rows,
+            pid,
+            exit: None,
+            note: String::new(),
+            rev: 1,
+            started: now,
+            last_change: now,
+            screen_hash: 0,
+            kill_at: None,
+            terminal,
+            render,
+            replies,
+            input,
+            _master: pair.master,
+        });
+        self.prune();
+        Ok(id)
+    }
+
+    fn prune(&mut self) {
+        let dead = self.panes.iter().filter(|p| !p.alive()).count();
+        let mut drop = dead.saturating_sub(DEAD_PANES_KEPT);
+        self.panes.retain(|p| {
+            let goes = !p.alive() && drop > 0;
+            drop -= usize::from(goes);
+            !goes
+        });
+    }
+
+    pub fn handle(&mut self, msg: MuxMsg) {
+        match msg {
+            MuxMsg::Output(id, data) => {
+                let Some(pane) = self.get_mut(id) else { return };
+                pane.terminal.vt_write(&data);
+                let replies = std::mem::take(&mut *pane.replies.borrow_mut());
+                if !replies.is_empty() {
+                    let _ = pane.input.send(replies);
+                }
+                pane.rev += 1;
+                let text = pane.text();
+                let hash = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+                });
+                if hash != pane.screen_hash {
+                    pane.screen_hash = hash;
+                    pane.last_change = Instant::now();
+                }
+            }
+            MuxMsg::Exit(id, code) => {
+                let Some(pane) = self.get_mut(id) else { return };
+                pane.exit = Some(code);
+                pane.kill_at = None;
+                pane.rev += 1;
+                let name = pane.name.clone();
+                let note = pane.note.clone();
+                let detail = if note.is_empty() {
+                    format!("code {code}")
+                } else {
+                    note
+                };
+                self.event("exited", &name, detail);
+            }
+        }
+    }
+
+    pub fn send(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        match self.named(name) {
+            Some(p) if p.alive() => p.input.send(data.to_vec()).map_err(|e| e.to_string()),
+            Some(_) => Err(format!("{name} has exited")),
+            None => Err(format!("no pane named {name}")),
+        }
+    }
+
+    /// Ask a pane to stop; `tick` forces it if it does not.
+    pub fn kill(&mut self, id: u64, why: &str) {
+        let Some(pane) = self.get_mut(id) else { return };
+        if !pane.alive() || pane.kill_at.is_some() {
+            return;
+        }
+        pane.note = why.to_owned();
+        pane.kill_at = Some(Instant::now() + KILL_GRACE);
+        pane.rev += 1;
+        let (pid, name) = (pane.pid, pane.name.clone());
+        if let Some(pid) = pid {
+            signal(pid, false);
+        }
+        self.event("killed", &name, why);
+    }
+
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        for pane in &mut self.panes {
+            if pane.kill_at.is_some_and(|t| now >= t) {
+                pane.kill_at = Some(now + KILL_GRACE);
+                if let Some(pid) = pane.pid {
+                    signal(pid, true);
+                }
+            }
+        }
+    }
+
+    pub fn kill_all(&mut self) {
+        let ids: Vec<u64> = self.panes.iter().filter(|p| p.alive()).map(|p| p.id).collect();
+        for id in ids {
+            self.kill(id, "h1 down");
+        }
+    }
+}

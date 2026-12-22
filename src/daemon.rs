@@ -1,0 +1,301 @@
+//! One daemon per scope. A single thread owns the mux; HTTP, PTY and probe
+//! threads only queue messages for it.
+
+use crate::client::{Info, info_file};
+use crate::mux::{Mux, MuxMsg, SpawnSpec};
+use crate::scope;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+use tiny_http::{Header, Method, Response, Server};
+
+const CANVAS: &str = include_str!("canvas.html");
+const TICK: Duration = Duration::from_millis(100);
+const MAX_BODY: u64 = 4 << 20;
+
+pub enum Msg {
+    Mux(MuxMsg),
+    Api {
+        path: String,
+        body: Value,
+        reply: Sender<Result<Value, String>>,
+    },
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+struct Daemon {
+    scope: PathBuf,
+    mux: Mux,
+    stopping: Option<Instant>,
+}
+
+fn text(body: &Value, key: &str) -> Result<String, String> {
+    body[key]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{key}` is missing"))
+}
+
+/// The bytes a named key sends.
+pub fn key_bytes(name: &str) -> Option<&'static [u8]> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "enter" => b"\r",
+        "tab" => b"\t",
+        "esc" | "escape" => b"\x1b",
+        "space" => b" ",
+        "backspace" => b"\x7f",
+        "up" => b"\x1b[A",
+        "down" => b"\x1b[B",
+        "right" => b"\x1b[C",
+        "left" => b"\x1b[D",
+        "c-c" => b"\x03",
+        "c-d" => b"\x04",
+        "c-u" => b"\x15",
+        _ => return None,
+    })
+}
+
+impl Daemon {
+    fn api(&mut self, path: &str, body: Value) -> Result<Value, String> {
+        match path {
+            "ping" => Ok(json!({ "scope": self.scope })),
+            "run" => {
+                let spec: SpawnSpec = serde_json::from_value(body).map_err(|e| e.to_string())?;
+                let name = spec.name.clone();
+                let id = self.mux.spawn(spec)?;
+                Ok(json!({ "id": id, "name": name }))
+            }
+            "send" => {
+                let name = text(&body, "name")?;
+                let mut data = text(&body, "text")?.into_bytes();
+                if body["enter"].as_bool().unwrap_or(false) {
+                    self.mux.send(&name, &data)?;
+                    data = b"\r".to_vec();
+                }
+                self.mux.send(&name, &data)?;
+                Ok(json!({}))
+            }
+            "key" => {
+                let key = text(&body, "key")?;
+                let bytes = key_bytes(&key).ok_or_else(|| format!("unknown key {key}"))?;
+                self.mux.send(&text(&body, "name")?, bytes)?;
+                Ok(json!({}))
+            }
+            "kill" => {
+                let name = text(&body, "name")?;
+                let pane = self.mux.named(&name).filter(|p| p.alive());
+                let id = pane.ok_or_else(|| format!("no running pane {name}"))?.id;
+                self.mux.kill(id, "KIA: killed by hand");
+                Ok(json!({}))
+            }
+            "screen" => {
+                let name = text(&body, "name")?;
+                let pane = self.mux.named(&name);
+                let pane = pane.ok_or_else(|| format!("no pane named {name}"))?;
+                Ok(json!({ "text": pane.text(), "alive": pane.alive() }))
+            }
+            "state" => Ok(self.state(&body)),
+            "down" => {
+                self.stop();
+                Ok(json!({}))
+            }
+            other => Err(format!("unknown request {other}")),
+        }
+    }
+
+    /// Everything a viewer needs. A screen is sent only if it changed since
+    /// the revision the viewer already has.
+    fn state(&mut self, body: &Value) -> Value {
+        let known: HashMap<u64, u64> = body["known"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.parse().ok()?, v.as_u64()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let screens = body["screens"].as_bool().unwrap_or(false);
+        let since = body["since"].as_u64().unwrap_or(0);
+        let panes: Vec<Value> = self
+            .mux
+            .panes
+            .iter_mut()
+            .map(|p| {
+                let mut out = json!({
+                    "id": p.id, "name": p.name, "cols": p.cols, "rows": p.rows,
+                    "exit": p.exit, "note": p.note, "rev": p.rev, "pid": p.pid,
+                    "quiet": p.quiet().as_secs(), "age": p.started.elapsed().as_secs(),
+                    "command": p.argv.first(), "tag": p.tag,
+                });
+                if screens && known.get(&p.id) != Some(&p.rev) {
+                    out["screen"] = json!(p.styled());
+                }
+                out
+            })
+            .collect();
+        let events: Vec<_> = self.mux.events.iter().filter(|e| e.seq > since).collect();
+        json!({ "scope": self.scope, "panes": panes, "events": events })
+    }
+
+    fn stop(&mut self) {
+        if self.stopping.is_none() {
+            self.mux.kill_all();
+            self.stopping = Some(Instant::now() + Duration::from_secs(6));
+        }
+    }
+
+    fn run(mut self, queue: Receiver<Msg>) {
+        let mut next = Instant::now();
+        loop {
+            match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(Msg::Mux(m)) => self.mux.handle(m),
+                Ok(Msg::Api { path, body, reply }) => {
+                    let _ = reply.send(self.api(&path, body));
+                }
+                Err(_) => {}
+            }
+            if Instant::now() >= next {
+                next = Instant::now() + TICK;
+                if STOP.load(Ordering::SeqCst) {
+                    self.stop();
+                }
+                self.mux.tick();
+                if let Some(deadline) = self.stopping
+                    && (Instant::now() > deadline || self.mux.panes.iter().all(|p| !p.alive()))
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
+}
+
+fn answer(mut req: tiny_http::Request, token: &str, queue: &Sender<Msg>) {
+    let url = req.url().to_owned();
+    if *req.method() == Method::Get && url == "/" {
+        let page = Response::from_string(CANVAS)
+            .with_header(header("Content-Type", "text/html; charset=utf-8"))
+            .with_header(header("Cache-Control", "no-store"));
+        let _ = req.respond(page);
+        return;
+    }
+    let authorised = req
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("x-h1-token") && h.value.as_str() == token);
+    let result = match url.strip_prefix("/v1/") {
+        _ if !authorised => Err((403, "bad token".to_owned())),
+        Some(path) if *req.method() == Method::Post => {
+            let mut raw = String::new();
+            let read = std::io::Read::read_to_string(
+                &mut std::io::Read::take(req.as_reader(), MAX_BODY),
+                &mut raw,
+            );
+            match read
+                .map_err(|e| e.to_string())
+                .and_then(|_| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+            {
+                Ok(body) => {
+                    let (reply, answer) = channel();
+                    let path = path.to_owned();
+                    let _ = queue.send(Msg::Api { path, body, reply });
+                    match answer.recv_timeout(Duration::from_secs(20)) {
+                        Ok(r) => r.map_err(|e| (400, e)),
+                        Err(_) => Err((500, "daemon is busy or stopping".into())),
+                    }
+                }
+                Err(e) => Err((400, e)),
+            }
+        }
+        _ => Err((404, "not found".to_owned())),
+    };
+    let (status, body) = match result {
+        Ok(v) => (200, v),
+        Err((s, e)) => (s, json!({ "error": e })),
+    };
+    let response = Response::from_string(body.to_string())
+        .with_status_code(status)
+        .with_header(header("Content-Type", "application/json"))
+        .with_chunked_threshold(usize::MAX);
+    let _ = req.respond(response);
+}
+
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let tmp = path.with_extension("tmp");
+    std::io::Write::write_all(&mut options.open(&tmp)?, text.as_bytes())?;
+    std::fs::rename(tmp, path)
+}
+
+/// Run the daemon for `scope` until `down` or a termination signal.
+pub fn serve(scope: PathBuf) -> Result<(), String> {
+    let state = scope::state_dir(&scope);
+    std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+    let lock = std::fs::File::create(state.join("daemon.lock")).map_err(|e| e.to_string())?;
+    if lock.try_lock().is_err() {
+        return Err("a daemon already serves this scope".into());
+    }
+    #[cfg(unix)]
+    unsafe {
+        let handler = on_signal as *const () as libc::sighandler_t;
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+    let server = Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = server.server_addr().to_ip().ok_or("no address")?.port();
+    let mut random = [0u8; 24];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+
+    let (queue, inbox) = channel();
+    let sink = queue.clone();
+    let daemon = Daemon {
+        scope: scope.clone(),
+        mux: Mux::new(Arc::new(move |m| {
+            let _ = sink.send(Msg::Mux(m));
+        })),
+        stopping: None,
+    };
+    {
+        let token = token.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let (token, queue) = (token.clone(), queue.clone());
+                std::thread::spawn(move || answer(req, &token, &queue));
+            }
+        });
+    }
+    let info = Info {
+        port,
+        token,
+        pid: std::process::id(),
+        scope,
+    };
+    let file = info_file(&state);
+    let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
+    write_private(&file, &body).map_err(|e| e.to_string())?;
+    daemon.run(inbox);
+    let _ = std::fs::remove_file(file);
+    Ok(())
+}
