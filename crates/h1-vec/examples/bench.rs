@@ -272,12 +272,61 @@ fn ingest_mode(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
+fn open_mode(args: &[String]) -> ! {
+    let rows = match arg_value(args, "--rows") {
+        None => 200_000usize,
+        Some(v) => v.parse().unwrap_or_else(|_| {
+            eprintln!("usage: bench open [--rows N]");
+            std::process::exit(2);
+        }),
+    };
+    let dim = 768usize;
+    let data = Data::new(dim);
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/bench-open-store");
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir, Options::new(dim)).unwrap();
+    let mut start = 0;
+    while start < rows {
+        let end = (start + 1000).min(rows);
+        let batch: Vec<Row<'_>> = (start..end)
+            .map(|row| Row {
+                key: row as u64,
+                hash: row as u64,
+                at: Ref::default(),
+                time: 0,
+                tags: [0; 4],
+                vector: Cow::Owned(data.vector(row)),
+            })
+            .collect();
+        store.put(&batch).unwrap();
+        start = end;
+    }
+    store.flush().unwrap();
+    drop(store);
+    let t = Instant::now();
+    let store = Store::open(&dir, Options::new(dim)).unwrap();
+    let open_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let stats = store.stats();
+    assert_eq!(stats.rows, rows as u64);
+    println!(
+        "open rows={} open_ms={:.3} ram_bytes_per_row={:.2}",
+        rows,
+        open_ms,
+        stats.ram_bytes as f64 / rows.max(1) as f64
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::process::exit(0);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("add") => add_mode(&args[1..]),
         Some("check") => check_mode(&args[1..]),
         Some("ingest") => ingest_mode(&args[1..]),
+        Some("open") => open_mode(&args[1..]),
         _ => {}
     }
     let mut rows = 50000usize;

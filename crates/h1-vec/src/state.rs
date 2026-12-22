@@ -5,6 +5,12 @@ use crate::search::{CHUNK, Chunk, Live, Segment, Snapshot, extra_offset, stride}
 use std::collections::HashMap;
 use std::sync::Arc;
 
+fn exact<T>(v: &mut Vec<T>, capacity: usize) {
+    if v.capacity() < capacity {
+        v.reserve_exact(capacity - v.len());
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub chunks: Vec<(Arc<Chunk>, Arc<Live>)>,
@@ -57,6 +63,16 @@ impl State {
         let (chunk_arc, live_arc) = &mut self.chunks[ci];
         let chunk = Arc::make_mut(chunk_arc);
         let live = Arc::make_mut(live_arc);
+        exact(&mut chunk.bits, CHUNK * stride(d));
+        exact(&mut chunk.keys, CHUNK);
+        exact(&mut chunk.hashes, CHUNK);
+        exact(&mut chunk.at, CHUNK);
+        exact(&mut chunk.time, CHUNK);
+        exact(&mut chunk.f1, CHUNK);
+        exact(&mut chunk.e1, CHUNK);
+        exact(&mut chunk.f5, CHUNK);
+        exact(&mut chunk.cx, CHUNK);
+        exact(&mut live.tags, CHUNK);
         let ri = chunk.keys.len();
         if extra_len > 0 && (chunk.runs.is_empty() || extra_offset(chunk, ri, extra_len) != offset)
         {

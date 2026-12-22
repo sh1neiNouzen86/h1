@@ -9,6 +9,14 @@ mod writer;
 
 pub use codec::*;
 
+#[doc(hidden)]
+pub use kernels::KernelFn;
+
+#[doc(hidden)]
+pub fn kernels_under_test() -> Vec<(&'static str, KernelFn)> {
+    kernels::under_test()
+}
+
 use frame::HeadRow;
 use std::borrow::Cow;
 use std::collections::HashSet;
