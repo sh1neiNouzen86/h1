@@ -6,14 +6,6 @@ use std::path::Path;
 /// Tokens in the newest session under `dir`. Uses what the provider reported;
 /// some report nothing, and then the text is counted at four bytes a token.
 pub fn tokens(unit_dir: &Path) -> Option<u64> {
-    // pi's own estimate, written by the extension h1 loads into it.
-    if let Some(n) = std::fs::read_to_string(unit_dir.join("context.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["tokens"].as_u64())
-    {
-        return Some(n);
-    }
     let newest = std::fs::read_dir(unit_dir.join("session"))
         .ok()?
         .filter_map(Result::ok)

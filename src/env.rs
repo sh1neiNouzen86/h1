@@ -57,7 +57,14 @@ pub fn is_leak(name: &str) -> bool {
     name.starts_with("CLAUDE")
         || matches!(
             name,
-            "AI_AGENT" | "H1_UNIT" | "H1_PRODUCTION" | "H1_UNIT_DIR" | "TERM_PROGRAM" | "TMUX"
+            "AI_AGENT"
+                | "H1_UNIT"
+                | "H1_PRODUCTION"
+                | "H1_UNIT_DIR"
+                | "H1_UNIT_URL"
+                | "H1_UNIT_TOKEN"
+                | "TERM_PROGRAM"
+                | "TMUX"
         )
 }
 

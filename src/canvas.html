@@ -218,18 +218,29 @@ async function follow() {
   try {
     const p = await api("follow?since=" + since, {});
     if (p.truncated) events.length = 0;
-    events.push(...p.events);
+    events.push(...p.events.filter(e => e.kind !== "tokens"));
     since = p.last;
     events.splice(0, events.length - 12);
     $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">` +
       `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ${esc(e.detail.slice(0, 90))}</div>`).join("");
+    if (p.events.length) refresh();
     setTimeout(follow, 0);
   } catch (e) {
     setTimeout(follow, 2000);
   }
 }
 
+// The tiles are read every half second, and at once when an event arrives.
+let nextPoll = null, stale = false;
+function refresh() {
+  if (nextPoll === null) { stale = true; return; }
+  clearTimeout(nextPoll);
+  poll();
+}
+
 async function poll() {
+  nextPoll = null;
+  stale = false;
   try {
     const s = await api("state", { known, screens: true, since });
     const seen = new Set();
@@ -238,10 +249,17 @@ async function poll() {
       const t = tiles.get(p.id) || makeTile(p);
       t.p = p;
       const [cls, label] = status(p, s.run);
-      t.el.className = "tile " + cls + (focus === p.id ? " focus" : "");
+      const unit = s.run && s.run.units ? s.run.units.find(u => u.pane === p.id) : null;
+      const doing = unit && typeof unit.doing === "string" ? unit.doing : "";
+      const running = p.exit === null && cls === "running";
+      const trouble = doing.startsWith("trouble") || doing.includes("reply failed");
+      t.el.className = "tile " + cls + (running && trouble ? " failed" : "") +
+        (focus === p.id ? " focus" : "");
       const [a, b, c] = t.el.querySelectorAll("header span");
       a.textContent = p.name; b.textContent = p.tag.house || (p.command || "").split("/").pop();
-      c.textContent = p.exit === null && cls === "running" ? `running · quiet ${p.quiet}s` : cls;
+      c.textContent = running && doing
+        ? doing.slice(0, 40) + (unit.tokens != null ? ` · ${Math.round(unit.tokens / 1000)}k` : "")
+        : running ? `running · quiet ${p.quiet}s` : cls;
       if (p.screen && !(known[p.id] > p.rev)) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[p.id] = p.rev; }
       let banner = t.el.querySelector(".banner");
       if (cls === "kia" || cls === "done" || (cls === "failed" && p.exit !== null)) {
@@ -256,7 +274,7 @@ async function poll() {
   } catch (e) {
     $("counts").textContent = "daemon not reachable: " + e.message;
   }
-  setTimeout(poll, 500);
+  nextPoll = setTimeout(poll, stale ? 0 : 500);
 }
 
 field.addEventListener("pointerdown", e => {

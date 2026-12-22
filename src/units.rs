@@ -8,6 +8,7 @@ use crate::mux::{Mux, SpawnSpec, Tag};
 use crate::plan::{Agent, Check, Kind, Plan};
 use crate::services::Services;
 use serde::Serialize;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,11 @@ pub struct Unit {
     pub pane: Option<u64>,
     pub tokens: Option<u64>,
     pub note: String,
+    pub doing: String,
+    #[serde(skip)]
+    trouble: Option<String>,
+    #[serde(skip)]
+    reported: bool,
     #[serde(skip)]
     at: usize,
     #[serde(skip)]
@@ -116,6 +122,9 @@ impl Units {
                     pane: None,
                     tokens: None,
                     note: String::new(),
+                    doing: String::new(),
+                    trouble: None,
+                    reported: false,
                     at,
                     house_deaths: 0,
                     compacted: false,
@@ -158,6 +167,61 @@ impl Units {
             .filter(|u| u.state == State::Done)
             .map(|u| u.name.clone())
             .collect()
+    }
+
+    /// A unit says what it is doing; only a change is worth an event.
+    pub fn report(&mut self, mux: &mut Mux, body: &Value) {
+        let Some(name) = body["unit"].as_str() else {
+            return;
+        };
+        let Some(u) = self
+            .list
+            .iter_mut()
+            .find(|u| u.name == name && u.state == State::Running)
+        else {
+            return;
+        };
+        let kind = body["kind"].as_str().unwrap_or_default();
+        // One short line at most: an error's full text stays off the bus.
+        let line = body["text"].as_str().unwrap_or_default().lines().next();
+        let text: String = line.unwrap_or_default().chars().take(120).collect();
+        let (changed, detail) = match kind {
+            "working" => (
+                std::mem::replace(&mut u.doing, kind.into()) != kind,
+                String::new(),
+            ),
+            "idle" => {
+                let doing = if text.is_empty() {
+                    kind.into()
+                } else {
+                    format!("idle: {text}")
+                };
+                (
+                    std::mem::replace(&mut u.doing, doing.clone()) != doing,
+                    text,
+                )
+            }
+            "tokens" => match body["tokens"].as_u64() {
+                Some(n) => {
+                    let changed = u.tokens != Some(n) || !u.reported;
+                    u.tokens = Some(n);
+                    u.reported = true;
+                    (changed, n.to_string())
+                }
+                None => return,
+            },
+            "trouble" => {
+                let changed = u.trouble.as_deref() != Some(&text) || u.doing != kind;
+                u.trouble = Some(text.clone());
+                u.doing = kind.into();
+                (changed, text)
+            }
+            "compacted" => (true, text),
+            _ => return,
+        };
+        if changed {
+            mux.event(kind, &u.name, detail);
+        }
     }
 
     /// Units already won before the daemon was restarted.
@@ -231,6 +295,9 @@ impl Units {
         u.compacted = false;
         u.last_look = false;
         u.tokens = None;
+        u.doing = String::new();
+        u.trouble = None;
+        u.reported = false;
         u.house = house.clone();
         let u = &self.list[i];
         let p = &plan.productions[u.at];
@@ -291,6 +358,10 @@ impl Units {
         env.insert("H1_UNIT".into(), u.name.clone());
         env.insert("H1_PRODUCTION".into(), u.production.clone());
         env.insert("H1_UNIT_DIR".into(), unit_dir.display().to_string());
+        if let Some(endpoint) = &self.endpoint {
+            env.insert("H1_UNIT_URL".into(), endpoint.unit_url());
+            env.insert("H1_UNIT_TOKEN".into(), endpoint.token(&u.name, &p.mcp));
+        }
         if let Some(endpoint) = &endpoint {
             env.insert("H1_MCP_URL".into(), endpoint.url());
             env.insert("H1_MCP".into(), p.mcp.join(","));
@@ -560,7 +631,7 @@ impl Units {
             }
         }
         let u = &mut self.list[i];
-        if now >= u.next_health && a.budget.is_some() {
+        if now >= u.next_health && a.budget.is_some() && !u.reported {
             u.next_health = now + HEALTH_EVERY;
             let dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
             u.tokens = health::tokens(&dir);
@@ -583,20 +654,7 @@ impl Units {
         }
         // pi units say themselves when the provider failed them. Other programs
         // are read off a still screen, near its end.
-        let reported = std::fs::read_to_string(
-            self.dir
-                .join(format!("{}.{}", u.name, u.attempt))
-                .join("trouble"),
-        )
-        .ok()
-        .map(|t| {
-            t.lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect::<String>()
-        });
+        let reported = u.trouble.clone();
         let shown = (pane.alive() && pane.quiet() >= Duration::from_secs(10))
             .then(|| {
                 let text = pane.text().to_lowercase();
@@ -633,8 +691,6 @@ impl Units {
                 if is_pi(&house.run) {
                     // The extension compacts at the next turn boundary.
                     u.compacted = true;
-                    let dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
-                    let _ = std::fs::write(dir.join("compact"), "");
                     mux.event(
                         "compact",
                         &u.name,

@@ -23,7 +23,9 @@ pub fn token(key: &[u8], unit: &str, names: &[String]) -> String {
     format!("{payload}|{}", digest(key, &payload))
 }
 
-pub fn unit_of(key: &[u8], token: &str, name: &str) -> Option<String> {
+/// The unit and name list a token carries, when its signature checks out.
+/// The comparison runs the same however the given signature differs.
+fn signed(key: &[u8], token: &str) -> Option<(String, String)> {
     let (payload, given) = token.rsplit_once('|')?;
     let expected = digest(key, payload);
     let mut diff = given.len() ^ expected.len();
@@ -36,8 +38,13 @@ pub fn unit_of(key: &[u8], token: &str, name: &str) -> Option<String> {
         return None;
     }
     let (unit, names) = payload.rsplit_once('|')?;
+    Some((unit.to_owned(), names.to_owned()))
+}
+
+pub fn unit_of(key: &[u8], token: &str, name: &str) -> Option<String> {
+    let (unit, names) = signed(key, token)?;
     if !names.is_empty() && names.split(',').any(|n| n == name) {
-        Some(unit.to_owned())
+        Some(unit)
     } else {
         None
     }
@@ -74,6 +81,15 @@ impl Endpoint {
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    /// The unit a token was made for, whatever names it also carries.
+    pub fn unit(&self, token: &str) -> Option<String> {
+        signed(&self.key, token).map(|(unit, _)| unit)
+    }
+
+    pub fn unit_url(&self) -> String {
+        format!("http://127.0.0.1:{}/v1/unit", self.port)
     }
 
     pub fn drop_unit(&self, unit: &str) {

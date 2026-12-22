@@ -170,6 +170,12 @@ impl Daemon {
                 let run = self.run.as_mut().ok_or("no plan is up")?;
                 Ok(json!({ "text": run.done(&unit)? }))
             }
+            "unit" => {
+                if let Some(run) = &mut self.run {
+                    run.units.report(&mut self.mux, &body);
+                }
+                Ok(json!({}))
+            }
             "mem" => {
                 let pids = self
                     .endpoint
@@ -482,6 +488,34 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
 
+fn respond_json(req: tiny_http::Request, status: u16, body: Value) {
+    let response = Response::from_string(body.to_string())
+        .with_status_code(status)
+        .with_header(header("Content-Type", "application/json"))
+        .with_chunked_threshold(usize::MAX);
+    let _ = req.respond(response);
+}
+
+/// A unit waits here for its own compact event. Runs on the request thread.
+fn unit_follow(req: tiny_http::Request, bus: &crate::bus::Bus, unit: &str, mut n: u64) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let page = bus.wait(n, deadline.saturating_duration_since(Instant::now()));
+        let last = page.last;
+        let events: Vec<_> = page
+            .events
+            .into_iter()
+            .filter(|e| e.pane == unit && e.kind == "compact")
+            .collect();
+        n = last;
+        if !events.is_empty() || Instant::now() >= deadline {
+            let body = redact(json!({ "events": events, "last": last }), &bus.hidden());
+            respond_json(req, 200, body);
+            return;
+        }
+    }
+}
+
 fn answer(
     mut req: tiny_http::Request,
     token: &str,
@@ -500,6 +534,54 @@ fn answer(
             .with_header(header("Content-Type", "text/html; charset=utf-8"))
             .with_header(header("Cache-Control", "no-store"));
         let _ = req.respond(page);
+        return;
+    }
+    let unit_follow_since = url.strip_prefix("/v1/unit/follow?since=");
+    if (*req.method() == Method::Post && url == "/v1/unit")
+        || (*req.method() == Method::Get && unit_follow_since.is_some())
+    {
+        let bearer = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"))
+            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
+            .map(str::to_owned);
+        let Some(unit) = bearer.and_then(|t| endpoint.unit(&t)) else {
+            respond_json(req, 401, json!({ "error": "bad unit token" }));
+            return;
+        };
+        if let Some(n) = unit_follow_since {
+            unit_follow(req, bus, &unit, n.parse().unwrap_or(0));
+            return;
+        }
+        let mut raw = String::new();
+        let read = std::io::Read::read_to_string(
+            &mut std::io::Read::take(req.as_reader(), 64 * 1024),
+            &mut raw,
+        );
+        let body = read
+            .ok()
+            .and_then(|_| serde_json::from_str::<Value>(&raw).ok())
+            .filter(Value::is_object);
+        let Some(mut body) = body else {
+            respond_json(req, 400, json!({ "error": "body must be a JSON object" }));
+            return;
+        };
+        if let Some(object) = body.as_object_mut() {
+            object.insert("unit".into(), json!(unit));
+        }
+        let (reply, answer) = channel();
+        let _ = queue.send(Msg::Api {
+            path: "unit".into(),
+            body,
+            reply,
+        });
+        let (status, body) = match answer.recv_timeout(Duration::from_secs(20)) {
+            Ok(Ok(v)) => (200, v),
+            Ok(Err(e)) => (400, json!({ "error": e })),
+            Err(_) => (500, json!({ "error": "daemon is busy or stopping" })),
+        };
+        respond_json(req, status, body);
         return;
     }
     let authorised = req
@@ -540,11 +622,7 @@ fn answer(
         Ok(v) => (200, v),
         Err((s, e)) => (s, json!({ "error": e })),
     };
-    let response = Response::from_string(body.to_string())
-        .with_status_code(status)
-        .with_header(header("Content-Type", "application/json"))
-        .with_chunked_threshold(usize::MAX);
-    let _ = req.respond(response);
+    respond_json(req, status, body);
 }
 
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
