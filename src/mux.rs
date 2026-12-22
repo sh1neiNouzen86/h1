@@ -195,8 +195,14 @@ pub struct Mux {
 fn signal(pid: u32, hard: bool) {
     #[cfg(unix)]
     unsafe {
-        let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
-        libc::killpg(pid as libc::pid_t, sig);
+        let group = pid as libc::pid_t;
+        if hard {
+            libc::killpg(group, libc::SIGKILL);
+        } else {
+            // Interactive shells ignore TERM but not HUP.
+            libc::killpg(group, libc::SIGTERM);
+            libc::killpg(group, libc::SIGHUP);
+        }
     }
     #[cfg(not(unix))]
     {

@@ -68,7 +68,8 @@ pub fn key_bytes(name: &str) -> Option<&'static [u8]> {
 impl Daemon {
     fn api(&mut self, path: &str, body: Value) -> Result<Value, String> {
         match path {
-            "ping" => Ok(json!({ "scope": self.scope })),
+            "ping" => Ok(json!({ "scope": self.scope, "stopping": self.stopping.is_some() })),
+            "run" if self.stopping.is_some() => Err("h1 is stopping".into()),
             "run" => {
                 let spec: SpawnSpec = serde_json::from_value(body).map_err(|e| e.to_string())?;
                 let name = spec.name.clone();

@@ -305,8 +305,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Cmd::Down => match Client::find(&scope) {
             Some(c) => {
-                c.call("down", json!({}))?;
-                println!("stopping {}", scope.display());
+                c.down()?;
+                println!("stopped {}", scope.display());
             }
             None => println!("nothing is running in {}", scope.display()),
         },

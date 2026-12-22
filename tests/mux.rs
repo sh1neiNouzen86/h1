@@ -62,7 +62,7 @@ fn hosts_a_pty_and_keeps_its_screen() {
 fn kill_is_forced_and_recorded() {
     let (mut mux, rx) = mux();
     let id = mux
-        .spawn(shell("stubborn", "trap '' TERM; echo up; sleep 60"))
+        .spawn(shell("stubborn", "trap '' TERM HUP; echo up; sleep 60"))
         .unwrap();
     until(&mut mux, &rx, |m| m.named("stubborn").unwrap().text().contains("up"));
     mux.kill(id, "KIA: test");

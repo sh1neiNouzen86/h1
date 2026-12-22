@@ -37,10 +37,26 @@ impl Client {
         Some(client)
     }
 
+    /// Stop the daemon and wait until it is gone.
+    pub fn down(&self) -> Result<(), String> {
+        self.call("down", json!({}))?;
+        let end = Instant::now() + Duration::from_secs(15);
+        while self.call("ping", json!({})).is_ok() {
+            if Instant::now() > end {
+                return Err("the daemon did not stop".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
     /// The running daemon, started first if needed.
     pub fn start(scope: &Path) -> Result<Client, String> {
         if let Some(c) = Client::find(scope) {
-            return Ok(c);
+            if c.call("ping", json!({}))?["stopping"] != true {
+                return Ok(c);
+            }
+            c.down()?;
         }
         let state = scope::state_dir(scope);
         std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
