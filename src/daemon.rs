@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server};
 
 const CANVAS: &str = include_str!("canvas.html");
+const QUEUE: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 const MAX_BODY: u64 = 4 << 20;
 
@@ -40,7 +41,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 struct Daemon {
     scope: PathBuf,
     mux: Mux,
-    queue: Sender<Msg>,
+    queue: SyncSender<Msg>,
     run: Option<Run>,
     stopping: Option<Instant>,
     remembered: String,
@@ -129,6 +130,15 @@ impl Daemon {
                 self.mux.kill(id, "KIA: killed by hand");
                 Ok(json!({}))
             }
+            "resize" => {
+                let size = |k: &str| {
+                    let n = body[k].as_u64().and_then(|n| u16::try_from(n).ok());
+                    n.ok_or_else(|| format!("{k} must be a number"))
+                };
+                self.mux
+                    .resize(&text(&body, "name")?, size("cols")?, size("rows")?)?;
+                Ok(json!({}))
+            }
             "screen" => {
                 let name = text(&body, "name")?;
                 let pane = self.mux.named(&name);
@@ -173,10 +183,14 @@ impl Daemon {
             .filter(|(k, v)| v.len() >= 6 && crate::env::is_secret(k, v))
             .map(|(_, v)| v);
         let plan = self.run.iter().flat_map(|r| r.plan.secrets.clone());
-        let mut text = shown.to_string();
+        let before = shown.to_string();
+        let mut text = before.clone();
         for secret in own.chain(plan) {
             let quoted = Value::String(secret).to_string();
             text = text.replace(&quoted[1..quoted.len() - 1], "<secret>");
+        }
+        if text == before {
+            return shown;
         }
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }
@@ -194,10 +208,13 @@ impl Daemon {
             .unwrap_or_default();
         let screens = body["screens"].as_bool().unwrap_or(false);
         let since = body["since"].as_u64().unwrap_or(0);
+        // A viewer that just typed asks for that one terminal alone.
+        let only = body["only"].as_u64();
         let panes: Vec<Value> = self
             .mux
             .panes
             .iter_mut()
+            .filter(|p| only.is_none_or(|id| p.id == id))
             .map(|p| {
                 let mut out = json!({
                     "id": p.id, "name": p.name, "cols": p.cols, "rows": p.rows,
@@ -369,7 +386,7 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
 
-fn answer(mut req: tiny_http::Request, token: &str, queue: &Sender<Msg>) {
+fn answer(mut req: tiny_http::Request, token: &str, queue: &SyncSender<Msg>) {
     let url = req.url().to_owned();
     if *req.method() == Method::Get && url == "/" {
         let page = Response::from_string(CANVAS)
@@ -453,7 +470,9 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
 
-    let (queue, inbox) = channel();
+    // Bounded: a program that floods its terminal waits for the daemon, instead
+    // of filling its memory and putting everyone's keys behind the backlog.
+    let (queue, inbox) = sync_channel(QUEUE);
     let sink = queue.clone();
     let daemon = Daemon {
         scope: scope.clone(),

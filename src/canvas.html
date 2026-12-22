@@ -185,6 +185,16 @@ function bar(s) {
   $("counts").innerHTML = text;
 }
 
+/* Show what a key did without waiting for the next full look. */
+async function echo(id) {
+  for (const wait of [10, 40, 100]) {
+    await new Promise(r => setTimeout(r, wait));
+    const s = await api("state", { known, screens: true, since, only: id });
+    const t = tiles.get(id), p = s.panes[0];
+    if (t && p && p.screen) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[id] = p.rev; }
+  }
+}
+
 async function poll() {
   try {
     const s = await api("state", { known, screens: true, since });
@@ -248,7 +258,8 @@ addEventListener("keydown", e => {
   const t = tiles.get(focus);
   if (!data || !t) return;
   e.preventDefault();
-  api("send", { name: t.p.name, text: data }).catch(() => {});
+  const id = focus;
+  api("send", { name: t.p.name, text: data }).then(() => echo(id)).catch(() => {});
 });
 apply();
 poll();

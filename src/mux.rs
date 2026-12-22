@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SCROLLBACK_BYTES: usize = 200_000;
 const EVENTS_KEPT: usize = 500;
 const DEAD_PANES_KEPT: usize = 60;
+const LOOK_EVERY: Duration = Duration::from_millis(200);
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
 pub enum MuxMsg {
@@ -91,16 +92,31 @@ pub struct Pane {
     last_change: Instant,
     screen_hash: u64,
     kill_at: Option<Instant>,
+    /// Output has arrived since the screen was last compared.
+    fresh: bool,
+    looked: Instant,
     terminal: Terminal<'static, 'static>,
     render: RenderState<'static>,
     replies: Rc<RefCell<Vec<u8>>>,
     input: Sender<Vec<u8>>,
-    _master: Box<dyn MasterPty + Send>,
+    master: Box<dyn MasterPty + Send>,
 }
 
 impl Pane {
     pub fn alive(&self) -> bool {
         self.exit.is_none()
+    }
+
+    /// Note whether the screen says anything new.
+    fn look(&mut self) {
+        self.fresh = false;
+        self.looked = Instant::now();
+        let scrolled = self.terminal.scrollback_rows().unwrap_or(0);
+        let hash = progress(&self.text(), scrolled);
+        if hash != self.screen_hash {
+            self.screen_hash = hash;
+            self.last_change = self.looked;
+        }
     }
 
     /// How long the screen has not changed.
@@ -374,11 +390,13 @@ impl Mux {
             last_change: now,
             screen_hash: 0,
             kill_at: None,
+            fresh: false,
+            looked: now,
             terminal,
             render,
             replies,
             input,
-            _master: pair.master,
+            master: pair.master,
         });
         self.prune();
         Ok(id)
@@ -404,14 +422,13 @@ impl Mux {
                     let _ = pane.input.send(replies);
                 }
                 pane.rev += 1;
-                let hash = progress(&pane.text(), pane.terminal.scrollback_rows().unwrap_or(0));
-                if hash != pane.screen_hash {
-                    pane.screen_hash = hash;
-                    pane.last_change = Instant::now();
-                }
+                // Reading the screen costs far more than feeding it, so it is
+                // compared on a timer, not for every chunk.
+                pane.fresh = true;
             }
             MuxMsg::Exit(id, code) => {
                 let Some(pane) = self.get_mut(id) else { return };
+                pane.look();
                 pane.exit = Some(code);
                 pane.kill_at = None;
                 pane.rev += 1;
@@ -433,6 +450,27 @@ impl Mux {
             Some(_) => Err(format!("{name} has exited")),
             None => Err(format!("no pane named {name}")),
         }
+    }
+
+    /// Change a terminal's size; the program in it is told.
+    pub fn resize(&mut self, name: &str, cols: u16, rows: u16) -> Result<(), String> {
+        let pane = self.named(name).filter(|p| p.alive());
+        let pane = pane.ok_or_else(|| format!("no running pane named {name}"))?;
+        let (cols, rows) = (cols.clamp(20, 500), rows.clamp(5, 200));
+        pane.terminal
+            .resize(cols, rows, 0, 0)
+            .map_err(|e| e.to_string())?;
+        pane.master
+            .resize(PtySize {
+                cols,
+                rows,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| e.to_string())?;
+        (pane.cols, pane.rows) = (cols, rows);
+        pane.rev += 1;
+        Ok(())
     }
 
     /// Ask a pane to stop; `tick` forces it if it does not.
@@ -459,6 +497,9 @@ impl Mux {
     pub fn tick(&mut self) {
         let now = Instant::now();
         for pane in &mut self.panes {
+            if pane.fresh && pane.looked.elapsed() >= LOOK_EVERY {
+                pane.look();
+            }
             if pane.kill_at.is_some_and(|t| now >= t) {
                 pane.kill_at = Some(now + KILL_GRACE);
                 if let Some(pid) = pane.pid {

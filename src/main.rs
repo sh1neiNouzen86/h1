@@ -82,6 +82,8 @@ enum Cmd {
     },
     /// Press a key: enter, tab, esc, up, down, left, right, c-c, c-d
     Key { name: String, key: String },
+    /// Change a terminal's size, such as 120x40
+    Resize { name: String, size: String },
     /// Stop one terminal
     Kill { name: String },
     /// Lifecycle events
@@ -510,6 +512,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Cmd::Screen { name } => {
             let reply = client(&scope)?.call("screen", json!({ "name": name }))?;
             println!("{}", reply["text"].as_str().unwrap_or(""));
+        }
+        Cmd::Resize { name, size } => {
+            let (cols, rows) = size
+                .split_once('x')
+                .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
+                .ok_or_else(|| format!("{size}: a size is COLSxROWS"))?;
+            let body = json!({ "name": name, "cols": cols, "rows": rows });
+            client(&scope)?.call("resize", body)?;
         }
         Cmd::Send {
             name,

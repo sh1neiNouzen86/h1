@@ -23,7 +23,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 env diff a.json b.json  # compare two hosts or two moments
 
     h1 run NAME -- CMD...      # host a command in a terminal
-    h1 ls | screen NAME | send NAME TEXT | key NAME enter | kill NAME
+    h1 ls | screen NAME | send NAME TEXT | key NAME enter | resize NAME 120x40 | kill NAME
     h1 events -f
 
     h1 plan FILE.bp            # check the plan and show the build

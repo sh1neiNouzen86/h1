@@ -92,3 +92,32 @@ fn kill_is_forced_and_recorded() {
         ("exited", "KIA: test")
     );
 }
+
+#[test]
+fn flooding_terminals_keep_their_exit_and_take_a_new_size() {
+    let (mut mux, rx) = mux();
+    for n in 0..20 {
+        let flood = format!(
+            "i=0; while [ $i -lt 2000 ]; do echo line-$i; i=$((i+1)); done; echo END; exit {}",
+            n + 1
+        );
+        mux.spawn(shell(&format!("f{n}"), &flood)).unwrap();
+    }
+    mux.spawn(shell("size", "read x; stty size; sleep 30"))
+        .unwrap();
+    mux.resize("size", 100, 30).unwrap();
+    mux.send("size", b"\r").unwrap();
+    until(&mut mux, &rx, |m| {
+        m.named("size").unwrap().text().contains("30 100")
+    });
+    until(&mut mux, &rx, |m| {
+        (0..20).all(|n| !m.named(&format!("f{n}")).unwrap().alive())
+    });
+    for n in 0..20 {
+        let pane = mux.named(&format!("f{n}")).unwrap();
+        assert_eq!(pane.exit, Some(n + 1));
+        assert!(pane.text().ends_with("END"), "{}", pane.text());
+    }
+    assert!(mux.resize("f0", 80, 24).is_err(), "it has exited");
+    mux.kill_all();
+}
