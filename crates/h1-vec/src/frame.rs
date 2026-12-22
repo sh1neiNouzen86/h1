@@ -14,7 +14,7 @@ use std::os::windows::fs::FileExt;
 const FILE_MAGIC: &[u8; 8] = b"H1VECSEG";
 const FRAME_MAGIC: &[u8; 4] = b"H1FR";
 const VERSION: u32 = 1;
-const FRAME_HEADER: u64 = 64;
+pub(crate) const FRAME_HEADER: u64 = 64;
 
 fn byte(b: &[u8], o: usize) -> u64 {
     b.get(o).copied().unwrap_or(0) as u64
@@ -197,6 +197,7 @@ pub(crate) enum Kind {
     Rows,
     Tags,
     Delete,
+    Log,
 }
 
 impl Kind {
@@ -205,6 +206,7 @@ impl Kind {
             Self::Rows => 1,
             Self::Tags => 2,
             Self::Delete => 3,
+            Self::Log => 4,
         }
     }
 
@@ -213,6 +215,7 @@ impl Kind {
             1 => Some(Self::Rows),
             2 => Some(Self::Tags),
             3 => Some(Self::Delete),
+            4 => Some(Self::Log),
             _ => None,
         }
     }
@@ -411,6 +414,36 @@ pub(crate) fn encode_delete(out: &mut Vec<u8>, keys: &[u64], commit: u64, last: 
     let tail_start = out.len();
     let n = u32::try_from(keys.len()).expect("rows fits u32");
     end_frame(out, start, Kind::Delete, n, commit, last, tail_start);
+}
+
+pub(crate) fn encode_log(out: &mut Vec<u8>, number: u64, count: u32, body: &[u8]) {
+    let start = begin_frame(out);
+    out.extend_from_slice(body);
+    let tail_start = out.len();
+    end_frame(out, start, Kind::Log, count, number, true, tail_start);
+}
+
+/// (number, count, body_len, body_crc) for a valid log frame header.
+pub(crate) fn parse_log_header(hdr: &[u8]) -> Option<(u64, u32, u32, u32)> {
+    if hdr.len() != FRAME_HEADER as usize
+        || &hdr[0..4] != FRAME_MAGIC
+        || crc32c(&hdr[..60]) != get_u32(hdr, 60)
+        || Kind::from_code(hdr[4]) != Some(Kind::Log)
+        || hdr[5] != 1
+        || hdr[6] != 0
+        || hdr[7] != 0
+        || hdr[36..60].iter().any(|&b| b != 0)
+        || get_u32(hdr, 16) != 0
+        || get_u32(hdr, 32) != 0
+    {
+        return None;
+    }
+    Some((
+        get_u64(hdr, 20),
+        get_u32(hdr, 8),
+        get_u32(hdr, 12),
+        get_u32(hdr, 28),
+    ))
 }
 
 pub(crate) fn decode_rows_head(head: &[u8], n: usize, d: usize) -> Option<Vec<HeadRow>> {
@@ -630,6 +663,7 @@ fn expected_lens(kind: Kind, rows: u32, d: usize, bits: Bits) -> (u64, u64) {
         Kind::Rows => (n * (56 + d as u64 / 8), n * bits.extra_len(d) as u64),
         Kind::Tags => (16 * n, 0),
         Kind::Delete => (8 * n, 0),
+        Kind::Log => (u64::MAX, 0),
     }
 }
 
@@ -655,6 +689,9 @@ fn read_frame(
     let Some(kind) = Kind::from_code(hdr[4]) else {
         return Err(Bad::What("bad frame kind".into()));
     };
+    if kind == Kind::Log {
+        return Err(Bad::What("log frame in segment".into()));
+    }
     if hdr[5] & !1 != 0 || hdr[6] != 0 || hdr[7] != 0 || hdr[36..60].iter().any(|&b| b != 0) {
         return Err(Bad::What("bad frame flags".into()));
     }

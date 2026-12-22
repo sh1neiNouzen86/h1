@@ -103,7 +103,7 @@ pub(crate) fn open(dir: &Path, o: &Options) -> Result<Opened, Error> {
     let mut state = State::default();
     let mut commit = 0;
     let mut damage = Vec::new();
-    use Kind::{Delete, Rows, Tags};
+    use Kind::{Delete, Log, Rows, Tags};
     let rh = frame::decode_rows_head;
     let th = frame::decode_tags_head;
     let dh = frame::decode_delete_head;
@@ -134,6 +134,7 @@ pub(crate) fn open(dir: &Path, o: &Options) -> Result<Opened, Error> {
                         state.delete(k);
                     }
                 }
+                Log => {}
             }
         }
     }

@@ -1,3 +1,4 @@
+use h1_vec::log::{Entry, Log};
 use h1_vec::{Fault, Filter, Options, Ref, Row, Store};
 use std::borrow::Cow;
 use std::fs;
@@ -221,5 +222,74 @@ fn rotation_keeps_every_row() {
     }
     store.verify().unwrap();
     drop(store);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn log_recovers_whole_entries_at_every_cut() {
+    let dir = temp_dir("log");
+    let path = dir.join("events.log");
+    let entries: Vec<Entry> = [0usize, 1, 17, 64, 3]
+        .iter()
+        .enumerate()
+        .map(|(i, &len)| Entry {
+            number: 100 + i as u64,
+            count: i as u32 + 1,
+            body: vec![b'a' + i as u8; len],
+        })
+        .collect();
+    let (mut log, got) = Log::open(&path).unwrap();
+    assert!(got.is_empty() && log.is_empty());
+    assert_eq!(log.len(), 0);
+    for entry in &entries {
+        log.append(entry.number, entry.count, &entry.body).unwrap();
+    }
+    log.sync().unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(log.len(), bytes.len() as u64);
+    drop(log);
+    let (log, got) = Log::open(&path).unwrap();
+    assert_eq!(got, entries);
+    drop(log);
+    assert_eq!(Log::read(&path).unwrap(), entries);
+
+    let mut ends = Vec::new();
+    let mut end = 0usize;
+    for entry in &entries {
+        end += 64 + entry.body.len();
+        ends.push(end);
+    }
+    assert_eq!(end, bytes.len());
+    let extra = Entry {
+        number: 999,
+        count: 2,
+        body: b"after".to_vec(),
+    };
+    for cut in 0..=bytes.len() {
+        fs::write(&path, &bytes[..cut]).unwrap();
+        let whole = ends.iter().filter(|&&end| end <= cut).count();
+        let good = if whole == 0 { 0 } else { ends[whole - 1] };
+        assert_eq!(Log::read(&path).unwrap(), entries[..whole].to_vec());
+        assert_eq!(fs::metadata(&path).unwrap().len(), cut as u64);
+        let (mut log, got) = Log::open(&path).unwrap();
+        assert_eq!(got, entries[..whole].to_vec(), "cut {cut}");
+        assert_eq!(log.len(), good as u64, "cut {cut}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), good as u64, "cut {cut}");
+        log.append(extra.number, extra.count, &extra.body).unwrap();
+        log.sync().unwrap();
+        drop(log);
+        let mut want = entries[..whole].to_vec();
+        want.push(extra.clone());
+        assert_eq!(Log::read(&path).unwrap(), want, "cut {cut}");
+    }
+    for pos in ends[0]..ends[1] {
+        let mut mutated = bytes.clone();
+        mutated[pos] ^= 0xFF;
+        fs::write(&path, &mutated).unwrap();
+        let (log, got) = Log::open(&path).unwrap();
+        assert_eq!(got, entries[..1].to_vec(), "flip at {pos}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), ends[0] as u64);
+        drop(log);
+    }
     fs::remove_dir_all(&dir).unwrap();
 }

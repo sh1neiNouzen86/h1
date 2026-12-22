@@ -1,6 +1,7 @@
 mod codec;
 mod frame;
 mod kernels;
+pub mod log;
 mod search;
 mod state;
 mod store;
