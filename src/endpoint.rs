@@ -1,0 +1,147 @@
+//! The pool's address, /mcp/<name>, and the token each unit uses there.
+
+use crate::mcp::{Pool, Reply};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+use tiny_http::{Header, Method, Response};
+
+fn digest(key: &[u8], payload: &str) -> String {
+    let mut inner = Sha256::new();
+    inner.update(key);
+    inner.update([0]);
+    inner.update(payload.as_bytes());
+    Sha256::digest(inner.finalize())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn token(key: &[u8], unit: &str, names: &[String]) -> String {
+    let payload = format!("{unit}|{}", names.join(","));
+    format!("{payload}|{}", digest(key, &payload))
+}
+
+pub fn unit_of(key: &[u8], token: &str, name: &str) -> Option<String> {
+    let (payload, given) = token.rsplit_once('|')?;
+    let expected = digest(key, payload);
+    let mut diff = given.len() ^ expected.len();
+    for i in 0..given.len().max(expected.len()) {
+        let a = given.as_bytes().get(i).copied().unwrap_or(0);
+        let b = expected.as_bytes().get(i).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    if diff != 0 {
+        return None;
+    }
+    let (unit, names) = payload.rsplit_once('|')?;
+    if !names.is_empty() && names.split(',').any(|n| n == name) {
+        Some(unit.to_owned())
+    } else {
+        None
+    }
+}
+
+pub struct Endpoint {
+    pub port: u16,
+    key: [u8; 32],
+    pool: Mutex<Option<Arc<Pool>>>,
+}
+
+impl Endpoint {
+    pub fn new(port: u16) -> Result<Endpoint, String> {
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+        Ok(Endpoint {
+            port,
+            key,
+            pool: Mutex::new(None),
+        })
+    }
+
+    pub fn set(&self, pool: Option<Pool>) {
+        *self.pool.lock().expect("endpoint pool lock") = pool.map(Arc::new);
+    }
+
+    pub fn pool(&self) -> Option<Arc<Pool>> {
+        self.pool.lock().expect("endpoint pool lock").clone()
+    }
+
+    pub fn token(&self, unit: &str, names: &[String]) -> String {
+        token(&self.key, unit, names)
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    pub fn drop_unit(&self, unit: &str) {
+        if let Some(pool) = self.pool() {
+            pool.drop_unit(unit);
+        }
+    }
+
+    pub fn serve(&self, req: tiny_http::Request, name: &str, secrets: &[String]) {
+        let pool = self.pool();
+        answer(req, name, &self.key, pool.as_deref(), secrets);
+    }
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
+}
+
+fn empty(req: tiny_http::Request, status: u16) {
+    let _ = req.respond(Response::empty(status));
+}
+
+/// Answer one /mcp/<name> request. Runs on the request's own thread, never the core thread.
+pub fn answer(
+    mut req: tiny_http::Request,
+    name: &str,
+    key: &[u8],
+    pool: Option<&Pool>,
+    secrets: &[String],
+) {
+    if req.headers().iter().any(|h| h.field.equiv("Origin")) {
+        return empty(req, 403);
+    }
+    if *req.method() != Method::Post {
+        let response = Response::empty(405).with_header(header("Allow", "POST"));
+        let _ = req.respond(response);
+        return;
+    }
+    let bearer = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Authorization"))
+        .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
+        .map(str::to_owned);
+    let Some(unit) = bearer.and_then(|t| unit_of(key, &t, name)) else {
+        return empty(req, 401);
+    };
+    let Some(pool) = pool else {
+        return empty(req, 404);
+    };
+    let mut raw = Vec::new();
+    let read = req.as_reader().take(1024 * 1024).read_to_end(&mut raw);
+    let message = read
+        .ok()
+        .and_then(|_| serde_json::from_slice::<Value>(&raw).ok())
+        .filter(Value::is_object);
+    let Some(message) = message else {
+        return empty(req, 400);
+    };
+    match pool.handle(name, &unit, message, &mut |_| {}) {
+        Reply::Json(value) => {
+            let response = Response::from_string(crate::daemon::redact(value, secrets).to_string())
+                .with_status_code(200)
+                .with_header(header("Content-Type", "application/json"))
+                .with_chunked_threshold(usize::MAX);
+            let _ = req.respond(response);
+        }
+        Reply::Accepted => empty(req, 202),
+        Reply::NotFound => empty(req, 404),
+    }
+}

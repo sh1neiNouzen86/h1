@@ -31,7 +31,7 @@ fn children() -> HashMap<u32, Vec<u32>> {
     out
 }
 
-pub fn report(mux: &Mux) -> Value {
+pub fn report(mux: &Mux, mcp: &[u32]) -> Value {
     let children = children();
     let tree = |root: u32| {
         let mut left = vec![root];
@@ -48,6 +48,11 @@ pub fn report(mux: &Mux) -> Value {
         let entry = kinds.entry(pane.tag.kind.as_str()).or_default();
         entry.0 += 1;
         entry.1 += tree(pid);
+    }
+    if !mcp.is_empty() {
+        let entry = kinds.entry("mcp").or_default();
+        entry.0 += mcp.len() as u64;
+        entry.1 += mcp.iter().map(|pid| tree(*pid)).sum::<u64>();
     }
     let daemon = pss(std::process::id());
     let total = daemon + kinds.values().map(|(_, k)| k).sum::<u64>();

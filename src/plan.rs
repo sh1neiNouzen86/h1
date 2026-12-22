@@ -58,6 +58,8 @@ pub struct Production {
     pub after: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vars,
+    #[serde(default)]
+    pub mcp: Vec<String>,
     pub kind: Kind,
 }
 
@@ -77,12 +79,34 @@ pub struct House {
     pub probe: Option<Check>,
 }
 
+/// How an MCP server is shared between units. `Auto` is not written in
+/// the plan; it is decided when the server answers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Share {
+    Auto,
+    Scope,
+    Unit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Mcp {
+    pub name: String,
+    pub run: Vec<String>,
+    pub env: Vars,
+    pub share: Share,
+    pub calls: u32,
+    pub idle_ms: u64,
+    pub deny: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub file: PathBuf,
     pub scope: PathBuf,
     pub env: Vars,
     pub houses: Vec<House>,
+    #[serde(default)]
+    pub mcps: Vec<Mcp>,
     /// In build order: everything comes after what it waits for.
     pub productions: Vec<Production>,
     pub spawn_every_ms: u64,
@@ -475,6 +499,60 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         });
     }
 
+    let mut mcps: Vec<Mcp> = Vec::new();
+    for block in blocks.iter().filter(|b| b.kind == "mcp") {
+        let Some(name) = block.name.clone() else {
+            problems.push(format!("line {}: mcp needs a name", block.line));
+            continue;
+        };
+        let what = format!("mcp \"{name}\"");
+        let mut f = Fields::new(block);
+        let mut run = f
+            .take("run", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        let env = f
+            .take("env", "a map of strings", &mut problems, pairs)
+            .unwrap_or_default();
+        let share = f
+            .take(
+                "share",
+                "\"scope\" or \"unit\"",
+                &mut problems,
+                |v| match fill(v.as_str().ok()?).as_str() {
+                    "scope" => Some(Share::Scope),
+                    "unit" => Some(Share::Unit),
+                    _ => None,
+                },
+            )
+            .unwrap_or(Share::Auto);
+        let calls = f
+            .take("calls", "a number", &mut problems, number)
+            .unwrap_or(8);
+        let idle = f.take("idle", "a duration", &mut problems, duration_ms);
+        let deny_list = f
+            .take("deny", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        f.finish(&mut problems);
+        if calls == 0 {
+            problems.push(format!("{what}: `calls` must be at least 1"));
+        }
+        let mut all = base_env.clone();
+        all.extend(env.clone());
+        command(&what, &mut run, input.scope, &all, &mut problems);
+        if mcps.iter().any(|m| m.name == name) {
+            problems.push(format!("{what} is declared twice"));
+        }
+        mcps.push(Mcp {
+            name,
+            run,
+            env,
+            share,
+            calls,
+            idle_ms: idle.unwrap_or(10 * 60 * 1000),
+            deny: deny_list,
+        });
+    }
+
     let mut productions: Vec<Production> = Vec::new();
     for block in blocks.iter().filter(|b| b.kind == "production") {
         let Some(name) = block.name.clone() else {
@@ -507,6 +585,24 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let own_env = f
             .take("env", "a map of strings", &mut problems, pairs)
             .unwrap_or_default();
+        let mcp = f
+            .take("mcp", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        let mcp_line = block
+            .attrs
+            .iter()
+            .find(|a| a.key == "mcp")
+            .map_or(block.line, |a| a.line);
+        if service && block.attrs.iter().any(|a| a.key == "mcp") {
+            problems.push(format!(
+                "line {mcp_line}: {what}: `mcp` is for agent productions, not services"
+            ));
+        }
+        for m in &mcp {
+            if !mcps.iter().any(|x| &x.name == m) {
+                problems.push(format!("line {mcp_line}: {what}: no mcp \"{m}\""));
+            }
+        }
         let mut all = base_env.clone();
         all.extend(own_env.clone());
 
@@ -598,14 +694,17 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             after,
             cwd,
             env: own_env,
+            mcp,
             kind,
         });
     }
 
     for block in &blocks {
-        if !["env", "variable", "defaults", "house", "production"].contains(&block.kind.as_str()) {
+        if !["env", "variable", "defaults", "house", "mcp", "production"]
+            .contains(&block.kind.as_str())
+        {
             problems.push(format!(
-                "line {}: unknown block `{}`; blocks are env, variable, defaults, house, production",
+                "line {}: unknown block `{}`; blocks are env, variable, defaults, house, mcp, production",
                 block.line, block.kind
             ));
         }
@@ -707,6 +806,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         scope: input.scope.to_path_buf(),
         env: base_env,
         houses,
+        mcps,
         productions,
         spawn_every_ms,
         tools: tools.join(", "),

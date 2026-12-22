@@ -6,6 +6,14 @@ import { buildSessionContext, estimateTokens } from "@earendil-works/pi-coding-a
 export default function (pi: any) {
   const dir = process.env.H1_UNIT_DIR;
   if (!dir) return;
+  // The scope's shared tool servers, if the plan gave this production any.
+  for (const name of (process.env.H1_MCP ?? "").split(",").filter(Boolean)) {
+    pi.registerMcpServer(name, {
+      url: `${process.env.H1_MCP_URL}/${name}`,
+      headers: { Authorization: `Bearer ${process.env.H1_MCP_TOKEN}` },
+      exposure: "direct",
+    });
+  }
   // pi has no figure after a compaction until a provider reports usage, and
   // some never do. Then count the messages the model is being sent.
   const count = (ctx: any) => {

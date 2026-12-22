@@ -76,6 +76,7 @@ pub enum Job {
 
 pub struct Units {
     pub list: Vec<Unit>,
+    pub endpoint: Option<std::sync::Arc<crate::endpoint::Endpoint>>,
     pub houses: Houses,
     pub kia: u32,
     /// Where each unit keeps its session.
@@ -141,6 +142,7 @@ impl Units {
             .collect();
         Units {
             list,
+            endpoint: None,
             houses: Houses(houses),
             kia: 0,
             dir,
@@ -238,6 +240,10 @@ impl Units {
         ) else {
             return;
         };
+        let endpoint = self.endpoint.clone().filter(|_| !p.mcp.is_empty());
+        if let Some(endpoint) = &endpoint {
+            endpoint.drop_unit(&u.name);
+        }
         let unit_dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
         let _ = std::fs::create_dir_all(&unit_dir);
         let fill = |text: &str| {
@@ -255,6 +261,22 @@ impl Units {
             let _ = std::fs::write(&ext, include_str!("pi_unit.ts"));
             argv.extend(["-e".into(), ext.display().to_string()]);
         }
+        if argv
+            .first()
+            .and_then(|arg| Path::new(arg).file_name())
+            .is_some_and(|name| name == "codex")
+            && let Some(endpoint) = &endpoint
+        {
+            let url = endpoint.url();
+            for name in &p.mcp {
+                argv.extend([
+                    "-c".into(),
+                    format!("mcp_servers.{name}.url=\"{url}/{name}\""),
+                    "-c".into(),
+                    format!("mcp_servers.{name}.bearer_token_env_var=\"H1_MCP_TOKEN\""),
+                ]);
+            }
+        }
         let mut brief = self.brief(plan, u, a, &p.cwd);
         for value in &plan.secrets {
             brief = brief.replace(value, "<secret>");
@@ -269,6 +291,11 @@ impl Units {
         env.insert("H1_UNIT".into(), u.name.clone());
         env.insert("H1_PRODUCTION".into(), u.production.clone());
         env.insert("H1_UNIT_DIR".into(), unit_dir.display().to_string());
+        if let Some(endpoint) = &endpoint {
+            env.insert("H1_MCP_URL".into(), endpoint.url());
+            env.insert("H1_MCP".into(), p.mcp.join(","));
+            env.insert("H1_MCP_TOKEN".into(), endpoint.token(&u.name, &p.mcp));
+        }
         // So the unit finds `h1 done`.
         if let Ok(exe) = std::env::current_exe()
             && let Some(bin) = exe.parent()
@@ -320,6 +347,9 @@ impl Units {
         // It may have finished just before it died: look before replacing it.
         u.checked = a.done.is_none();
         let own_deaths = u.attempt.saturating_sub(u.house_deaths);
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.drop_unit(&u.name);
+        }
         if own_deaths > a.respawn || u.house_deaths > HOUSE_DEATHS {
             u.state = State::Failed;
             let text = format!("{why}; gave up after {} tries", u.attempt);
@@ -342,6 +372,9 @@ impl Units {
             self.houses.release(&u.house);
         }
         u.state = State::Done;
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.drop_unit(&u.name);
+        }
         u.note = why.to_owned();
         mux.event("done", &u.name, why);
     }

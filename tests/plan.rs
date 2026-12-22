@@ -2,7 +2,7 @@
 
 use h1::bp::{self, Value};
 use h1::env::Vars;
-use h1::plan::{Input, Kind, Plan, build};
+use h1::plan::{Input, Kind, Plan, Share, build};
 use std::path::PathBuf;
 
 fn built(bp: &str, vars: &[(&str, &str)]) -> Result<Plan, Vec<String>> {
@@ -53,8 +53,14 @@ fn builds_services_first_in_dependency_order() {
         battleplan 1
         variable "n" { default = "2" }
         house "h" { run = ["cat"] slots = 2 }
+        mcp "memory" {
+          run = ["cat"]
+          env = { MEMORY_FILE_PATH = "${scope}/memory.jsonl" }
+          deny = ["delete_*"]
+        }
         production "workers" {
           houses = ["h"]
+          mcp = ["memory"]
           units = 3
           brief = "job ${var.n} in ${scope}, unit ${unit}"
           done = "file:out-${index}"
@@ -78,6 +84,30 @@ fn builds_services_first_in_dependency_order() {
     };
     assert_eq!(a.stall_s, 120);
     assert!(a.brief.starts_with("job 7 in /") && a.brief.ends_with("unit ${unit}"));
+    assert_eq!(plan.productions[2].mcp, ["memory"]);
+    assert_eq!(plan.mcps.len(), 1);
+    let memory = &plan.mcps[0];
+    assert_eq!(memory.name, "memory");
+    assert_eq!(memory.run[0], "/usr/bin/cat");
+    assert!(memory.env["MEMORY_FILE_PATH"].ends_with("/memory.jsonl"));
+    assert_eq!(memory.share, Share::Auto);
+    assert_eq!(memory.calls, 8);
+    assert_eq!(memory.idle_ms, 600_000);
+    assert_eq!(memory.deny, ["delete_*"]);
+    let unknown = built(
+        r#"
+        house "h" { run = ["cat"] }
+        production "workers" { houses = ["h"] brief = "job" mcp = ["ghost"] }
+        "#,
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        unknown
+            .iter()
+            .any(|p| p.contains(": production \"workers\": no mcp \"ghost\"")),
+        "{unknown:?}"
+    );
 }
 
 #[test]

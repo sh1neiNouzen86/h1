@@ -43,6 +43,7 @@ struct Daemon {
     mux: Mux,
     queue: SyncSender<Msg>,
     run: Option<Run>,
+    endpoint: Arc<crate::endpoint::Endpoint>,
     stopping: Option<Instant>,
     remembered: String,
 }
@@ -164,7 +165,14 @@ impl Daemon {
                 let run = self.run.as_mut().ok_or("no plan is up")?;
                 Ok(json!({ "text": run.done(&unit)? }))
             }
-            "mem" => Ok(mem::report(&self.mux)),
+            "mem" => {
+                let pids = self
+                    .endpoint
+                    .pool()
+                    .map(|pool| pool.pids())
+                    .unwrap_or_default();
+                Ok(mem::report(&self.mux, &pids))
+            }
             "state" => {
                 let state = self.state(&body);
                 Ok(self.redacted(state))
@@ -231,6 +239,15 @@ impl Daemon {
     fn start(&mut self, plan: Plan) {
         let queue = self.queue.clone();
         let units = scope::state_dir(&self.scope).join("units");
+        let pool = if plan.mcps.is_empty() {
+            None
+        } else {
+            Some(crate::mcp::Pool::new(
+                plan.mcps.clone(),
+                plan.scope.clone(),
+                plan.env.clone(),
+            ))
+        };
         self.run = Some(Run::new(
             plan,
             units,
@@ -238,6 +255,11 @@ impl Daemon {
                 let _ = queue.send(Msg::Probe(p));
             }),
         ));
+        let endpoint = self.endpoint.clone();
+        if let Some(run) = &mut self.run {
+            run.units.endpoint = Some(endpoint);
+        }
+        self.endpoint.set(pool);
         self.mux.bus.hide(self.secrets());
     }
 
@@ -336,6 +358,7 @@ impl Daemon {
             let _ = std::fs::remove_file(record_file(&scope::state_dir(&self.scope)));
             // Drop the run first, or it would restart what is being killed.
             self.run = None;
+            self.endpoint.set(None);
             self.mux.kill_all();
             self.stopping = Some(Instant::now() + Duration::from_secs(6));
         }
@@ -392,7 +415,7 @@ fn raise_file_limit() {
     }
 }
 
-fn redact(shown: Value, secrets: &[String]) -> Value {
+pub(crate) fn redact(shown: Value, secrets: &[String]) -> Value {
     let before = shown.to_string();
     let mut text = before.clone();
     for secret in secrets {
@@ -436,8 +459,13 @@ fn answer(
     token: &str,
     queue: &SyncSender<Msg>,
     bus: &crate::bus::Bus,
+    endpoint: &crate::endpoint::Endpoint,
 ) {
     let url = req.url().to_owned();
+    if let Some(name) = url.strip_prefix("/mcp/") {
+        endpoint.serve(req, name, &bus.hidden());
+        return;
+    }
     if *req.method() == Method::Get && url == "/" {
         let page = Response::from_string(CANVAS)
             .with_header(header("Content-Type", "text/html; charset=utf-8"))
@@ -521,6 +549,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     }
     let server = Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = server.server_addr().to_ip().ok_or("no address")?.port();
+    let endpoint = Arc::new(crate::endpoint::Endpoint::new(port)?);
     let mut random = [0u8; 24];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -536,6 +565,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         })),
         queue: queue.clone(),
         run: None,
+        endpoint: endpoint.clone(),
         stopping: None,
         remembered: String::new(),
     };
@@ -544,11 +574,24 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     daemon.mux.bus.hide(daemon.secrets());
     let bus = daemon.mux.bus.clone();
     {
+        let endpoint = endpoint.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                if let Some(pool) = endpoint.pool() {
+                    pool.close_idle();
+                }
+            }
+        });
+    }
+    {
         let token = token.clone();
+        let endpoint = endpoint.clone();
         std::thread::spawn(move || {
             for req in server.incoming_requests() {
-                let (token, queue, bus) = (token.clone(), queue.clone(), bus.clone());
-                std::thread::spawn(move || answer(req, &token, &queue, &bus));
+                let (token, queue, bus, endpoint) =
+                    (token.clone(), queue.clone(), bus.clone(), endpoint.clone());
+                std::thread::spawn(move || answer(req, &token, &queue, &bus, &endpoint));
             }
         });
     }
