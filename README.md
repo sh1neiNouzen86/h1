@@ -75,15 +75,26 @@ unit's post, the done condition and the tools found on this host.
 | process left, or killed | KIA, replaced (up to `respawn`) |
 | screen says nothing new for `stall` | KIA, replaced. Spinners and clocks do not count |
 | died on start, or `fail` text on a still screen | the house rests, next house in the ladder |
-| half of `budget` | the house's `compact` command is typed |
+| a pi reply fails | asked again twice, then the house rests |
+| half of `budget` | pi compacts and is told its objective and progress again; other programs get the house's `compact` command typed |
 | all of `budget` | KIA, replaced |
 
 No agent spawns until every service is healthy.
+
+Every unit is told the scope's plain variables, the names (never the values) of
+its secrets, the forge account from `anchors` and the host's tool versions. pi
+units keep that and their brief in the system prompt.
+
+If a daemon dies without `h1 down`, the next command starts a new one, ends the
+processes the old one left and runs the plan again. Units already done stay done.
 
 ## Limits
 
 - A `file:` check only proves the file exists. Agents are told the condition, so
   use `cmd:` when the content matters.
-- Health is pi's session size. Providers that report no usage are estimated from
-  the message text, which leaves out the system prompt and tools.
+- Health is pi's own context estimate. Providers that report no usage are counted
+  from the message text.
+- Muse (muse-proxy) holds the history itself, rotates to a fresh chat every 14
+  turns or 45,000 characters and then resends at most 15,000. `budget` measures
+  pi's transcript, not what Muse still remembers: keep jobs small for it.
 - Built and run on Linux only; macOS and Windows are untried. `h1 mem` needs /proc.
