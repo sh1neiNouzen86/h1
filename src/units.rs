@@ -50,6 +50,9 @@ pub struct Unit {
     checked: bool,
     #[serde(skip)]
     probing: bool,
+    /// The check was run once more after the process left.
+    #[serde(skip)]
+    last_look: bool,
     #[serde(skip)]
     next_done: Instant,
     #[serde(skip)]
@@ -110,6 +113,7 @@ impl Units {
                     done: false,
                     checked: a.done.is_none(),
                     probing: false,
+                    last_look: false,
                     next_done: now,
                     next_health: now,
                 });
@@ -197,6 +201,7 @@ impl Units {
         let u = &mut self.list[i];
         u.attempt += 1;
         u.compacted = false;
+        u.last_look = false;
         u.tokens = None;
         u.house = house.clone();
         let u = &self.list[i];
@@ -275,6 +280,8 @@ impl Units {
         u.note = why.to_owned();
         u.house_deaths += u32::from(house_fault);
         let Some(a) = agent(plan, u.at) else { return };
+        // It may have finished just before it died: look before replacing it.
+        u.checked = a.done.is_none();
         let own_deaths = u.attempt.saturating_sub(u.house_deaths);
         if own_deaths > a.respawn || u.house_deaths > HOUSE_DEATHS {
             u.state = State::Failed;
@@ -490,6 +497,17 @@ impl Units {
             self.lose(plan, mux, i, "terminal vanished", false);
             return;
         };
+        // It left: let the done check have the last word before calling it KIA.
+        if !pane.alive() && !u.done && a.done.is_some() && !(u.last_look && !u.probing) {
+            if !u.probing {
+                u.last_look = true;
+                u.probing = true;
+                if let Some(job) = self.check_job(plan, i) {
+                    jobs.push(job);
+                }
+            }
+            return;
+        }
         // Trouble is only looked for on a still screen, near its end.
         let trouble = (pane.alive() && pane.quiet() >= Duration::from_secs(10))
             .then(|| {

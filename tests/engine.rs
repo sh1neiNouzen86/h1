@@ -102,7 +102,9 @@ fn units_are_replaced_until_the_objective_is_met() {
         if [ "$H1_UNIT" != u-1 ] && [ ! -e tried-$H1_UNIT ]; then
           touch tried-$H1_UNIT; echo thinking; sleep 60
         fi
-        sleep 0.3; echo ok > out-$H1_UNIT; echo wrote; sleep 60"#;
+        sleep 0.3; echo ok > out-$H1_UNIT; echo wrote
+        # u-1 leaves at once; that is still a win, not a death.
+        [ "$H1_UNIT" = u-1 ] || sleep 60"#;
     std::fs::write(dir.join("agent.sh"), agent).unwrap();
     let bp = r#"
         defaults { spawn_every = "50ms" }
@@ -167,6 +169,10 @@ fn units_are_replaced_until_the_objective_is_met() {
     assert!(
         run.units.list.iter().all(|u| u.state == State::Done),
         "{log:#?}"
+    );
+    assert!(
+        !has("kia u-1 exited"),
+        "a finished unit counted as KIA: {log:#?}"
     );
     assert!(has("house dead down: died on start"), "{log:#?}");
     assert!(has("kia u-2 stalled"), "{log:#?}");

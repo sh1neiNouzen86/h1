@@ -1,0 +1,57 @@
+battleplan 1
+
+// Services first, then agent units on real houses. No Claude: `deny` is on by
+// default, and pi loads only the Muse proxy, never its Claude provider.
+env {
+  require = ["HOME"]
+  tools   = ["pi", "python3"]
+}
+
+variable "local_url" { default = "http://bourbon:8600/v1/models" }
+variable "muse_ext" { default = "${env.HOME}/.local/share/pi-agent-extensions/muse-proxy/index.ts" }
+
+// The ladder: your own hardware first, then Muse.
+house "qwen4" {
+  run   = ["pi", "--provider", "llama-swap", "--model", "qwen4-35b-a3b-64k",
+           "-na", "--no-mcp", "--no-extensions", "--session-dir", "${unit_dir}/session"]
+  slots = 2
+  probe = "${var.local_url}"
+}
+house "muse" {
+  run     = ["pi", "--provider", "muse", "--model", "muse",
+             "-na", "--no-mcp", "--no-extensions", "-e", "${var.muse_ext}",
+             "--session-dir", "${unit_dir}/session"]
+  slots   = 4
+  compact = "/compact"
+}
+
+production "store" {
+  run    = ["python3", "-m", "http.server", "7101", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "tcp:7101"
+}
+production "api" {
+  run    = ["python3", "-m", "http.server", "7102", "--bind", "127.0.0.1"]
+  cwd    = "examples/field"
+  health = "http://127.0.0.1:7102/"
+  after  = ["store"]
+}
+
+production "scouts" {
+  houses = ["qwen4", "muse"]
+  units  = 3
+  cwd    = "examples/field"
+  brief  = "Write the file ${unit}.md in the current folder: a title line and three short bullet points about terminal multiplexers. Topic number ${index}: 1 is history, 2 is PTYs, 3 is scrollback. Use your write tool once."
+  done   = "file:${unit}.md"
+  stall  = "3m"
+  budget = 60000
+}
+
+production "report" {
+  houses = ["qwen4", "muse"]
+  cwd    = "examples/field"
+  brief  = "Read the files scouts-1.md, scouts-2.md and scouts-3.md in the current folder, then write REPORT.md with one bullet per file that sums it up."
+  done   = "file:REPORT.md"
+  stall  = "3m"
+  after  = ["scouts"]
+}

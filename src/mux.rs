@@ -191,6 +191,19 @@ pub struct Mux {
     sink: Sink,
 }
 
+/// A fingerprint of what a screen says. Spinners and running clocks are left
+/// out, so a program that only waits does not look busy.
+fn progress(screen: &str, scrolled: usize) -> u64 {
+    screen
+        .chars()
+        .filter(|c| !c.is_ascii_digit() && !('\u{2800}'..='\u{28ff}').contains(c))
+        .map(u32::from)
+        .chain([scrolled as u32])
+        .fold(0xcbf29ce484222325u64, |h, c| {
+            (h ^ u64::from(c)).wrapping_mul(0x100000001b3)
+        })
+}
+
 /// Signal a child and everything in its session.
 fn signal(pid: u32, hard: bool) {
     #[cfg(unix)]
@@ -391,10 +404,7 @@ impl Mux {
                     let _ = pane.input.send(replies);
                 }
                 pane.rev += 1;
-                let text = pane.text();
-                let hash = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-                    (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-                });
+                let hash = progress(&pane.text(), pane.terminal.scrollback_rows().unwrap_or(0));
                 if hash != pane.screen_hash {
                     pane.screen_hash = hash;
                     pane.last_change = Instant::now();
@@ -438,7 +448,12 @@ impl Mux {
         if let Some(pid) = pid {
             signal(pid, false);
         }
-        self.event("killed", &name, why);
+        let kind = if why.starts_with("KIA") {
+            "killed"
+        } else {
+            "stopped"
+        };
+        self.event(kind, &name, why);
     }
 
     pub fn tick(&mut self) {

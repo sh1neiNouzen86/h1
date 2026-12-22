@@ -246,6 +246,12 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         match (vars.contains_key(&name), default) {
             (true, _) => {}
             (false, Some(d)) => {
+                // A default may itself name the scope or the environment.
+                let d = bp::expand(&d, |n| match n.strip_prefix("env.") {
+                    Some(v) => Some(base_env.get(v).cloned().unwrap_or_default()),
+                    None if n == "scope" => Some(input.scope.display().to_string()),
+                    None => None,
+                });
                 vars.insert(name, d);
             }
             (false, None) => problems.push(format!("variable {name} has no value; use --var")),

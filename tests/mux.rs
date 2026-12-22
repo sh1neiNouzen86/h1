@@ -65,6 +65,17 @@ fn hosts_a_pty_and_keeps_its_screen() {
 }
 
 #[test]
+fn a_spinner_is_not_progress() {
+    let (mut mux, rx) = mux();
+    let spin = r#"echo working; i=0; while :; do i=$((i+1)); printf '\r\342\240\213 %ss' $i; sleep 0.05; done"#;
+    mux.spawn(shell("spin", spin)).unwrap();
+    until(&mut mux, &rx, |m| {
+        m.named("spin").unwrap().quiet() > Duration::from_millis(600)
+    });
+    assert!(mux.named("spin").unwrap().text().contains("working"));
+}
+
+#[test]
 fn kill_is_forced_and_recorded() {
     let (mut mux, rx) = mux();
     let id = mux

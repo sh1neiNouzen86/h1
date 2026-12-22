@@ -116,13 +116,16 @@ function layout(panes, run) {
   }
   const names = [...groups.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   let x = 0, serviceY = 0, serviceX = null;
+  // Services share one column, as wide as the longest line of generations.
+  const serviceWidth = Math.max(0, ...[...groups.values()].filter(l => l[0].tag.kind === "service")
+    .map(l => l.length * (Math.max(...l.map(p => p.cols * CW + 16)) + 8)));
   for (const name of names) {
     const list = groups.get(name);
     const isService = list[0].tag.kind === "service";
     const w = Math.max(...list.map(p => p.cols * CW + 16)), h = Math.max(...list.map(p => p.rows * LH + HEAD + 10));
     const gens = new Map();
     let cx = x, cy = 0;
-    if (isService) { if (serviceX === null) { serviceX = x; x += w + GAP * 2; } cx = serviceX; cy = serviceY; }
+    if (isService) { if (serviceX === null) { serviceX = x; x += serviceWidth + GAP * 2; } cx = serviceX; cy = serviceY; }
     let label = labels.get(name);
     if (!label) { label = document.createElement("div"); label.className = "label"; world.appendChild(label); labels.set(name, label); }
     label.textContent = name; label.style.left = cx + "px"; label.style.top = cy + "px";
