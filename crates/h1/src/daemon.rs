@@ -297,6 +297,7 @@ fn run_foreground(args: DaemonRunArgs) -> Result<i32> {
     let _ = fs::write(&pid_file, format!("{}\n", std::process::id()));
 
     let state = Arc::new(DaemonState::new(socket.clone()));
+    if let Some(http_addr) = &args.http {
         let token = match &args.token_env {
             Some(var) => Some(
                 env::var(var)
