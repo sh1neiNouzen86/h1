@@ -7,7 +7,7 @@ env {
   tools   = ["pi", "python3"]
 }
 
-variable "local_url" { default = "http://bourbon:8600/v1/models" }
+variable "local_url" { default = "http://127.0.0.1:8600/v1/models" }
 variable "muse_ext" { default = "${env.HOME}/.local/share/pi-agent-extensions/muse-proxy/index.ts" }
 
 // The ladder: your own hardware first, then Muse.

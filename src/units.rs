@@ -255,7 +255,10 @@ impl Units {
             let _ = std::fs::write(&ext, include_str!("pi_unit.ts"));
             argv.extend(["-e".into(), ext.display().to_string()]);
         }
-        let brief = self.brief(plan, u, a, &p.cwd);
+        let mut brief = self.brief(plan, u, a, &p.cwd);
+        for value in &plan.secrets {
+            brief = brief.replace(value, "<secret>");
+        }
         let _ = std::fs::write(unit_dir.join("brief"), &brief);
         argv.push(brief);
 

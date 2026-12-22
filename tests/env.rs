@@ -119,3 +119,179 @@ fn diff_is_per_scope() {
     );
     assert!(lines.iter().any(|l| l.starts_with("~ scope:")));
 }
+
+/// Each way of being wrong is named; none of them yields a quiet wrong value.
+#[test]
+fn broken_declarations_are_named() {
+    let break_it = |name: &str, bp: &str, dotenv: &str, want: &str| {
+        let dir = scope(&format!("broken-{name}"), bp);
+        std::fs::write(dir.join(".env"), dotenv).unwrap();
+        let problems = match Spec::for_scope(&dir) {
+            Err(e) => vec![e],
+            Ok(spec) => {
+                resolve(Request {
+                    scope: &dir,
+                    process: &vars(&[("PATH", "/usr/bin:/bin")]),
+                    spec: &spec,
+                    probe: true,
+                })
+                .problems
+            }
+        };
+        assert!(
+            problems.iter().any(|p| p.contains(want)),
+            "{name}: wanted `{want}` in {problems:?}"
+        );
+        assert!(!problems.join(" ").contains("s3cret"), "{name} leaked");
+    };
+    let d = r#"env { dotenv = [".env"] }"#;
+    break_it("syntax", "env { set = ", "", "line 1");
+    break_it("unknown", "env { sett = {} }", "", "`sett`");
+    break_it("type", "env { require = \"A\" }", "", "`require` must be");
+    break_it("login", "env { login = \"maybe\" }", "", "`login` must be");
+    break_it("require", "env { require = [\"A\"] }", "", "A is not set");
+    break_it(
+        "empty",
+        "env { require = [\"A\"] set = { A = \"\" } }",
+        "",
+        "A is not set",
+    );
+    break_it(
+        "unset",
+        "env { require = [\"PATH\"] unset = [\"PATH\"] }",
+        "",
+        "PATH is not set",
+    );
+    break_it(
+        "ref",
+        "env { set = { B = \"${env.NOPE}/x\" } }",
+        "",
+        "${env.NOPE}",
+    );
+    break_it("word", "env { set = { B = \"${nope}\" } }", "", "${nope}");
+    break_it(
+        "name",
+        "env { set = { \"a b\" = \"1\" } }",
+        "",
+        "not a variable name",
+    );
+    break_it(
+        "tool",
+        "env { tools = [\"no-such-h1\"] }",
+        "",
+        "not on PATH",
+    );
+    break_it(
+        "version",
+        "env { tools = [\"git>=999\"] }",
+        "",
+        "wants git>=999",
+    );
+    break_it(
+        "rule",
+        "env { tools = [\"git>=x\"] }",
+        "",
+        "no version number",
+    );
+    break_it(
+        "account",
+        "env { anchors = [\"forge.invalid/x\"] }",
+        "",
+        "not logged in",
+    );
+    break_it("nofile", "env { dotenv = [\"gone\"] }", "", "dotenv");
+    break_it("noequals", d, "s3cret", "line 1 is not NAME=value");
+    break_it("badkey", d, "1A=s3cret", "not a variable name");
+    break_it("open", d, "A=\"s3cret", "never closes");
+    break_it("trail", d, "A=\"s3cret\" x", "after its closing quote");
+    break_it("dotref", d, "A=${NOPE}s3cret", "${NOPE}");
+}
+
+#[test]
+fn dotenv_values_and_secrets() {
+    let dir = scope(
+        "values",
+        r#"env { dotenv = [".env"] set = { BIN = "${env.BASE}/bin" AUTHED = "u ${env.DB_PASS}" } }"#,
+    );
+    std::fs::write(
+        dir.join(".env"),
+        "BASE=/opt\nPORT=80 # web\nHERE=${BASE}/x\nTWO=\"a\\nb\"\nRAW='${BASE} # kept'\n\
+         DB_PASS=pass-one\n",
+    )
+    .unwrap();
+    let get = |token: &str| {
+        resolve(Request {
+            scope: &dir,
+            process: &vars(&[
+                ("GITHUB_PAT", token),
+                ("SENTRY_DSN", "https://abc@sentry.invalid/1"),
+                ("HTTP_AUTH", "basic-zzz"),
+                ("MYSQL_PWD", "mysql-zzz"),
+                ("PWD", "/somewhere"),
+            ]),
+            spec: &Spec::for_scope(&dir).unwrap(),
+            probe: false,
+        })
+    };
+    let r = get("first-token");
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let value = |k: &str| r.vars[k].value.as_str();
+    assert_eq!(
+        (
+            value("BIN"),
+            value("PORT"),
+            value("HERE"),
+            value("TWO"),
+            value("RAW")
+        ),
+        ("/opt/bin", "80", "/opt/x", "a\nb", "${BASE} # kept")
+    );
+    let shown = serde_json::to_string(&r.masked()).unwrap();
+    let saved = serde_json::to_string(&r.snapshot(b"key")).unwrap();
+    for secret in [
+        "first-token",
+        "abc@sentry",
+        "basic-zzz",
+        "mysql-zzz",
+        "pass-one",
+    ] {
+        assert!(
+            !shown.contains(secret) && !saved.contains(secret),
+            "{secret}"
+        );
+    }
+    assert!(shown.contains("/somewhere"));
+    // A changed secret shows as changed, and still not its value.
+    let lines = diff(&r.snapshot(b"key"), &get("second-token").snapshot(b"key"));
+    assert_eq!(lines, ["~ var GITHUB_PAT: <secret> -> <secret>"]);
+    let across = diff(&r.snapshot(b"key"), &r.snapshot(b"other"));
+    assert!(across.iter().all(|l| l.starts_with('?')), "{across:?}");
+}
+
+/// The real binary from a shell with nothing set: same place for its state,
+/// nothing written into the project.
+#[test]
+fn an_empty_shell_leaves_the_project_alone() {
+    let dir = scope("empty-shell", "env {}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
+        .args(["ls"])
+        .env_clear()
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("nothing is running"), "{said}");
+    assert!(!dir.join(".h1").exists());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
+        .args(["env", "--json"])
+        .env_clear()
+        .env("H1_HOME", dir.join("home"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

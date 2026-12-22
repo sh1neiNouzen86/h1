@@ -264,7 +264,7 @@ pub fn parse(src: &str) -> Result<Vec<Block>, Error> {
 }
 
 /// Replace `${name}` using `look`; names it does not know are kept for later.
-pub fn expand(text: &str, look: impl Fn(&str) -> Option<String>) -> String {
+pub fn expand(text: &str, mut look: impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("${") {

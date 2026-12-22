@@ -13,8 +13,43 @@ pub type Vars = BTreeMap<String, String>;
 
 /// Tools every scope takes inventory of, declared or not.
 const KNOWN_TOOLS: &[&str] = &[
-    "act", "anchor", "bourbon", "cargo", "codex", "docker", "gh", "git", "muse", "node",
-    "opencode", "pi", "podman", "python3", "rustc", "zig",
+    "act",
+    "anchor",
+    "aws",
+    "bourbon",
+    "bun",
+    "cargo",
+    "clang",
+    "cmake",
+    "codex",
+    "curl",
+    "deno",
+    "docker",
+    "gcc",
+    "gh",
+    "git",
+    "go",
+    "jq",
+    "kubectl",
+    "make",
+    "mise",
+    "muse",
+    "node",
+    "npm",
+    "nvim",
+    "opencode",
+    "pi",
+    "pnpm",
+    "podman",
+    "python3",
+    "rg",
+    "rustc",
+    "ssh",
+    "tailscale",
+    "terraform",
+    "tmux",
+    "uv",
+    "zig",
 ];
 
 /// Variables of a parent agent or terminal that must not reach a unit.
@@ -28,23 +63,45 @@ pub fn is_leak(name: &str) -> bool {
 
 pub fn is_secret(name: &str, value: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    let named = [
-        "KEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIAL",
-        "COOKIE",
-    ]
-    .iter()
-    .any(|w| upper.contains(w));
-    // A URL that carries a password.
+    // Where a shell is, and where an agent socket is, are not secrets.
+    let place = matches!(upper.as_str(), "PWD" | "OLDPWD") || upper.ends_with("_SOCK");
+    let named = !place
+        && ([
+            "KEY",
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "PASSWD",
+            "CREDENTIAL",
+            "COOKIE",
+            "DSN",
+        ]
+        .iter()
+        .any(|w| upper.contains(w))
+            || upper
+                .split('_')
+                .any(|w| matches!(w, "PAT" | "PWD" | "PASS" | "AUTH")));
+    // A URL with a login in it. `ssh://git@host` names no secret.
     let in_url = value
         .split_once("://")
         .and_then(|(_, rest)| rest.split_once('@'))
-        .is_some_and(|(auth, _)| auth.contains(':') && !auth.contains('/'));
-    named || in_url
+        .is_some_and(|(auth, _)| !auth.is_empty() && auth != "git" && !auth.contains('/'));
+    // Token formats that say what they are.
+    let shaped = [
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "sk-",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+    ]
+    .iter()
+    .any(|p| value.starts_with(p) && value.len() >= 16)
+        || (value.contains("-----BEGIN") && value.contains("PRIVATE KEY"));
+    named || in_url || shaped
 }
 
 /// What a scope or a plan declares about its environment.
@@ -57,6 +114,8 @@ pub struct Spec {
     pub anchors: Vec<String>,
     pub secret: Vec<String>,
     pub unset: Vec<String>,
+    /// Start from the login shell's environment, so every launcher agrees.
+    pub login: bool,
 }
 
 impl Spec {
@@ -80,10 +139,15 @@ impl Spec {
                 "anchors" => self.anchors.extend(a.value.as_strings().map_err(bad)?),
                 "secret" => self.secret.extend(a.value.as_strings().map_err(bad)?),
                 "unset" => self.unset.extend(a.value.as_strings().map_err(bad)?),
+                "login" => match a.value.as_str().map_err(bad)? {
+                    "yes" => self.login = true,
+                    "no" => self.login = false,
+                    _ => return Err(bad("\"yes\" or \"no\"")),
+                },
                 other => {
                     return Err(format!(
                         "{source} line {}: env has no `{other}`; it takes set, dotenv, require, \
-                         tools, anchors, secret, unset",
+                         tools, anchors, secret, unset, login",
                         a.line
                     ));
                 }
@@ -96,7 +160,12 @@ impl Spec {
     pub fn for_scope(scope: &Path) -> Result<Spec, String> {
         let mut spec = Spec::default();
         let file = scope.join("h1.bp");
-        if let Ok(text) = std::fs::read_to_string(&file) {
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        if let Some(text) = text {
             let blocks = bp::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
             for block in blocks.iter().filter(|b| b.kind == "env") {
                 spec.add(block, scope, "h1.bp")?;
@@ -141,7 +210,7 @@ impl Resolved {
             .collect()
     }
 
-    /// A copy safe to print or save: secret values are not kept.
+    /// A copy safe to print: secret values are not kept.
     pub fn masked(&self) -> Resolved {
         let mut out = self.clone();
         for v in out.vars.values_mut().filter(|v| v.secret) {
@@ -149,6 +218,43 @@ impl Resolved {
         }
         out
     }
+
+    /// A copy safe to save. Each secret becomes a tag made with this user's
+    /// `key`, so `diff` can tell it changed and nobody can read it back.
+    pub fn snapshot(&self, key: &[u8]) -> Resolved {
+        let mut out = self.clone();
+        for (name, v) in out.vars.iter_mut().filter(|(_, v)| v.secret) {
+            v.value = format!(
+                "<secret {}:{}>",
+                tag(key, "key id", ""),
+                tag(key, name, &v.value)
+            );
+        }
+        out
+    }
+
+    /// Values that must not appear in anything h1 shows.
+    pub fn secret_values(&self) -> Vec<String> {
+        self.vars
+            .values()
+            .filter(|v| v.secret && v.value.len() >= 6)
+            .map(|v| v.value.clone())
+            .collect()
+    }
+}
+
+fn tag(key: &[u8], name: &str, value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [key, name.as_bytes(), value.as_bytes()] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    h.finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub struct Request<'a> {
@@ -159,22 +265,184 @@ pub struct Request<'a> {
     pub probe: bool,
 }
 
-fn read_dotenv(path: &Path) -> Result<Vec<(String, String)>, String> {
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Read one dotenv file. `known` answers `${NAME}` for names set elsewhere.
+/// Problems give line numbers and names, never values.
+fn read_dotenv(
+    path: &Path,
+    known: &Vars,
+    problems: &mut Vec<String>,
+) -> Result<Vec<(String, String)>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.strip_prefix("export ").unwrap_or(l).split_once('='))
-        .map(|(k, v)| {
-            let v = v.trim();
-            let v = ['"', '\'']
-                .iter()
-                .find_map(|&q| v.strip_prefix(q)?.strip_suffix(q))
-                .unwrap_or(v);
-            (k.trim().to_owned(), v.to_owned())
-        })
-        .collect())
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut lines = text.lines().enumerate();
+    while let Some((at, line)) = lines.next() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let here = format!("{} line {}", path.display(), at + 1);
+        let Some((name, rest)) = line.strip_prefix("export ").unwrap_or(line).split_once('=')
+        else {
+            problems.push(format!("{here} is not NAME=value"));
+            continue;
+        };
+        let name = name.trim().to_owned();
+        if !is_name(&name) {
+            problems.push(format!("{here}: `{name}` is not a variable name"));
+            continue;
+        }
+        let rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (raw, literal) = match quote {
+            Some(q) => {
+                // A quoted value may run over several lines.
+                let mut body = rest[1..].to_owned();
+                let mut value = String::new();
+                let after = loop {
+                    let mut escaped = false;
+                    let mut end = None;
+                    for (i, c) in body.char_indices() {
+                        if escaped {
+                            match c {
+                                'n' => value.push('\n'),
+                                't' => value.push('\t'),
+                                '"' | '\\' | '$' => value.push(c),
+                                other => value.extend(['\\', other]),
+                            }
+                            escaped = false;
+                        } else if c == '\\' && q == '"' {
+                            escaped = true;
+                        } else if c == q {
+                            end = Some(i);
+                            break;
+                        } else {
+                            value.push(c);
+                        }
+                    }
+                    if let Some(i) = end {
+                        break Some(body[i + 1..].trim().to_owned());
+                    }
+                    match lines.next() {
+                        Some((_, more)) => {
+                            value.push('\n');
+                            body = more.to_owned();
+                        }
+                        None => break None,
+                    }
+                };
+                match after {
+                    None => {
+                        problems.push(format!("{here}: {name} has a quote that never closes"));
+                        continue;
+                    }
+                    Some(t) if !t.is_empty() && !t.starts_with('#') => {
+                        problems.push(format!("{here}: {name} has text after its closing quote"));
+                        continue;
+                    }
+                    Some(_) => (value, q == '\''),
+                }
+            }
+            None => {
+                let cut = if rest.starts_with('#') {
+                    0
+                } else {
+                    rest.find(" #")
+                        .or_else(|| rest.find("\t#"))
+                        .unwrap_or(rest.len())
+                };
+                (rest[..cut].trim_end().to_owned(), false)
+            }
+        };
+        let value = if literal {
+            raw
+        } else {
+            bp::expand(&raw, |wanted| {
+                known.get(wanted).cloned().or_else(|| {
+                    pairs
+                        .iter()
+                        .rev()
+                        .find(|(k, _)| k == wanted)
+                        .map(|(_, v)| v.clone())
+                        .or_else(|| {
+                            problems.push(format!(
+                                "{here}: {name} uses ${{{wanted}}}, which is not set"
+                            ));
+                            None
+                        })
+                })
+            })
+        };
+        pairs.push((name, value));
+    }
+    Ok(pairs)
+}
+
+/// What the login shell exports, started from almost nothing.
+fn login_env(process: &Vars) -> Result<Vars, String> {
+    let (home, shell) = account();
+    let pick = |name: &str, or: &str| process.get(name).cloned().unwrap_or_else(|| or.into());
+    let shell = pick("SHELL", &shell);
+    let mut base = Vars::new();
+    base.insert("HOME".into(), pick("HOME", &home));
+    base.insert("TERM".into(), "dumb".into());
+    for name in ["USER", "LOGNAME", "XDG_RUNTIME_DIR"] {
+        if let Some(v) = process.get(name) {
+            base.insert(name.into(), v.clone());
+        }
+    }
+    let out = capture(
+        Path::new(&shell),
+        &["-l", "-c", "env -0"],
+        &base,
+        Duration::from_secs(10),
+    )
+    .ok_or_else(|| format!("login shell {shell} did not answer"))?;
+    let vars: Vars = out
+        .split('\0')
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| is_name(k) && !matches!(*k, "_" | "SHLVL" | "PWD" | "OLDPWD" | "TERM"))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    if vars.contains_key("PATH") {
+        Ok(vars)
+    } else {
+        Err(format!("login shell {shell} exported no PATH"))
+    }
+}
+
+/// This user's home and shell, for a caller that has neither set.
+pub(crate) fn account() -> (String, String) {
+    #[cfg(unix)]
+    // SAFETY: getpwuid returns a pointer to static storage or null; the
+    // strings are copied out at once.
+    unsafe {
+        let p = libc::getpwuid(libc::getuid());
+        if !p.is_null() {
+            let text =
+                |s: *const libc::c_char| std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned();
+            return (text((*p).pw_dir), text((*p).pw_shell));
+        }
+    }
+    (String::new(), "/bin/sh".into())
+}
+
+fn hostname(env: &Vars) -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: the buffer is writable for the length given.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            return String::from_utf8_lossy(&buf[..end]).into_owned();
+        }
+    }
+    env.get("COMPUTERNAME").cloned().unwrap_or_default()
 }
 
 /// Find an executable on `PATH`, or check a path as given.
@@ -210,6 +478,10 @@ pub enum Rule {
 }
 
 impl Rule {
+    fn is_empty(&self) -> bool {
+        matches!(self, Rule::Prefix(v) | Rule::AtLeast(v) if v.is_empty())
+    }
+
     fn allows(&self, have: &[u64]) -> bool {
         match self {
             Rule::Prefix(want) => have.starts_with(want),
@@ -299,7 +571,7 @@ pub fn resolve(req: Request) -> Resolved {
     let spec = req.spec;
     let mut problems = Vec::new();
     let mut vars: BTreeMap<String, Var> = BTreeMap::new();
-    let mut put = |k: String, value: String, source: String| {
+    let put = |vars: &mut BTreeMap<String, Var>, k: String, value: String, source: String| {
         let secret = spec.secret.contains(&k) || is_secret(&k, &value);
         vars.insert(
             k,
@@ -311,31 +583,86 @@ pub fn resolve(req: Request) -> Resolved {
         );
     };
 
+    let login = match spec.login.then(|| login_env(req.process)) {
+        Some(Ok(vars)) => vars,
+        Some(Err(e)) => {
+            problems.push(e);
+            Vars::new()
+        }
+        None => Vars::new(),
+    };
+    let mut process = login.clone();
+    process.extend(req.process.clone());
+    // The login PATH comes first, so tools resolve the same from anywhere;
+    // whatever else the caller had follows.
+    if let Some(base) = login.get("PATH") {
+        let mut dirs: Vec<&str> = base.split(':').collect();
+        for extra in req
+            .process
+            .get("PATH")
+            .map_or("", String::as_str)
+            .split(':')
+        {
+            if !extra.is_empty() && !dirs.contains(&extra) {
+                dirs.push(extra);
+            }
+        }
+        process.insert("PATH".into(), dirs.join(":"));
+    }
+
     // Lowest first: dotenv files, then the calling process, then `set`.
     for (file, from) in &spec.dotenv {
-        match read_dotenv(file) {
+        match read_dotenv(file, &process, &mut problems) {
             Ok(pairs) => {
                 for (k, v) in pairs {
-                    put(k, v, format!("dotenv {}", file.display()));
+                    put(&mut vars, k, v, format!("dotenv {}", file.display()));
                 }
             }
             Err(e) => problems.push(format!("{from}: dotenv {e}")),
         }
     }
-    for (k, v) in req.process {
-        put(k.clone(), v.clone(), "process".into());
+    for (k, v) in &process {
+        let from = if req.process.contains_key(k) {
+            "process"
+        } else {
+            "login"
+        };
+        put(&mut vars, k.clone(), v.clone(), from.into());
     }
     let scope_text = req.scope.display().to_string();
     for (k, v, from) in &spec.set {
-        let value = bp::expand(v, |name| match name {
-            "scope" => Some(scope_text.clone()),
-            _ => name
-                .strip_prefix("env.")
-                .map(|n| req.process.get(n).cloned().unwrap_or_default()),
+        if !is_name(k) {
+            problems.push(format!("{from}: `{k}` is not a variable name"));
+            continue;
+        }
+        let mut uses_secret = false;
+        let value = bp::expand(v, |name| {
+            if name == "scope" {
+                return Some(scope_text.clone());
+            }
+            let found = name.strip_prefix("env.").and_then(|n| vars.get(n));
+            match found {
+                Some(var) => {
+                    uses_secret |= var.secret;
+                    Some(var.value.clone())
+                }
+                None => {
+                    problems.push(format!("{from}: {k} uses ${{{name}}}, which is not set"));
+                    None
+                }
+            }
         });
-        put(k.clone(), value, from.clone());
+        put(&mut vars, k.clone(), value, from.clone());
+        if uses_secret && let Some(var) = vars.get_mut(k) {
+            var.secret = true;
+        }
     }
-    put("H1_SCOPE".into(), scope_text.clone(), "h1".into());
+    put(
+        &mut vars,
+        "H1_SCOPE".into(),
+        scope_text.clone(),
+        "h1".into(),
+    );
     for name in &spec.unset {
         vars.remove(name);
     }
@@ -397,6 +724,10 @@ pub fn resolve(req: Request) -> Resolved {
         let (name, Some(rule)) = wanted(spec_tool) else {
             continue;
         };
+        if rule.is_empty() {
+            problems.push(format!("tool rule `{spec_tool}` has no version number"));
+            continue;
+        }
         let Some(tool) = tools.get(name).filter(|t| t.path.is_some()) else {
             continue;
         };
@@ -424,11 +755,7 @@ pub fn resolve(req: Request) -> Resolved {
         }
     }
 
-    let host = std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .or_else(|| env.get("COMPUTERNAME").cloned())
-        .unwrap_or_default();
+    let host = hostname(&env);
     Resolved {
         scope: scope_text,
         host,
@@ -473,8 +800,37 @@ pub fn diff(old: &Resolved, new: &Resolved) -> Vec<String> {
             out.push(format!("~ {what}: {a} -> {b}"));
         }
     }
-    let (old, new) = (old.masked(), new.masked());
-    walk(&mut out, "var", &old.vars, &new.vars, |v| v.value.clone());
+    let names: std::collections::BTreeSet<&String> =
+        old.vars.keys().chain(new.vars.keys()).collect();
+    let show = |v: &Var| {
+        if v.secret {
+            "<secret>".to_owned()
+        } else {
+            v.value.clone()
+        }
+    };
+    // Tags made with different keys cannot be compared.
+    let key_of = |v: &str| {
+        v.strip_prefix("<secret ")
+            .and_then(|t| t.split_once(':'))
+            .map(|(k, _)| k.to_owned())
+    };
+    for k in names {
+        match (old.vars.get(k), new.vars.get(k)) {
+            (Some(a), None) => out.push(format!("- var {k} = {}", show(a))),
+            (None, Some(b)) => out.push(format!("+ var {k} = {}", show(b))),
+            (Some(a), Some(b)) if a.value != b.value => {
+                if key_of(&a.value) != key_of(&b.value) && (a.secret || b.secret) {
+                    out.push(format!(
+                        "? var {k}: secret, not comparable between these two"
+                    ));
+                } else {
+                    out.push(format!("~ var {k}: {} -> {}", show(a), show(b)));
+                }
+            }
+            _ => {}
+        }
+    }
     walk(&mut out, "tool", &old.tools, &new.tools, |t| {
         match &t.path {
             Some(p) => format!("{p} {}", t.version),

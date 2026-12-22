@@ -155,13 +155,30 @@ impl Daemon {
                 Ok(json!({ "text": run.done(&unit)? }))
             }
             "mem" => Ok(mem::report(&self.mux)),
-            "state" => Ok(self.state(&body)),
+            "state" => {
+                let state = self.state(&body);
+                Ok(self.redacted(state))
+            }
             "down" => {
                 self.stop();
                 Ok(json!({}))
             }
             other => Err(format!("unknown request {other}")),
         }
+    }
+
+    /// Take every secret value out of something about to be shown.
+    fn redacted(&self, shown: Value) -> Value {
+        let own = std::env::vars()
+            .filter(|(k, v)| v.len() >= 6 && crate::env::is_secret(k, v))
+            .map(|(_, v)| v);
+        let plan = self.run.iter().flat_map(|r| r.plan.secrets.clone());
+        let mut text = shown.to_string();
+        for secret in own.chain(plan) {
+            let quoted = Value::String(secret).to_string();
+            text = text.replace(&quoted[1..quoted.len() - 1], "<secret>");
+        }
+        serde_json::from_str(&text).unwrap_or(Value::Null)
     }
 
     /// Everything a viewer needs. A screen is sent only if it changed since

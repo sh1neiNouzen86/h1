@@ -88,6 +88,8 @@ pub struct Plan {
     pub spawn_every_ms: u64,
     /// The host's tooling, as every unit is told it.
     pub tools: String,
+    /// Secret values, so nothing h1 shows can carry one.
+    pub secrets: Vec<String>,
     /// `--var` values, kept so the plan can be built again.
     pub vars: Vars,
     /// What the scope declared, as every unit is told it. No secret values.
@@ -237,6 +239,36 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
 
     // Variables first, so every later string can use them.
     let mut vars = input.vars.clone();
+    // Every reference must name something: an empty string is never guessed.
+    let mut texts: Vec<(usize, &bp::Value)> = blocks
+        .iter()
+        .filter(|b| b.kind != "env")
+        .flat_map(|b| b.attrs.iter().map(|a| (a.line, &a.value)))
+        .collect();
+    while let Some((line, value)) = texts.pop() {
+        match value {
+            bp::Value::Str(s) => {
+                bp::expand(s, |name| {
+                    let missing = if let Some(v) = name.strip_prefix("env.") {
+                        !base_env.contains_key(v)
+                    } else if let Some(v) = name.strip_prefix("var.") {
+                        !blocks
+                            .iter()
+                            .any(|b| b.kind == "variable" && b.name.as_deref() == Some(v))
+                    } else {
+                        false
+                    };
+                    if missing {
+                        problems.push(format!("line {line}: ${{{name}}} is not set"));
+                    }
+                    None
+                });
+            }
+            bp::Value::List(items) => texts.extend(items.iter().map(|v| (line, v))),
+            bp::Value::Map(pairs) => texts.extend(pairs.iter().map(|(_, v)| (line, v))),
+            _ => {}
+        }
+    }
     for block in blocks.iter().filter(|b| b.kind == "variable") {
         let Some(name) = block.name.clone() else {
             problems.push(format!("line {}: variable needs a name", block.line));
@@ -605,6 +637,18 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             secrets.join(", ")
         ));
     }
+    let usable: Vec<&str> = resolved
+        .anchors
+        .iter()
+        .filter(|(_, status)| matches!(status.as_str(), "ok" | "warn"))
+        .map(|(account, _)| account.as_str())
+        .collect();
+    if spec.anchors.is_empty() && !usable.is_empty() {
+        told.push(format!(
+            "Forge accounts logged in here (anchor wires git to them): {}",
+            usable.join(", ")
+        ));
+    }
     if !spec.anchors.is_empty() {
         told.push(format!(
             "Forge account to use (anchor already wires git to it): {}",
@@ -620,6 +664,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         spawn_every_ms,
         tools: tools.join(", "),
         briefing: told.join("\n"),
+        secrets: resolved.secret_values(),
         vars: input.vars.clone(),
     };
     Ok((plan, resolved))

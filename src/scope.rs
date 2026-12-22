@@ -26,7 +26,8 @@ pub fn home() -> PathBuf {
         .or_else(|| var("XDG_STATE_HOME").map(|p| p.join("h1")))
         .or_else(|| var("LOCALAPPDATA").map(|p| p.join("h1")))
         .or_else(|| var("HOME").map(|p| p.join(".local/state/h1")))
-        .unwrap_or_else(|| PathBuf::from(".h1"))
+        // A caller with no HOME still gets the same folder as everyone else.
+        .unwrap_or_else(|| PathBuf::from(crate::env::account().0).join(".local/state/h1"))
 }
 
 /// One folder per scope, named for the scope so it can be found by eye.

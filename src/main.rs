@@ -255,6 +255,32 @@ fn snapshot(file: &Path) -> Result<Resolved, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: not a snapshot: {e}", file.display()))
 }
 
+/// This user's key for the secret tags in snapshots, made on first use.
+fn key() -> Result<Vec<u8>, String> {
+    let file = scope::home().join("diff.key");
+    if let Ok(key) = std::fs::read(&file)
+        && key.len() == 32
+    {
+        return Ok(key);
+    }
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(scope::home())?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&file)?
+            .write_all(&key)
+    };
+    write().map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(key.to_vec())
+}
+
 fn print_env(r: &Resolved, declared: bool) {
     println!("scope  {}\nhost   {} ({})", r.scope, r.host, r.os);
     println!("\nVARIABLES");
@@ -349,7 +375,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => {
             let r = resolve(&scope)?;
             if json {
-                let text = serde_json::to_string_pretty(&r.masked()).map_err(|e| e.to_string())?;
+                let text = serde_json::to_string_pretty(&r.snapshot(&key()?))
+                    .map_err(|e| e.to_string())?;
                 println!("{text}");
             } else {
                 print_env(&r, declared);
@@ -381,7 +408,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let old = snapshot(&old)?;
             let new = match new {
                 Some(f) => snapshot(&f)?,
-                None => resolve(&scope)?,
+                None => resolve(&scope)?.snapshot(&key()?),
             };
             let lines = env::diff(&old, &new);
             for l in &lines {
