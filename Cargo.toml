@@ -23,3 +23,9 @@ libc = "0.2"
 [profile.release]
 strip = true
 lto = "thin"
+
+# Built by zig in its Debug mode, the terminal library cannot keep up with a
+# program that floods its screen.
+[profile.dev.package.libghostty-vt-sys]
+opt-level = 3
+debug = false
