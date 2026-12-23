@@ -1333,7 +1333,14 @@ impl Units {
                             && matches!(u.state, State::Waiting | State::Running)
                     })
                     .count();
-                let k = workers as u32 + 1;
+                let k = (1u32..)
+                    .find(|k| {
+                        !self
+                            .list
+                            .iter()
+                            .any(|u| u.at == at && !u.decision && u.index == *k)
+                    })
+                    .unwrap_or(1);
                 let prod = &plan.productions[at].name;
                 let mut unit =
                     blank_unit(format!("{prod}-{k}"), prod.clone(), k, at, a.done.is_none());
@@ -1371,13 +1378,15 @@ impl Units {
             let settled = !workers.is_empty()
                 && workers
                     .iter()
-                    .all(|s| matches!(s, State::Running | State::Done));
+                    .all(|s| !matches!(s, State::Queued | State::Waiting));
             if !asking_now && settled {
                 let n = self
                     .list
                     .iter()
                     .filter(|u| u.at == at && u.decision)
-                    .count() as u32
+                    .map(|u| u.index)
+                    .max()
+                    .unwrap_or(0)
                     + 1;
                 let prod = &plan.productions[at].name;
                 let mut unit = blank_unit(format!("{prod}-ask-{n}"), prod.clone(), n, at, true);

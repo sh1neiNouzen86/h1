@@ -501,8 +501,8 @@ fn decide_asks_until_the_answer_is_no() {
     mux.kill_all();
 }
 
-/// A failed worker does not stall asking: yes adds u-2, u-2 always
-/// fails, and the next ask still runs and ends the plan with no.
+/// A failed worker does not stall asking: yes adds u-2, u-2 fails,
+/// the next ask says yes again, and a third ask ends the plan with no.
 #[test]
 fn decide_asks_again_after_a_worker_fails() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-decide-failed");
@@ -512,7 +512,7 @@ fn decide_asks_again_after_a_worker_fails() {
         case "$H1_UNIT" in
           *-ask-*)
             n=$(cat answers 2>/dev/null || echo 0); n=$((n + 1)); echo $n > answers
-            if [ $n -lt 2 ]; then echo yes > units/$H1_UNIT.answer
+            if [ $n -lt 3 ]; then echo yes > units/$H1_UNIT.answer
             else echo no > units/$H1_UNIT.answer; fi ;;
           u-2) exit 0 ;;
           *) sleep 0.2; echo ok > out-$H1_UNIT ;;
@@ -570,8 +570,8 @@ fn decide_asks_again_after_a_worker_fails() {
     let names: Vec<&str> = run.units.list.iter().map(|u| u.name.as_str()).collect();
     assert_eq!(
         names,
-        ["u-1", "u-ask-1", "u-2", "u-ask-2"],
-        "yes, a failed u-2, then ask again"
+        ["u-1", "u-ask-1", "u-2", "u-ask-2", "u-3", "u-ask-3"],
+        "yes, a failed u-2, yes again, then no"
     );
     let failed: Vec<&str> = run
         .units
@@ -583,7 +583,7 @@ fn decide_asks_again_after_a_worker_fails() {
     assert_eq!(failed, ["u-2"]);
     assert_eq!(
         std::fs::read_to_string(dir.join("answers")).unwrap().trim(),
-        "2"
+        "3"
     );
     mux.kill_all();
 }
