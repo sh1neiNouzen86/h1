@@ -421,3 +421,82 @@ fn notes_stay_with_the_job_and_instructions_stay_in_the_project() {
     assert!(notes.read().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A decide line: one worker, then a decision unit answers yes, yes, no,
+/// so three workers run and the plan finishes.
+#[test]
+fn decide_asks_until_the_answer_is_no() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-decide");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent = r#"
+        case "$H1_UNIT" in
+          *-ask-*)
+            n=$(cat answers 2>/dev/null || echo 0); n=$((n + 1)); echo $n > answers
+            if [ $n -lt 3 ]; then echo yes > units/$H1_UNIT.answer
+            else echo no > units/$H1_UNIT.answer; fi ;;
+          *) sleep 0.2; echo ok > out-$H1_UNIT ;;
+        esac"#;
+    std::fs::write(dir.join("agent.sh"), agent).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "shell" { run = ["sh", "agent.sh"] slots = 5 }
+        production "u" {
+          houses = ["shell"]
+          queue = 5
+          brief = "write out-${unit}"
+          done = "file:out-${unit}"
+          decide = { house = "shell" question = "Spawn more?" }
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    assert_eq!(run.units.list.len(), 1, "a decide line starts with one");
+    let end = Instant::now() + secs(30);
+    while !run.units.finished() {
+        assert!(
+            Instant::now() < end,
+            "not finished: {:#?}",
+            mux.bus.since(0).events
+        );
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    let names: Vec<&str> = run.units.list.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["u-1", "u-ask-1", "u-2", "u-ask-2", "u-3", "u-ask-3"],
+        "yes, yes, no makes three workers"
+    );
+    assert!(run.units.list.iter().all(|u| u.state == State::Done));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("answers")).unwrap().trim(),
+        "3"
+    );
+    mux.kill_all();
+}

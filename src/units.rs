@@ -1282,8 +1282,17 @@ impl Units {
     }
 
     fn said_yes(&self, name: &str) -> bool {
-        std::fs::read_to_string(self.dir.join(format!("{name}.answer")))
-            .is_ok_and(|t| t.trim().eq_ignore_ascii_case("yes"))
+        Self::answer_in(&self.dir, name) == Some(true)
+    }
+
+    /// The yes/no a decision unit left in its answer file, if it left one.
+    fn answer_in(dir: &Path, name: &str) -> Option<bool> {
+        let text = std::fs::read_to_string(dir.join(format!("{name}.answer"))).ok()?;
+        match text.trim().to_ascii_lowercase().as_str() {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        }
     }
 
     /// A decide line: one worker first, then a decision unit asks
@@ -1521,6 +1530,11 @@ impl Units {
                 }
             }
             return;
+        }
+        // A decision unit that left a yes/no answer is done, even when it
+        // exited without claiming it through `h1 done`.
+        if u.decision && !pane.alive() && Self::answer_in(&self.dir, &u.name).is_some() {
+            u.done = true;
         }
         // pi units say themselves when the provider failed them. Other programs
         // are read off a still screen, near its end.
