@@ -125,6 +125,7 @@ pub struct Units {
     asking: Vec<usize>,
     watching: bool,
     pub met: Option<bool>,
+    pub round: u32,
 }
 
 /// How a unit with a shell keeps a note.
@@ -241,26 +242,37 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
     }
 }
 
+fn first_units(plan: &Plan) -> Vec<Unit> {
+    let mut list = Vec::new();
+    for (at, p) in plan.productions.iter().enumerate() {
+        let Some(a) = agent(plan, at) else { continue };
+        for index in 1..=a.units {
+            let mut unit = blank_unit(
+                format!("{}-{index}", p.name),
+                p.name.clone(),
+                index,
+                at,
+                a.done.is_none(),
+            );
+            if index > a.queue {
+                unit.state = State::Queued;
+            }
+            list.push(unit);
+        }
+    }
+    list
+}
+
+fn asking_lines(plan: &Plan) -> Vec<usize> {
+    (0..plan.productions.len())
+        .filter(|&at| agent(plan, at).is_some_and(|a| a.decide.is_some()))
+        .collect()
+}
+
 impl Units {
     pub fn new(plan: &Plan, dir: PathBuf) -> Units {
         let now = Instant::now();
-        let mut list = Vec::new();
-        for (at, p) in plan.productions.iter().enumerate() {
-            let Some(a) = agent(plan, at) else { continue };
-            for index in 1..=a.units {
-                let mut unit = blank_unit(
-                    format!("{}-{index}", p.name),
-                    p.name.clone(),
-                    index,
-                    at,
-                    a.done.is_none(),
-                );
-                if index > a.queue {
-                    unit.state = State::Queued;
-                }
-                list.push(unit);
-            }
-        }
+        let list = first_units(plan);
         // Left over from a killed daemon: copied keys must not linger.
         let _ = std::fs::remove_dir_all(signin_root(&dir));
         let houses = plan
@@ -274,9 +286,7 @@ impl Units {
                 ready: h.probe.is_none(),
             })
             .collect();
-        let asking = (0..plan.productions.len())
-            .filter(|&at| agent(plan, at).is_some_and(|a| a.decide.is_some()))
-            .collect();
+        let asking = asking_lines(plan);
         Units {
             list,
             finished: Vec::new(),
@@ -291,6 +301,7 @@ impl Units {
             asking,
             watching: plan.observer.is_some(),
             met: None,
+            round: 1,
             versions: None,
         }
     }
@@ -317,11 +328,16 @@ impl Units {
     }
 
     pub fn done_names(&self) -> Vec<String> {
-        self.list
+        let mut names: Vec<String> = self
+            .list
             .iter()
             .filter(|u| u.state == State::Done)
             .map(|u| u.name.clone())
-            .collect()
+            .collect();
+        if self.round > 1 {
+            names.push(format!("@round-{}", self.round));
+        }
+        names
     }
 
     /// A unit says what it is doing; only a change is worth an event.
@@ -407,6 +423,14 @@ impl Units {
     /// names, so the count survives the restart.
     pub fn restore(&mut self, done: &[String]) {
         for name in done {
+            if let Some(round) = name
+                .strip_prefix("@round-")
+                .and_then(|n| n.parse::<u32>().ok())
+            {
+                self.round = round;
+            }
+        }
+        for name in done {
             if self.list.iter().any(|u| &u.name == name) {
                 continue;
             }
@@ -444,8 +468,9 @@ impl Units {
             u.state = State::Done;
             u.note = "done before the restart".into();
         }
-        if done.iter().any(|n| n == "observer-ask-1") {
-            self.met = Some(self.said_yes("observer-ask-1"));
+        let observer = format!("observer-ask-{}", self.round);
+        if done.iter().any(|n| n == &observer) {
+            self.met = Some(self.said_yes(&observer));
             self.watching = false;
         }
     }
@@ -522,6 +547,7 @@ impl Units {
                 "unit" => Some(u.name.clone()),
                 "index" => Some(u.index.to_string()),
                 "units" => Some(a.units.to_string()),
+                "round" => Some(self.round.to_string()),
                 _ => None,
             })
         };
@@ -1178,6 +1204,7 @@ impl Units {
             bp::expand(text, |name| match name {
                 "unit" => Some(u.name.clone()),
                 "index" => Some(u.index.to_string()),
+                "round" => Some(self.round.to_string()),
                 _ => None,
             })
         };
@@ -1430,14 +1457,29 @@ impl Units {
         self.asking = still;
     }
 
-    fn observe(&mut self, plan: &Plan) {
+    fn observe(&mut self, plan: &Plan, mux: &mut Mux) {
         if !self.watching {
             return;
         }
         if let Some(u) = self.list.iter().find(|u| u.watch) {
             if matches!(u.state, State::Done | State::Failed) {
-                self.met = Some(self.said_yes(&u.name));
-                self.watching = false;
+                let name = u.name.clone();
+                let yes = self.said_yes(&name);
+                let rounds = plan.observer.as_ref().map_or(1, |o| o.rounds);
+                if !yes && self.round < rounds {
+                    self.round += 1;
+                    self.list = first_units(plan);
+                    self.asking = asking_lines(plan);
+                    self.complete = false;
+                    mux.event(
+                        "round",
+                        "observer",
+                        format!("round {} of {rounds}", self.round),
+                    );
+                } else {
+                    self.met = Some(yes);
+                    self.watching = false;
+                }
             }
             return;
         }
@@ -1457,7 +1499,7 @@ impl Units {
             self.watching = false;
             return;
         };
-        let name = "observer-ask-1".to_string();
+        let name = format!("observer-ask-{}", self.round);
         let _ = std::fs::remove_file(self.dir.join(format!("{name}.answer")));
         let mut unit = blank_unit(name, "observer".into(), 1, at, true);
         unit.decision = true;
@@ -1496,7 +1538,7 @@ impl Units {
         }
         self.admit(plan);
         self.ask(plan, mux);
-        self.observe(plan);
+        self.observe(plan, mux);
         let now = Instant::now();
         self.probe_houses(plan, now, jobs);
         for i in 0..self.list.len() {
