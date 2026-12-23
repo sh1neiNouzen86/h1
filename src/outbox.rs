@@ -9,6 +9,7 @@ use std::{fs, io, thread};
 pub enum Msg {
     Event(Event),
     State(String),
+    Sync(std::sync::mpsc::Sender<()>),
     Close,
 }
 pub struct Recovered {
@@ -21,7 +22,7 @@ pub struct Outbox {
     thread: Option<thread::JoinHandle<()>>,
 }
 type Hidden = Box<dyn Fn() -> Vec<String> + Send>;
-const SOON: &str = "working idle tokens connected dropped tools call_done";
+const SOON: &str = "working idle tokens connected dropped tools reading call_done";
 fn now_ms() -> u64 {
     u64::try_from(EPOCH.elapsed().map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
 }
@@ -159,7 +160,7 @@ fn flush(w: &mut W, g: &[Msg], sync_now: bool) -> io::Result<()> {
                     }
                     r
                 }
-                Msg::Close => Some(Vec::new()),
+                Msg::Close | Msg::Sync(_) => Some(Vec::new()),
             };
             body.extend(rec.ok_or_else(|| io::Error::other("record too large"))?);
         }
@@ -180,7 +181,18 @@ fn work(w: &mut W, rx: Receiver<Msg>) -> io::Result<()> {
             since.get_or_insert_with(Instant::now);
         }
         if closed || p.iter().any(is_now) {
+            let (mut rest, mut syncs) = (Vec::new(), Vec::new());
+            for m in p.drain(..) {
+                match m {
+                    Msg::Sync(tx) => syncs.push(tx),
+                    m => rest.push(m),
+                }
+            }
+            p = rest;
             flush(w, &p, true)?;
+            for tx in syncs {
+                let _ = tx.send(());
+            }
             if closed {
                 return Ok(());
             }

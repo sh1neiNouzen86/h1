@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// Failed checks in a row before a healthy service is restarted.
 /// This long healthy, and past restarts are forgiven.
-const CALM: Duration = Duration::from_secs(60);
+pub(crate) const CALM: Duration = Duration::from_secs(60);
 const STRIKES: u32 = 3;
 const STEADY: Duration = Duration::from_millis(700);
 

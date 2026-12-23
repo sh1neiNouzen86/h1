@@ -20,19 +20,25 @@ pub enum Fail {
     Busy,
     Unknown,
     Timeout,
+    Cancelled,
 }
-type Tx = Sender<Result<Value, Value>>; // Ok: response, Err: progress notification
+enum Incoming {
+    Response(Value),
+    Progress(Value),
+    Cancelled,
+}
+type Tx = Sender<Incoming>;
 struct Inner {
     writer: Mutex<ChildStdin>,
-    pending: Mutex<HashMap<u64, Tx>>,
-    gate: Mutex<(usize, usize, Instant)>, // in flight, waiting, last call ended
+    pending: Mutex<HashMap<u64, (String, Value, Tx)>>, // pool id -> owner, caller id, waiter
+    gate: Mutex<(usize, usize, Instant)>,              // in flight, waiting, last call ended
     gate_cv: Condvar,
     alive: AtomicBool,
     cancel: AtomicBool, // send notifications/cancelled on timeout; off while handshaking
     next_id: AtomicU64,
     calls: AtomicUsize, // at least 1 while handshaking, then spec.calls
 }
-pub struct Server(Arc<Inner>, Mutex<Child>, Value); // inner, child, hello
+pub struct Server(Arc<Inner>, Mutex<Child>, Value, Instant); // inner, child, hello, started
 struct Guard<'a>(&'a Inner);
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -58,14 +64,16 @@ fn reader(inner: Arc<Inner>, stdout: ChildStdout) {
                 let token = num(v
                     .pointer("/params/progressToken")
                     .or_else(|| v.pointer("/params/_meta/progressToken")));
-                if let Some(tx) = token.and_then(|t| lock(&inner.pending).get(&t).cloned()) {
-                    let _ = tx.send(Err(v));
+                if let Some(tx) =
+                    token.and_then(|t| lock(&inner.pending).get(&t).map(|e| e.2.clone()))
+                {
+                    let _ = tx.send(Incoming::Progress(v));
                 }
             }
             Some(_) => {}
             None => {
                 if let Some(tx) = num(v.get("id")).and_then(|id| lock(&inner.pending).remove(&id)) {
-                    let _ = tx.send(Ok(v));
+                    let _ = tx.2.send(Incoming::Response(v));
                 }
             }
         }
@@ -86,11 +94,11 @@ impl Inner {
             self.gate_cv.notify_all();
         }
     }
-    fn register(&self, id: u64, tx: Tx) -> bool {
+    fn register(&self, id: u64, owner: &str, caller_id: Value, tx: Tx) -> bool {
         let mut pending = lock(&self.pending);
         self.alive
             .load(Ordering::SeqCst)
-            .then(|| pending.insert(id, tx))
+            .then(|| pending.insert(id, (owner.to_owned(), caller_id, tx)))
             .is_some()
     }
     fn admit(&self, end: Instant) -> Result<Guard<'_>, Fail> {
@@ -162,16 +170,16 @@ impl Server {
         });
         let clone = inner.clone();
         std::thread::spawn(move || reader(clone, stdout));
-        let mut server = Server(inner, Mutex::new(child), Value::Null);
+        let mut server = Server(inner, Mutex::new(child), Value::Null, Instant::now());
         let msg = json!({"jsonrpc": "2.0", "id": 0, "method": "server/discover"});
-        if let Ok(resp) = server.call(msg, Duration::from_secs(3), &mut |_| {})
+        if let Ok(resp) = server.call("", msg, Duration::from_secs(3), &mut |_| {})
             && let Some(result) = resp.get("result")
         {
             server.2 = result.clone();
         } else {
             let params = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "h1", "version": env!("CARGO_PKG_VERSION")}});
             let msg = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params});
-            match server.call(msg, Duration::from_secs(30), &mut |_| {}) {
+            match server.call("", msg, Duration::from_secs(30), &mut |_| {}) {
                 Ok(resp)
                     if resp.get("result").is_some()
                         && server.0.send(
@@ -193,6 +201,27 @@ impl Server {
     pub fn hello(&self) -> &Value {
         &self.2
     }
+    pub fn lived(&self) -> Duration {
+        self.3.elapsed()
+    }
+    /// Cancel owner's in-flight call with that caller id; a late reply is ignored
+    /// because its pending entry is gone. False when no such call is in flight.
+    pub fn cancel(&self, owner: &str, caller_id: &Value) -> bool {
+        let found = {
+            let mut pending = lock(&self.0.pending);
+            let id = pending
+                .iter()
+                .find(|(_, entry)| entry.0 == owner && &entry.1 == caller_id)
+                .map(|(id, _)| *id);
+            id.and_then(|id| pending.remove(&id).map(|entry| (id, entry.2)))
+        };
+        let Some((id, tx)) = found else {
+            return false;
+        };
+        self.0.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
+        let _ = tx.send(Incoming::Cancelled);
+        true
+    }
     pub fn alive(&self) -> bool {
         self.0.alive.load(Ordering::SeqCst)
     }
@@ -207,6 +236,7 @@ impl Server {
     /// Blocks the caller's thread; never call it on the daemon's core thread.
     pub fn call(
         &self,
+        owner: &str,
         mut request: Value,
         limit: Duration,
         progress: &mut dyn FnMut(Value),
@@ -223,17 +253,20 @@ impl Server {
             request["params"]["_meta"]["progressToken"] = json!(id);
         }
         let (tx, rx) = mpsc::channel();
-        if !self.0.register(id, tx) || !self.0.send(&request) {
+        let registered = self
+            .0
+            .register(id, owner, caller_id.clone().unwrap_or(Value::Null), tx);
+        if !registered || !self.0.send(&request) {
             lock(&self.0.pending).remove(&id);
             return Err(Fail::Unknown);
         }
         loop {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Ok(mut v)) => {
+                Ok(Incoming::Response(mut v)) => {
                     v["id"] = caller_id.unwrap_or(Value::Null);
                     return Ok(v);
                 }
-                Ok(Err(mut v)) if token.is_some() => {
+                Ok(Incoming::Progress(mut v)) if token.is_some() => {
                     let tok = token.as_ref().unwrap();
                     for ptr in ["/params/progressToken", "/params/_meta/progressToken"] {
                         let _ = v.pointer_mut(ptr).map(|s| *s = tok.clone());
@@ -241,7 +274,8 @@ impl Server {
                     progress(v);
                     deadline = until(Instant::now());
                 }
-                Ok(Err(_)) => {}
+                Ok(Incoming::Progress(_)) => {}
+                Ok(Incoming::Cancelled) => return Err(Fail::Cancelled),
                 Err(RecvTimeoutError::Disconnected) => return Err(Fail::Unknown),
                 Err(RecvTimeoutError::Timeout) => {
                     lock(&self.0.pending).remove(&id);

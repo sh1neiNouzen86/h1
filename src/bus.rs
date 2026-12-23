@@ -102,6 +102,19 @@ impl Bus {
         seq
     }
 
+    /// Publish and wait until the outbox has it on disk. None: it is not known
+    /// to be there, because the disk failed or took over five seconds.
+    pub fn publish_synced(&self, kind: &str, pane: &str, detail: impl Into<String>) -> Option<u64> {
+        let seq = self.publish(kind, pane, detail);
+        let Some(sink) = self.lock().sink.clone() else {
+            return Some(seq);
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        sink.send(crate::outbox::Msg::Sync(tx)).ok()?;
+        rx.recv_timeout(Duration::from_secs(5)).ok()?;
+        Some(seq)
+    }
+
     pub fn since(&self, n: u64) -> Page {
         page(&self.lock(), n)
     }

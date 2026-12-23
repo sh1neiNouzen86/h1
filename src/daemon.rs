@@ -257,6 +257,7 @@ impl Daemon {
                 plan.mcps.clone(),
                 plan.scope.clone(),
                 plan.env.clone(),
+                self.mux.bus.clone(),
             ))
         };
         self.run = Some(Run::new(
@@ -287,12 +288,19 @@ impl Daemon {
                 .as_ref()
                 .map(|r| r.units.done_names())
                 .unwrap_or_default(),
+            // Terminals and pool servers: whatever the next daemon must end.
             hosted: self
                 .mux
                 .panes
                 .iter()
                 .filter(|p| p.alive())
                 .filter_map(|p| p.pid)
+                .chain(
+                    self.endpoint
+                        .pool()
+                        .map(|pool| pool.pids())
+                        .unwrap_or_default(),
+                )
                 .filter_map(|pid| Some((pid, started(pid)?)))
                 .collect(),
         };
@@ -307,6 +315,41 @@ impl Daemon {
         {
             self.remembered = text;
         }
+    }
+
+    /// Tool calls started since the last fresh plan that nothing answered.
+    /// An "unknown" left by an earlier recovery does not answer its call.
+    fn unanswered(
+        events: &[crate::bus::Event],
+    ) -> Vec<(
+        String, /*unit*/
+        u64,    /*seq*/
+        String, /*server.tool*/
+    )> {
+        let start = events
+            .iter()
+            .enumerate()
+            .rposition(|(i, e)| e.kind == "plan" && (i == 0 || events[i - 1].kind != "resumed"))
+            .unwrap_or(0);
+        let events = &events[start..];
+        events
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| {
+                e.kind == "started"
+                    && !events[i + 1..].iter().any(|a| {
+                        matches!(a.kind.as_str(), "call_done" | "failed" | "unknown")
+                            && !(a.kind == "unknown" && a.detail.ends_with(" (h1 died)"))
+                            && a.detail
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|word| word.strip_prefix('#'))
+                                .and_then(|n| n.parse::<u64>().ok())
+                                == Some(e.seq)
+                    })
+            })
+            .map(|(_, e)| (e.pane.clone(), e.seq, e.detail.clone()))
+            .collect()
     }
 
     /// After a daemon that died: end what it left running and build its plan
@@ -343,6 +386,8 @@ impl Daemon {
             });
         match built {
             Ok((plan, _)) => {
+                let events = self.mux.bus.since(0).events;
+                let calls = Self::unanswered(&events);
                 self.mux.event(
                     "resumed",
                     "",
@@ -351,6 +396,16 @@ impl Daemon {
                 self.start(plan);
                 if let Some(run) = &mut self.run {
                     run.units.restore(&record.done);
+                    for (unit, seq, tool) in &calls {
+                        let detail = format!("{tool} #{seq} (h1 died)");
+                        let already = events
+                            .iter()
+                            .any(|e| e.kind == "unknown" && &e.pane == unit && e.detail == detail);
+                        if !already {
+                            self.mux.event("unknown", unit, detail);
+                        }
+                    }
+                    run.units.unsure(&calls);
                 }
             }
             Err(problems) => self.mux.event(

@@ -65,6 +65,9 @@ pub struct Unit {
     asked_done: Instant,
     #[serde(skip)]
     next_health: Instant,
+    /// Tool calls that were running when h1 died; outcome unknown.
+    #[serde(skip)]
+    unsure: Vec<String>,
 }
 
 /// A check to run off the daemon thread.
@@ -135,6 +138,7 @@ impl Units {
                     next_done: now,
                     asked_done: now,
                     next_health: now,
+                    unsure: Vec::new(),
                 });
             }
         }
@@ -158,6 +162,15 @@ impl Units {
             house_probes: Vec::new(),
             next_spawn: now,
             complete: false,
+        }
+    }
+
+    /// Record tool calls left unsure by a dead daemon on their units.
+    pub fn unsure(&mut self, calls: &[(String, u64, String)]) {
+        for (name, _, tool) in calls {
+            if let Some(u) = self.list.iter_mut().find(|u| &u.name == name) {
+                u.unsure.push(tool.clone());
+            }
         }
     }
 
@@ -284,6 +297,12 @@ impl Units {
                 "\nA unit at this post before you was lost ({}). Check what is already in the \
                  folder before you redo anything.",
                 u.note
+            ));
+        }
+        if !u.unsure.is_empty() {
+            text.push_str(&format!(
+                "\nH1 died while these tool calls were running, so nobody knows whether they happened: {}. Check before you do any of them again.",
+                u.unsure.join(", ")
             ));
         }
         text

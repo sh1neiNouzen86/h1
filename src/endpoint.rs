@@ -3,8 +3,9 @@
 use crate::mcp::{Pool, Reply};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response};
 
 fn digest(key: &[u8], payload: &str) -> String {
@@ -149,7 +150,27 @@ pub fn answer(
     let Some(message) = message else {
         return empty(req, 400);
     };
-    match pool.handle(name, &unit, message, &mut |_| {}) {
+    let accepts_sse = req.headers().iter().any(|h| {
+        h.field.equiv("Accept")
+            && h.value
+                .as_str()
+                .to_ascii_lowercase()
+                .contains("text/event-stream")
+    });
+    let is_tool_call = message.get("method").and_then(Value::as_str) == Some("tools/call");
+    let id = if accepts_sse && is_tool_call {
+        message.get("id").cloned()
+    } else {
+        None
+    };
+    if let Some(id) = id {
+        return answer_streaming(req, name, pool, &unit, id, message, secrets);
+    }
+    respond_reply(req, pool.handle(name, &unit, message, &mut |_| {}), secrets);
+}
+
+fn respond_reply(req: tiny_http::Request, reply: Reply, secrets: &[String]) {
+    match reply {
         Reply::Json(value) => {
             let response = Response::from_string(crate::daemon::redact(value, secrets).to_string())
                 .with_status_code(200)
@@ -160,4 +181,110 @@ pub fn answer(
         Reply::Accepted => empty(req, 202),
         Reply::NotFound => empty(req, 404),
     }
+}
+
+enum StreamMsg {
+    Progress(Value),
+    Final(Reply),
+}
+
+fn data_piece(value: Value, secrets: &[String]) -> String {
+    format!("data: {}\n\n", crate::daemon::redact(value, secrets))
+}
+
+fn write_chunk(writer: &mut dyn Write, piece: &str) -> std::io::Result<()> {
+    writer.write_all(format!("{:x}\r\n{piece}\r\n", piece.len()).as_bytes())?;
+    writer.flush()
+}
+
+/// The caller is gone: cancel, and keep cancelling every 5 seconds until the handler returns.
+fn await_cancelled(
+    pool: &Pool,
+    name: &str,
+    unit: &str,
+    id: &Value,
+    rx: &mpsc::Receiver<StreamMsg>,
+) {
+    pool.cancel(name, unit, id);
+    let mut last = Instant::now();
+    loop {
+        let remaining = Duration::from_secs(5).saturating_sub(last.elapsed());
+        if remaining.is_zero() {
+            pool.cancel(name, unit, id);
+            last = Instant::now();
+            continue;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(StreamMsg::Progress(_)) => {}
+            Ok(StreamMsg::Final(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                pool.cancel(name, unit, id);
+                last = Instant::now();
+            }
+        }
+    }
+}
+
+/// A tools/call whose caller accepts SSE: plain JSON if it finishes quietly within
+/// 5 seconds, otherwise an event stream whose failed writes reveal a hang-up.
+fn answer_streaming(
+    req: tiny_http::Request,
+    name: &str,
+    pool: &Pool,
+    unit: &str,
+    id: Value,
+    message: Value,
+    secrets: &[String],
+) {
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel::<StreamMsg>();
+        let progress_tx = tx.clone();
+        scope.spawn(move || {
+            let reply = pool.handle(name, unit, message, &mut |value| {
+                let _ = progress_tx.send(StreamMsg::Progress(value));
+            });
+            let _ = tx.send(StreamMsg::Final(reply));
+        });
+        let first = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(StreamMsg::Final(reply)) => return respond_reply(req, reply, secrets),
+            Ok(StreamMsg::Progress(value)) => data_piece(value, secrets),
+            Err(mpsc::RecvTimeoutError::Timeout) => ": wait\n\n".to_owned(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        let mut writer = req.into_writer();
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+        if writer.write_all(head.as_bytes()).is_err() || write_chunk(&mut *writer, &first).is_err()
+        {
+            return await_cancelled(pool, name, unit, &id, &rx);
+        }
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(StreamMsg::Progress(value)) => {
+                    if write_chunk(&mut *writer, &data_piece(value, secrets)).is_err() {
+                        return await_cancelled(pool, name, unit, &id, &rx);
+                    }
+                }
+                Ok(StreamMsg::Final(reply)) => {
+                    if let Reply::Json(value) = reply
+                        && write_chunk(&mut *writer, &data_piece(value, secrets)).is_err()
+                    {
+                        return;
+                    }
+                    let _ = writer.write_all(b"0\r\n\r\n");
+                    let _ = writer.flush();
+                    return;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if write_chunk(&mut *writer, ": wait\n\n").is_err() {
+                        return await_cancelled(pool, name, unit, &id, &rx);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = writer.write_all(b"0\r\n\r\n");
+                    let _ = writer.flush();
+                    return;
+                }
+            }
+        }
+    });
 }
