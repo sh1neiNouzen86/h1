@@ -219,7 +219,10 @@ impl Daemon {
             }
             "state" => {
                 let state = self.state(&body);
-                Ok(self.redacted(state))
+                let mut shown = self.redacted(state);
+                // Added after masking: a colour is no secret, and masking one breaks the page.
+                shown["theme"] = theme();
+                Ok(shown)
             }
             "down" => {
                 self.stop();
@@ -284,7 +287,10 @@ impl Daemon {
             .collect();
         let events = self.mux.bus.since(since).events;
         let run = self.run.as_ref().map(Run::status);
-        json!({ "scope": self.scope, "panes": panes, "events": events, "run": run })
+        json!({
+            "scope": self.scope, "panes": panes, "events": events, "run": run,
+            "fronts": fronts(&self.scope),
+        })
     }
 
     fn start(&mut self, plan: Plan) {
@@ -921,6 +927,36 @@ fn answer(
         Err((s, e)) => (s, json!({ "error": e })),
     };
     respond_json(req, status, body);
+}
+
+/// The scope's battlefronts, for the canvas only: h1 runs nothing from it.
+fn fronts(scope: &std::path::Path) -> Value {
+    std::fs::read(scope.join("h1.fronts.json"))
+        .ok()
+        .filter(|bytes| bytes.len() <= 256 * 1024)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_array)
+        .unwrap_or_else(|| json!([]))
+}
+
+/// The desktop theme's colours (Omarchy), so the canvas matches the system.
+fn theme() -> Value {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
+    let text = state
+        .and_then(|d| std::fs::read_to_string(d.join("omarchy/current/theme/colors.toml")).ok());
+    let colours: serde_json::Map<String, Value> = text
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter_map(|(name, value)| {
+            let value = value.trim().trim_matches('"');
+            (value.starts_with('#') && value.len() == 7)
+                .then(|| (name.trim().to_string(), json!(value)))
+        })
+        .collect();
+    Value::Object(colours)
 }
 
 /// Move a finished run's unit folders to the log store's pending folder.

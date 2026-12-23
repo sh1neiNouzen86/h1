@@ -4,20 +4,56 @@
 <meta charset="utf-8">
 <title>h1 battlefield</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #d6d9de;
-    font: 13px system-ui, sans-serif; }
-  #field { position: fixed; left: 0; right: 0; top: 34px; bottom: 0; }
-  canvas { display: block; width: 100%; height: 100%; cursor: default; touch-action: none; }
-  #bar { position: fixed; left: 0; right: 0; top: 0; height: 34px; box-sizing: border-box; display: flex;
-    gap: 22px; padding: 0 14px; background: #11151b; border-bottom: 1px solid #252b35; align-items: center;
-    white-space: nowrap; overflow: hidden; }
-  #bar b { color: #fff; }
-  #latest { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #8f98a6;
-    font: 12px monospace; }
-  #bar button { background: #222936; color: #d6d9de; border: 1px solid #39424f; border-radius: 4px;
-    padding: 2px 14px; cursor: pointer; }
-  #log { position: fixed; left: 10px; bottom: 10px; max-width: 640px; padding: 8px 12px; background: #11151bee;
-    border: 1px solid #252b35; border-radius: 6px; font: 12px/17px monospace; }
+  :root { --background: #0d0807; --foreground: #f3e6df; --accent: #e8402e; --muted: #9c7a70; --selection: #3d1a14;
+    --side: color-mix(in srgb, var(--background), var(--foreground) 5%);
+    --card: color-mix(in srgb, var(--background), var(--foreground) 8%);
+    --line: color-mix(in srgb, var(--background), var(--foreground) 14%); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground);
+    font: 13px/1.4 system-ui, sans-serif; user-select: none; }
+  #app { display: flex; height: 100%; }
+  #side { width: 232px; flex: none; display: flex; flex-direction: column; background: var(--side);
+    border-right: 1px solid var(--line); overflow: auto; }
+  #side .brand { padding: 14px 16px 6px; font-size: 17px; font-weight: 700; }
+  #side h4 { margin: 14px 16px 4px; font-size: 11px; font-weight: 600; color: var(--muted); }
+  #side ul { list-style: none; margin: 0; padding: 0 8px; }
+  #side li { display: flex; gap: 9px; align-items: center; padding: 5px 8px; border-radius: 7px; cursor: pointer; }
+  #side li:hover { background: var(--card); }
+  #side li.on { background: var(--selection); }
+  #side li i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+  #side li span { flex: 1; min-width: 0; overflow: hidden; }
+  #side li b, #side li small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #side li b { font-weight: 500; }
+  #side li small { font-size: 11px; color: var(--muted); }
+  #scope { margin-top: auto; padding: 10px 16px; font-size: 11px; color: var(--muted); word-break: break-all; }
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #bar { flex: none; height: 46px; display: flex; gap: 12px; align-items: center; padding: 0 12px 0 16px;
+    border-bottom: 1px solid var(--line); background: var(--side); white-space: nowrap; }
+  #titles { flex: 1; min-width: 0; }
+  #title { font-weight: 600; }
+  #counts { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  button { background: var(--card); color: var(--foreground); border: 1px solid var(--line); border-radius: 7px;
+    padding: 4px 12px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  #field { flex: 1; position: relative; overflow: hidden; touch-action: none; }
+  canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #zoom { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 4px; padding: 4px; border-radius: 10px;
+    background: var(--side); border: 1px solid var(--line); }
+  #zoom button { border: 0; background: transparent; }
+  #level { min-width: 62px; }
+  .front { position: absolute; width: max-content; background: var(--side); border: 2px solid var(--accent);
+    border-radius: 14px; padding: 14px; cursor: grab; }
+  .front header .tag { font-size: 11px; font-weight: 700; color: var(--accent); }
+  .front h3 { margin: 2px 0; font-size: 19px; }
+  .front header p { margin: 0 0 10px; color: var(--muted); width: 0; min-width: 100%; }
+  .front ol { display: grid; grid-template-columns: repeat(3, 214px); gap: 8px; margin: 0; padding: 0; list-style: none; }
+  .front li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .front li b { display: block; }
+  .front li p { margin: 3px 0 7px; color: color-mix(in srgb, var(--foreground), var(--background) 25%); font-size: 12px; }
+  .front li span { display: inline-block; font-size: 10px; border: 1px solid var(--line); border-radius: 20px;
+    padding: 0 7px; margin-right: 4px; color: var(--muted); }
+  #log { position: fixed; right: 12px; bottom: 12px; max-width: 640px; padding: 8px 12px; background: var(--side);
+    border: 1px solid var(--line); border-radius: 8px; font: 12px/17px monospace; }
   #log[hidden] { display: none; }
   #log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #log .killed, #log .kia { color: #ff8080; }
@@ -25,9 +61,21 @@
 </style>
 </head>
 <body>
-<div id="bar"><b>h1</b><span id="scope"></span><span id="counts"></span><span id="houses"></span>
-  <span id="latest"></span><button id="events">events</button><button id="fit">all (F)</button></div>
-<div id="field"><canvas id="screen"></canvas></div>
+<div id="app">
+  <aside id="side">
+    <div class="brand">H1</div>
+    <h4>Battlefronts</h4><ul id="fronts"></ul>
+    <h4>Terminals</h4><ul id="terms"></ul>
+    <div id="scope"></div>
+  </aside>
+  <main>
+    <div id="bar"><div id="titles"><div id="title">Canvas</div><div id="counts"></div></div><span id="houses"></span>
+      <button id="tidy">Tidy</button><button id="events">Events</button></div>
+    <div id="field"><canvas id="screen"></canvas><div id="world"></div>
+      <div id="zoom"><button id="out">&minus;</button><button id="level">100%</button><button id="in">+</button>
+        <button id="fit">Fit all</button></div></div>
+  </main>
+</div>
 <div id="log" hidden></div>
 <script>
 "use strict";
@@ -36,7 +84,7 @@ sessionStorage.setItem("h1t", token);
 const $ = id => document.getElementById(id);
 const canvas = $("screen"), ctx = canvas.getContext("2d", { alpha: false });
 const FONT = '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace';
-const LH = 13, PAD = 4;
+const LH = 13, PAD = 6, HEAD = 26, GAP = 28;
 ctx.font = "11px " + FONT;
 const CW = ctx.measureText("M".repeat(20)).width / 20;
 /* Below these heights of a line on screen: coloured bars, then a plain block. */
@@ -45,10 +93,13 @@ const COLOURS = { running: "#2f9e5b", healthy: "#2f9e5b", starting: "#c99a2e", u
   done: "#3b82c4", kia: "#d64545", failed: "#d64545", exited: "#2b323d" };
 
 const tiles = new Map(), known = {}, events = [];
+const fronts = [];
 let order = [], vw = 1, vh = 1, dpr = 1;
-/* The camera: world (the whole grid, the size of the view) to screen. */
-let cam = { z: 1, x: 0, y: 0 }, solo = null, focus = null, since = 0;
+/* The camera: world to screen. The world has no edges. */
+let cam = { z: 1, x: 0, y: 0 }, focus = null, since = 0, touched = false, picked = "";
 let queued = false, settle = null, moving = false;
+/* Where the user put things, by name. Everything else is packed. */
+const placedByHand = JSON.parse(localStorage.getItem("h1pos") || "{}");
 
 async function api(path, body) {
   const r = await fetch("/v1/" + path, { method: "POST", body: JSON.stringify(body),
@@ -59,50 +110,77 @@ async function api(path, body) {
 }
 const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
-/* Rows of a grid, each stretched to the full width. All the way out the grid
-   covers 85% of the view for one terminal and nears 100% as more are spawned. */
-function layout() {
-  const n = order.length;
-  if (!n) return;
-  const cover = 1 - 0.15 / Math.sqrt(n);
-  let W = vw * Math.sqrt(cover), H = vh * Math.sqrt(cover);
-  const gap = n === 1 || n > 300 ? 0 : n > 16 ? 1 : 3;
-  const first = tiles.get(order[0]).p;
-  const tw = first.cols * CW, th = first.rows * LH + 18;
-  let best = 1, score = 0;
-  for (let rows = 1; rows <= n; rows++) {
-    const wide = Math.ceil(n / rows);
-    const s = Math.min((W - gap * (wide - 1)) / wide / tw, (H - gap * (rows - 1)) / rows / th);
-    if (s > score) { score = s; best = rows; }
-  }
-  // The gaps come out of the margin, so the tiles themselves keep the cover.
-  W = Math.min(vw, W + gap * (Math.ceil(n / best) - 1));
-  H = Math.min(vh, H + gap * (best - 1));
-  const h = (H - gap * (best - 1)) / best;
-  let at = 0;
-  for (let row = 0; row < best; row++) {
-    const count = Math.floor(n / best) + (row < n % best ? 1 : 0);
-    const w = (W - gap * (count - 1)) / count;
-    for (let col = 0; col < count; col++, at++) {
-      tiles.get(order[at]).rect = { x: (vw - W) / 2 + col * (w + gap), y: (vh - H) / 2 + row * (h + gap), w, h };
+/* How much of a screen holds something: a box is only as big as that. Rules
+   drawn across the whole width do not count. */
+function extent(screen) {
+  let cols = 0, rows = 0;
+  screen.forEach((runs, row) => {
+    let col = 0, last = 0;
+    for (const r of runs) {
+      const said = r.t.replace(/[\u2500-\u257f\s]+$/u, "");
+      if (said) last = col + [...said].length;
+      col += [...r.t].length;
     }
-  }
+    if (last) { cols = Math.max(cols, last); rows = row + 1; }
+  });
+  return { cols, rows };
 }
 
-/* Where a tile is on screen now. Alone, it is the whole view. */
-function placed(id) {
-  if (solo !== null) return solo === id ? { x: 0, y: 0, w: vw, h: vh } : null;
-  const r = tiles.get(id).rect;
+function size(t) {
+  const used = t.used || { cols: 40, rows: 6 };
+  t.cols = Math.min(t.p.cols, Math.max(used.cols, 34));
+  t.rows = Math.min(t.p.rows, Math.max(used.rows, 4));
+  t.rect.w = 2 * PAD + t.cols * CW;
+  t.rect.h = HEAD + t.rows * LH + PAD;
+}
+
+/* Everything on the canvas: battlefronts first, then terminals. */
+function items() {
+  return [...fronts.map(f => ({ key: "front:" + f.name, rect: f.rect })),
+    ...order.map(id => ({ key: tiles.get(id).p.name, rect: tiles.get(id).rect }))];
+}
+
+/* Shelves no wider than `wide`; returns the size of what they cover. */
+function shelve(list, wide, put) {
+  let x = 0, y = 0, high = 0, w = 0;
+  for (const { rect } of list) {
+    if (x > 0 && x + rect.w > wide) { x = 0; y += high + GAP; high = 0; }
+    if (put) { rect.x = x; rect.y = y; }
+    x += rect.w + GAP;
+    w = Math.max(w, x - GAP);
+    high = Math.max(high, rect.h);
+  }
+  return { w, h: y + high };
+}
+
+/* Pack what has not been moved by hand, at the width that shows it largest. */
+function layout() {
+  const all = items(), free = all.filter(i => !placedByHand[i.key]);
+  for (const i of all) if (placedByHand[i.key]) [i.rect.x, i.rect.y] = placedByHand[i.key];
+  let best = 0, score = 0, sum = 0;
+  for (const i of free) {
+    sum += i.rect.w + GAP;
+    const box = shelve(free, sum, false), z = Math.min(vw / box.w, vh / box.h);
+    if (z > score) { score = z; best = sum; }
+  }
+  shelve(free, best, true);
+  for (const f of fronts) { f.el.style.left = f.rect.x + "px"; f.el.style.top = f.rect.y + "px"; }
+  if (!touched) fit();
+  moved();
+}
+
+/* Where a tile is on screen now. */
+function onScreen(r) {
   const at = { x: r.x * cam.z + cam.x, y: r.y * cam.z + cam.y, w: r.w * cam.z, h: r.h * cam.z };
   return at.x < vw && at.y < vh && at.x + at.w > 0 && at.y + at.h > 0 ? at : null;
 }
+const placed = id => onScreen(tiles.get(id).rect);
 
 /* The header, the terminal's own box inside the tile, and the detail to draw. */
-function plan(t, at) {
-  const head = Math.min(20, Math.max(0, at.h * 0.14));
-  const s = Math.max(0, Math.min((at.w - 2 * PAD) / (t.p.cols * CW), (at.h - head - PAD) / (t.p.rows * LH)));
+function plan(t) {
+  const s = cam.z, at = placed(t.p.id) || { x: 0, y: 0 };
   const lod = LH * s >= TEXT_AT ? "text" : LH * s >= BARS_AT ? "bars" : "block";
-  return { head, s, lod, x: at.x + PAD, y: at.y + head + 2, w: t.p.cols * CW * s, h: t.p.rows * LH * s };
+  return { head: HEAD * s, s, lod, x: at.x + PAD * s, y: at.y + HEAD * s, w: t.cols * CW * s, h: t.rows * LH * s };
 }
 
 /* Draw one terminal into its own bitmap, to be copied from until it changes. */
@@ -112,7 +190,7 @@ function paint(t, look) {
   bmp.width = Math.max(1, Math.round(look.w * k));
   bmp.height = Math.max(1, Math.round(look.h * k));
   const c = bmp.getContext("2d");
-  const s = bmp.width / (t.p.cols * CW);
+  const s = bmp.width / (t.cols * CW);
   c.setTransform(s, 0, 0, s, 0, 0);
   c.font = "11px " + FONT;
   c.textBaseline = "top";
@@ -137,7 +215,7 @@ function paint(t, look) {
   t.bmp = bmp;
   t.painted = key(t, look);
 }
-const key = (t, look) => `${t.rev} ${look.lod} ${Math.round(look.w * dpr)}`;
+const key = (t, look) => `${t.rev} ${look.lod} ${Math.round(look.w * dpr)} ${t.cols} ${t.rows}`;
 const snap = v => Math.round(v * dpr) / dpr;
 
 function redraw() {
@@ -148,13 +226,22 @@ function draw() {
   queued = false;
   const started = performance.now();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#0b0d10";
+  const css = getComputedStyle(document.documentElement), colour_of = n => css.getPropertyValue(n).trim();
+  const ground = colour_of("--background"), ink = colour_of("--foreground"), accent = colour_of("--accent");
+  ctx.fillStyle = ground;
   ctx.fillRect(0, 0, vw, vh);
+  const step = 24 * cam.z * (cam.z < 0.4 ? 4 : 1);
+  ctx.fillStyle = colour_of("--muted") + "55";
+  for (let x = ((cam.x % step) + step) % step; x < vw; x += step) {
+    for (let y = ((cam.y % step) + step) % step; y < vh; y += step) ctx.fillRect(x, y, 1.5, 1.5);
+  }
+  $("world").style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.z})`;
+  $("level").textContent = Math.round(cam.z * 100) + "%";
   const seen = [];
   for (const id of order) {
     const t = tiles.get(id), at = placed(id);
     if (!at) { t.bmp = null; t.painted = ""; continue; }
-    seen.push({ t, at, look: plan(t, at) });
+    seen.push({ t, at, look: plan(t) });
   }
   // The middle of the view first, and only as many as fit in this frame;
   // the rest are drawn in the frames that follow. Nothing while zooming.
@@ -172,9 +259,9 @@ function draw() {
     const colour = COLOURS[t.cls] || "#2b323d";
     ctx.save();
     ctx.beginPath();
-    ctx.rect(at.x, at.y, at.w, at.h);
+    ctx.roundRect(at.x, at.y, at.w, at.h, 10 * cam.z);
     ctx.clip();
-    ctx.fillStyle = "#101317";
+    ctx.fillStyle = ground;
     ctx.fillRect(at.x, at.y, at.w, at.h);
     if (look.lod !== "block" && t.bmp) {
       ctx.globalAlpha = t.cls === "kia" || t.cls === "failed" || t.cls === "exited" ? 0.4 : 1;
@@ -185,11 +272,11 @@ function draw() {
       ctx.fillStyle = colour + "55";
       ctx.fillRect(at.x, at.y, at.w, at.h);
     }
-    const size = Math.min(13, Math.max(8, look.head * 0.65));
+    const size = Math.min(14 * Math.max(1, cam.z), Math.max(8, look.head * 0.55));
     if (look.head >= 9 || (look.lod === "block" && at.w > 34 && at.h > 11)) {
-      ctx.fillStyle = "#181d24";
+      ctx.fillStyle = colour_of("--selection");
       if (look.head >= 9) ctx.fillRect(at.x, at.y, at.w, look.head);
-      ctx.fillStyle = "#d6d9de";
+      ctx.fillStyle = ink;
       ctx.font = `600 ${size}px system-ui, sans-serif`;
       ctx.textBaseline = "middle";
       const y = at.y + Math.max(look.head, size + 2) / 2;
@@ -216,9 +303,11 @@ function draw() {
     }
     ctx.restore();
     const edge = Math.min(2, at.w / 40);
-    ctx.lineWidth = focus === t.p.id ? edge + 1 : edge;
-    ctx.strokeStyle = focus === t.p.id ? "#e8e8e8" : colour;
-    ctx.strokeRect(at.x + ctx.lineWidth / 2, at.y + ctx.lineWidth / 2, at.w - ctx.lineWidth, at.h - ctx.lineWidth);
+    ctx.lineWidth = focus === t.p.id ? edge + 1.5 : edge;
+    ctx.strokeStyle = focus === t.p.id ? accent : colour;
+    ctx.beginPath();
+    ctx.roundRect(at.x, at.y, at.w, at.h, 10 * cam.z);
+    ctx.stroke();
   }
   window.h1view.last = { ms: performance.now() - started, shown: seen.length, painted: done };
 }
@@ -228,8 +317,6 @@ function resize() {
   vw = canvas.clientWidth; vh = canvas.clientHeight;
   canvas.width = Math.round(vw * dpr); canvas.height = Math.round(vh * dpr);
   layout();
-  hold();  // whoever is zoomed in stays there
-  moved();
 }
 
 /* While the camera moves, old bitmaps are stretched; they are drawn sharp
@@ -241,73 +328,113 @@ function moved() {
   redraw();
 }
 
-function overview() { solo = null; cam = { z: 1, x: 0, y: 0 }; moved(); }
-function alone(id) { solo = id; focus = id; moved(); }
-/* The zoom at which this tile fills the view; the next step shows it alone. */
-const fill = id => Math.max(1, Math.min(vw / tiles.get(id).rect.w, vh / tiles.get(id).rect.h));
-
-/* The view's middle never leaves the grid, and all the way out it is centred. */
-function hold() {
-  if (cam.z <= 1) { cam = { z: 1, x: 0, y: 0 }; return; }
-  cam.x = Math.min(vw / 2, Math.max(vw / 2 - vw * cam.z, cam.x));
-  cam.y = Math.min(vh / 2, Math.max(vh / 2 - vh * cam.z, cam.y));
-}
-
-/* The tile under a point, or the nearest one. */
-function tileAt(x, y) {
-  if (solo !== null) return solo;
-  let best = null, near = Infinity;
-  for (const id of order) {
-    const r = tiles.get(id).rect;
-    const wx = (x - cam.x) / cam.z, wy = (y - cam.y) / cam.z;
-    const d = Math.hypot(Math.max(r.x - wx, 0, wx - r.x - r.w), Math.max(r.y - wy, 0, wy - r.y - r.h));
-    if (d < near) { near = d; best = id; }
-  }
-  return best;
-}
-
-function zoom(x, y, by) {
-  if (!order.length) return;
-  const id = tileAt(x, y);
-  if (solo !== null) {
-    if (by >= 1) return;
-    cam.z = fill(solo);
-    const r = tiles.get(solo).rect;
-    cam.x = vw / 2 - (r.x + r.w / 2) * cam.z; cam.y = vh / 2 - (r.y + r.h / 2) * cam.z;
-    solo = null;
-  }
-  const max = fill(id);
-  if (by > 1 && cam.z >= max * 0.999) { alone(id); return; }
-  const z = Math.min(max, Math.max(1, cam.z * by));
-  cam.x = x - (x - cam.x) * z / cam.z; cam.y = y - (y - cam.y) * z / cam.z;
-  cam.z = z;
-  hold();
+/* Show a rectangle of the world, no larger than `most`. */
+function show(r, most) {
+  if (!r.w || !r.h) return;
+  cam.z = Math.max(0.05, Math.min(most, (vw - 48) / r.w, (vh - 90) / r.h));
+  cam.x = (vw - r.w * cam.z) / 2 - r.x * cam.z;
+  cam.y = (vh - 42 - r.h * cam.z) / 2 - r.y * cam.z;
   moved();
 }
 
-canvas.addEventListener("wheel", e => {
+function fit() {
+  const all = items();
+  if (!all.length) return;
+  const x = Math.min(...all.map(i => i.rect.x)), y = Math.min(...all.map(i => i.rect.y));
+  show({ x, y, w: Math.max(...all.map(i => i.rect.x + i.rect.w)) - x,
+    h: Math.max(...all.map(i => i.rect.y + i.rect.h)) - y }, 1);
+}
+function overview() { touched = false; picked = ""; fit(); }
+
+function zoom(x, y, by) {
+  const z = Math.min(3, Math.max(0.05, cam.z * by));
+  cam.x = x - (x - cam.x) * z / cam.z; cam.y = y - (y - cam.y) * z / cam.z;
+  cam.z = z;
+  touched = true;
+  moved();
+}
+
+const field = $("field");
+field.addEventListener("wheel", e => {
   e.preventDefault();
-  // A trackpad pinch arrives as a wheel with Ctrl held, in much smaller steps.
-  zoom(e.offsetX, e.offsetY, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : e.ctrlKey ? 0.01 : 0.0015)));
+  const box = field.getBoundingClientRect(), unit = e.deltaMode ? 30 : 1;
+  // Ctrl or a pinch zooms; anything else scrolls the canvas.
+  if (e.ctrlKey || e.metaKey) return zoom(e.clientX - box.left, e.clientY - box.top, Math.exp(-e.deltaY * unit * 0.008));
+  cam.x -= (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit;
+  cam.y -= (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * unit;
+  touched = true;
+  moved();
 }, { passive: false });
 
-canvas.addEventListener("pointerdown", e => {
-  const x = e.offsetX, y = e.offsetY, id = tileAt(x, y);
-  const at = id === null ? null : placed(id);
-  focus = at && x >= at.x && x <= at.x + at.w && y >= at.y && y <= at.y + at.h ? id : null;
+/* The terminal under a point of the view. */
+function tileAt(x, y) {
+  for (let i = order.length - 1; i >= 0; i--) {
+    const at = placed(order[i]);
+    if (at && x >= at.x && x <= at.x + at.w && y >= at.y && y <= at.y + at.h) return order[i];
+  }
+  return null;
+}
+
+/* Drag a thing to move it, empty ground (or the middle button) to pan. */
+field.addEventListener("pointerdown", e => {
+  if (e.target.closest("#zoom")) return;
+  const box = field.getBoundingClientRect(), el = e.target.closest(".front");
+  const id = el ? null : tileAt(e.clientX - box.left, e.clientY - box.top);
+  const front = el && fronts.find(f => f.el === el);
+  const thing = e.button === 0 && (front ? { key: "front:" + front.name, rect: front.rect }
+    : id !== null ? { key: tiles.get(id).p.name, rect: tiles.get(id).rect } : null);
+  focus = id;
+  picked = thing ? thing.key : "";
   redraw();
-  const sx = e.clientX - cam.x, sy = e.clientY - cam.y;
-  const move = m => { if (solo !== null) return; cam.x = m.clientX - sx; cam.y = m.clientY - sy; hold(); moved(); };
-  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+  const from = { x: e.clientX, y: e.clientY }, start = thing ? { ...thing.rect } : { ...cam };
+  let dragged = false;
+  const move = m => {
+    const dx = m.clientX - from.x, dy = m.clientY - from.y;
+    if (!dragged && Math.hypot(dx, dy) < 4) return;
+    dragged = touched = true;
+    if (thing) {
+      thing.rect.x = start.x + dx / cam.z; thing.rect.y = start.y + dy / cam.z;
+      placedByHand[thing.key] = [thing.rect.x, thing.rect.y];
+      if (front) { el.style.left = thing.rect.x + "px"; el.style.top = thing.rect.y + "px"; }
+    } else { cam.x = start.x + dx; cam.y = start.y + dy; }
+    moved();
+  };
+  const up = () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    localStorage.setItem("h1pos", JSON.stringify(placedByHand));
+  };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 });
 
-canvas.addEventListener("dblclick", () => {
-  if (solo !== null) overview();
-  else if (focus !== null) alone(focus);
+function look_at(rect, most) { touched = true; show(rect, most); }
+field.addEventListener("dblclick", e => {
+  if (e.target.closest("#zoom")) return;
+  const front = e.target.closest(".front");
+  if (front) look_at(fronts.find(f => f.el === front).rect, 1.6);
+  else if (focus !== null) look_at(tiles.get(focus).rect, 1.6);
+  else overview();
+});
+
+$("side").addEventListener("click", e => {
+  const li = e.target.closest("li");
+  if (!li) return;
+  picked = li.dataset.key;
+  const front = fronts.find(f => "front:" + f.name === picked);
+  focus = front ? null : order.find(id => tiles.get(id).p.name === picked) ?? null;
+  const rect = front ? front.rect : focus !== null ? tiles.get(focus).rect : null;
+  if (rect) look_at(rect, 1.4);
 });
 
 $("fit").onclick = () => { focus = null; overview(); };
+$("in").onclick = () => zoom(vw / 2, vh / 2, 1.2);
+$("out").onclick = () => zoom(vw / 2, vh / 2, 1 / 1.2);
+$("level").onclick = () => zoom(vw / 2, vh / 2, 1 / cam.z);
+$("tidy").onclick = () => {
+  for (const key of Object.keys(placedByHand)) delete placedByHand[key];
+  localStorage.removeItem("h1pos");
+  touched = false;
+  layout();
+};
 $("events").onclick = () => { $("log").hidden = !$("log").hidden; };
 addEventListener("resize", resize);
 
@@ -351,6 +478,10 @@ function take(t, p) {
   if (p.screen && !(known[p.id] > p.rev)) {
     t.screen = p.screen;
     t.rev = known[p.id] = p.rev;
+    // Grows with what is shown; shrinks only when the terminal is resized.
+    const used = extent(p.screen), same = t.shape === `${p.cols}x${p.rows}`;
+    t.used = same && t.used ? { cols: Math.max(t.used.cols, used.cols), rows: Math.max(t.used.rows, used.rows) } : used;
+    t.shape = `${p.cols}x${p.rows}`;
   }
 }
 
@@ -360,7 +491,7 @@ async function echo(id) {
     await new Promise(r => setTimeout(r, wait));
     const s = await api("state", { known, screens: true, since, only: id });
     const t = tiles.get(id), p = s.panes[0];
-    if (t && p) { take(t, p); redraw(); }
+    if (t && p) { take(t, p); size(t); redraw(); }
   }
 }
 
@@ -385,20 +516,66 @@ function arrange(panes, run) {
   }).map(p => p.id);
 }
 
+/* The battlefronts file of the scope: one front, several objectives. */
+let frontsSaid = "";
+function takeFronts(list) {
+  const said = JSON.stringify(list);
+  if (said === frontsSaid) return false;
+  frontsSaid = said;
+  $("world").textContent = "";
+  fronts.length = 0;
+  // A hand-written file: anything missing or mistyped shows as empty.
+  const word = v => esc(String(v ?? ""));
+  for (const f of list) {
+    const objectives = Array.isArray(f?.objectives) ? f.objectives.filter(Boolean) : [];
+    const name = String(f?.name ?? "");
+    const el = document.createElement("section");
+    el.className = "front";
+    el.innerHTML = `<header><span class="tag">Battlefront &middot; ${objectives.length} objectives</span>` +
+      `<h3>${word(name)}</h3><p>${word(f?.note)}</p></header><ol>` +
+      objectives.map((o, i) => `<li><b>${i + 1}. ${word(o.name)}</b><p>${word(o.detail)}</p>` +
+        [o.where, o.state].filter(Boolean).map(v => `<span>${word(v)}</span>`).join("") + `</li>`).join("") + `</ol>`;
+    $("world").appendChild(el);
+    fronts.push({ name, count: objectives.length, el,
+      rect: { x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight } });
+  }
+  return true;
+}
+
+let sideSaid = "";
+function side() {
+  const row = (key, colour, name, small) => `<li data-key="${esc(key).replace(/"/g, "&quot;")}" ` +
+    `class="${picked === key ? "on" : ""}"><i style="background:${colour}"></i><span><b>${esc(name)}</b>` +
+    `<small>${esc(small)}</small></span></li>`;
+  const lists = [fronts.map(f => row("front:" + f.name, "var(--accent)", f.name, `${f.count} objectives`)).join(""),
+    order.map(id => { const t = tiles.get(id); return row(t.p.name, COLOURS[t.cls] || "#666", t.p.name, t.label); }).join("")];
+  if (lists.join() === sideSaid) return;
+  sideSaid = lists.join();
+  [$("fronts").innerHTML, $("terms").innerHTML] = lists;
+}
+
+/* The desktop's own colours, when the daemon can read them. */
+function theme(colours) {
+  for (const name of ["background", "foreground", "accent", "muted", "selection"]) {
+    if (colours && colours[name]) document.documentElement.style.setProperty("--" + name, colours[name]);
+  }
+}
+
 function bar(s) {
-  $("scope").textContent = s.scope + (s.run ? "  ·  " + s.run.file.split("/").pop() : "");
+  $("scope").textContent = s.scope;
+  $("title").textContent = s.run ? s.run.file.split("/").pop() : "Canvas";
   const live = s.panes.filter(p => p.exit === null).length;
   const kia = s.run ? s.run.kia : s.panes.filter(p => p.note.startsWith("KIA")).length;
-  let text = `<b>${live}</b> live terminals · <b>${kia}</b> KIA`;
+  let text = `${live} live terminals · ${kia} KIA`;
   if (s.run) {
     const ok = s.run.services.filter(x => x.state === "healthy").length;
     const n = st => s.run.units.filter(u => u.state === st).length;
-    text = `services <b>${ok}/${s.run.services.length}</b> healthy · units <b>${n("running")}</b> running, ` +
-      `<b>${n("waiting")}</b> waiting, <b>${n("done")}</b> done, <b>${n("failed")}</b> failed · ` + text;
+    text = `services ${ok}/${s.run.services.length} healthy · units ${n("running")} running, ` +
+      `${n("waiting")} waiting, ${n("done")} done, ${n("failed")} failed · ` + text;
     $("houses").innerHTML = s.run.houses.map(h =>
       `${esc(h.name)} <b>${h.busy}/${h.slots}</b>${h.down ? ' <span style="color:#ff8080">down</span>' : ""}`).join(" · ");
   }
-  $("counts").innerHTML = text;
+  $("counts").textContent = text;
 }
 
 async function follow() {
@@ -433,7 +610,7 @@ function wanted() {
   round++;
   return order.filter(id => {
     const t = tiles.get(id), at = placed(id);
-    const lod = at ? plan(t, at).lod : "off";
+    const lod = at ? plan(t).lod : "off";
     // Changes in a far tile are too small to follow: a quarter of them a time.
     return lod === "text" || lod === "bars" && (!t.screen || (round + id) % 4 === 0);
   });
@@ -447,7 +624,8 @@ async function poll() {
   try {
     const want = wanted();
     const s = await api("state", { known, screens: true, since, want });
-    let changed = false;
+    theme(s.theme);
+    let changed = takeFronts(s.fronts || []), resized = changed;
     for (const p of s.panes) {
       let t = tiles.get(p.id);
       if (!t) {
@@ -466,19 +644,22 @@ async function poll() {
       changed ||= t.label !== label || t.cls !== cls || p.screen !== undefined;
       Object.assign(t, { p, cls, label, house });
       take(t, p);
+      const { w, h } = t.rect;
+      size(t);
+      resized ||= w !== t.rect.w || h !== t.rect.h;
     }
     const next = arrange(s.panes, s.run);
     if (next.join() !== order.join()) {
       for (const id of tiles.keys()) if (!next.includes(id)) { tiles.delete(id); delete known[id]; }
       order = next;
       if (focus !== null && !tiles.has(focus)) focus = null;
-      if (solo !== null && !tiles.has(solo)) solo = null;
-      layout();
-      changed = true;
+      resized = changed = true;
       // The new tiles' screens are not known to be visible until now.
       stale = true;
     }
+    if (resized) layout();
     bar(s);
+    side();
     if (changed) redraw();
   } catch (e) {
     $("counts").textContent = "daemon not reachable: " + e.message;
@@ -489,12 +670,11 @@ async function poll() {
 /* For looking at the view from the console or a test. */
 window.h1view = {
   last: null,
-  state: () => ({ z: cam.z, solo, focus, size: [vw, vh],
-    cover: order.reduce((sum, id) => sum + (at => at ? Math.max(0, Math.min(vw, at.x + at.w) - Math.max(0, at.x)) *
-      Math.max(0, Math.min(vh, at.y + at.h) - Math.max(0, at.y)) : 0)(placed(id)), 0) / (vw * vh),
-    shown: order.filter(id => placed(id)).length, total: order.length,
+  state: () => ({ z: cam.z, focus, size: [vw, vh], shown: order.filter(id => placed(id)).length, total: order.length,
+    fronts: fronts.map(f => ({ name: f.name, objectives: f.count })),
+    boxes: order.map(id => [tiles.get(id).p.name, tiles.get(id).cols, tiles.get(id).rows]),
     withScreen: order.filter(id => tiles.get(id).screen).length,
-    lods: order.map(id => { const at = placed(id); return at ? plan(tiles.get(id), at).lod : "off"; }) }),
+    lods: order.map(id => placed(id) ? plan(tiles.get(id)).lod : "off") }),
 };
 
 resize();

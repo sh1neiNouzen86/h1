@@ -33,7 +33,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 up FILE.bp              # run it
     h1 status | wait | mem
     h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
-    h1 canvas                  # every terminal in one view: scroll from all to one, click to type
+    h1 canvas                  # every terminal on one free canvas: see below
     h1 down                    # stop everything in this scope
 
     h1 secret init             # make the store; gpg asks you for a passphrase
@@ -198,6 +198,19 @@ next `h1 usage` starts it with the same numbers.
 `H1_IDLE` changes the minute (in seconds); `H1_IDLE=0` keeps them until `h1
 down` and `h1 tracker stop`. A daemon that crashes is different: the next command
 starts it again and resumes its plan.
+
+## The canvas
+
+`h1 canvas` shows each terminal in a box the size of its text, with a sidebar to
+jump between them. Scroll to pan, Ctrl+scroll or pinch to zoom, drag a box to
+move it (`Tidy` packs them again), double-click to zoom to one, click to type.
+On Omarchy it takes the desktop theme's colours.
+
+A `h1.fronts.json` file in the scope's folder adds battlefronts, each one card
+with several objectives. H1 only shows them; it runs nothing from the file.
+
+    [{ "name": "Release", "note": "this week", "objectives": [
+       { "name": "Tests green", "detail": "CI and act", "where": "laptop", "state": "not started" }] }]
 
 ## What happens to a unit
 
