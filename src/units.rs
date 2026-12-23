@@ -78,10 +78,12 @@ pub enum Job {
         unit: usize,
         check: Check,
         cwd: PathBuf,
+        secrets: Vec<String>,
     },
     House {
         name: String,
         check: Check,
+        secrets: Vec<String>,
     },
 }
 
@@ -317,6 +319,21 @@ impl Units {
             plan.tools,
             plan.briefing
         );
+        let house = plan.houses.iter().find(|h| h.name == u.house);
+        let mut secrets: Vec<&str> = plan.productions[u.at]
+            .secrets
+            .iter()
+            .chain(house.into_iter().flat_map(|h| &h.secrets))
+            .map(String::as_str)
+            .collect();
+        secrets.sort_unstable();
+        secrets.dedup();
+        if !secrets.is_empty() {
+            text.push_str(&format!(
+                "\nSecrets set in your environment (use them by name, never print them): {}",
+                secrets.join(", ")
+            ));
+        }
         if u.attempt > 1 {
             text.push_str(&format!(
                 "\nA unit at this post before you was lost ({}). Check what is already in the \
@@ -450,7 +467,7 @@ impl Units {
         let _ = std::fs::write(unit_dir.join("brief"), &brief);
         argv.push(brief);
 
-        let mut env = plan.env.clone();
+        let mut env = plan.env_for(p.secrets.iter().chain(&h.secrets));
         env.extend(p.env.clone());
         env.extend(h.env.iter().map(|(k, v)| (k.clone(), fill(v))));
         env.insert("H1_SCOPE".into(), plan.scope.display().to_string());
@@ -557,7 +574,8 @@ impl Units {
                 _ => None,
             })
         };
-        let mut env = plan.env.clone();
+        // One process for many units: only what the house itself lists.
+        let mut env = plan.env_for(&h.secrets);
         env.extend(h.env.iter().map(|(k, v)| (k.clone(), fill(v))));
         if let Ok(exe) = std::env::current_exe()
             && let Some(bin) = exe.parent()
@@ -818,6 +836,7 @@ impl Units {
             unit: i,
             check,
             cwd: plan.productions[u.at].cwd.clone(),
+            secrets: plan.productions[u.at].secrets.clone(),
         })
     }
 
@@ -844,6 +863,7 @@ impl Units {
             jobs.push(Job::House {
                 name: h.name.clone(),
                 check: check.clone(),
+                secrets: h.secrets.clone(),
             });
         }
     }

@@ -212,3 +212,63 @@ fn broken_plans_name_their_line() {
         );
     }
 }
+
+#[test]
+fn a_secret_reaches_only_what_lists_it() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("grants");
+    std::fs::create_dir_all(&dir).unwrap();
+    let process = Vars::from([
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("DEMO_TOKEN".into(), "made-up-one".into()),
+        ("OTHER_KEY".into(), "made-up-two".into()),
+    ]);
+    let build = |bp: &str| {
+        build(Input {
+            file: &dir.join("t.bp"),
+            text: bp,
+            scope: &dir,
+            process: &process,
+            vars: &Vars::new(),
+            probe: false,
+        })
+        .map(|(plan, _)| plan)
+    };
+    let plan = build(
+        r#"
+        house "h" { run = ["cat"] secrets = ["DEMO_TOKEN"] }
+        production "web" { run = ["sleep", "1"] }
+        "#,
+    )
+    .unwrap();
+    assert!(!plan.env.contains_key("DEMO_TOKEN") && !plan.env.contains_key("OTHER_KEY"));
+    assert_eq!(plan.granted.keys().collect::<Vec<_>>(), ["DEMO_TOKEN"]);
+    assert_eq!(plan.withheld, ["OTHER_KEY"]);
+    let house = plan.env_for(&plan.houses[0].secrets);
+    assert_eq!(house["DEMO_TOKEN"], "made-up-one");
+    assert!(
+        !plan
+            .env_for(&plan.productions[0].secrets)
+            .contains_key("DEMO_TOKEN")
+    );
+
+    let problems = build(
+        r#"
+        house "a" { acp = ["cat"] }
+        mcp "m" { run = ["cat"] secrets = ["PATH"] }
+        production "web" { run = ["echo", "${env.OTHER_KEY}"] }
+        production "u" { houses = ["a"] brief = "job" secrets = ["DEMO_TOKEN"] }
+        "#,
+    )
+    .unwrap_err();
+    for want in [
+        "line 3: mcp \"m\": `PATH` is not a secret variable",
+        "line 4: ${env.OTHER_KEY} is a secret",
+        "share one process",
+    ] {
+        assert!(problems.iter().any(|p| p.contains(want)), "{problems:?}");
+    }
+    assert!(
+        !problems.iter().any(|p| p.contains("made-up")),
+        "{problems:?}"
+    );
+}

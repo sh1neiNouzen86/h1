@@ -82,7 +82,7 @@ impl Services {
                 let Kind::Service(spec) = &p.kind else {
                     return None;
                 };
-                let mut env = plan.env.clone();
+                let mut env = plan.env_for(&p.secrets);
                 env.extend(p.env.clone());
                 Some(Service {
                     name: p.name.clone(),

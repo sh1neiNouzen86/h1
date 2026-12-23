@@ -223,6 +223,11 @@ fn print_plan(plan: &Plan) {
             format!("acp {}  ({} sessions)", h.acp.join(" "), h.sessions)
         };
         println!("house      {:<12} {} slots   {}", h.name, h.slots, command);
+        print_secrets(&h.secrets);
+    }
+    for m in &plan.mcps {
+        println!("mcp        {:<12} {}", m.name, m.run.join(" "));
+        print_secrets(&m.secrets);
     }
     for (step, p) in plan.productions.iter().enumerate() {
         let after = if p.after.is_empty() {
@@ -251,6 +256,17 @@ fn print_plan(plan: &Plan) {
                 a.budget.map_or(String::new(), |b| format!("  budget {b}")),
             ),
         }
+        print_secrets(&p.secrets);
+    }
+    if !plan.withheld.is_empty() {
+        println!("withheld from all: {}", plan.withheld.join(", "));
+    }
+}
+
+/// Names only, never values.
+fn print_secrets(names: &[String]) {
+    if !names.is_empty() {
+        println!("      secrets: {}", names.join(", "));
     }
 }
 

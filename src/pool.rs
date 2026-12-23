@@ -146,6 +146,7 @@ impl Server {
         }
         let mut cmd = Command::new(&spec.run[0]);
         cmd.args(&spec.run[1..])
+            .env_clear()
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .current_dir(cwd);
         cmd.stdin(Stdio::piped())

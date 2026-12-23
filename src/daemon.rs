@@ -273,8 +273,17 @@ impl Daemon {
         let pool = if plan.mcps.is_empty() {
             None
         } else {
+            // Each server gets the secrets its own block lists; its `env` wins.
+            let mut mcps = plan.mcps.clone();
+            for mcp in &mut mcps {
+                for name in &mcp.secrets {
+                    if let Some(value) = plan.granted.get(name) {
+                        mcp.env.entry(name.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+            }
             Some(crate::mcp::Pool::new(
-                plan.mcps.clone(),
+                mcps,
                 plan.scope.clone(),
                 plan.env.clone(),
                 self.mux.bus.clone(),

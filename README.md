@@ -47,6 +47,7 @@ Inside a unit, `h1 done` reports the objective complete.
     house "muse" {                               # provider capacity
       run = ["pi", "--provider", "muse", "--model", "muse"]
       slots = 4
+      secrets = ["MUSE_API_KEY"]                 # secrets its units get, by name
       probe = "http://host:port/v1/models"       # optional: tcp:, http:, cmd:
       fail = ["rate limit"]                      # screen text that blames the provider
       compact = "/compact"
@@ -113,8 +114,27 @@ the plan's MCP servers too.
 No agent spawns until every service is healthy.
 
 Every unit is told the scope's plain variables, the names (never the values) of
-its secrets, the forge account from `anchors` and the host's tool versions. pi
-units keep that and their brief in the system prompt.
+the secrets it was given, the forge account from `anchors` and the host's tool
+versions. pi units keep that and their brief in the system prompt.
+
+## Secrets
+
+A plan's processes get no secret variable unless their block asks for it with
+`secrets = ["NAME", ...]`, on a `house`, `production` or `mcp` block:
+
+| Listed on | Reaches |
+|---|---|
+| house | its units and its probe |
+| production | its units or its service, and its `health` and `done` checks |
+| mcp | that tool server |
+
+A name that is not a secret variable of the scope is a plan problem, and so is
+`${env.NAME}` of a secret. An `acp` house is one process for many units, so only
+the house may list secrets there. `h1 plan` prints who gets which names and what
+is withheld from all. `h1 run` is your own command and still gets everything.
+
+This limits what a process is handed, not what it can read: units still run as
+you, so a `.env` file or `/proc` is open to them until they are sandboxed.
 
 If a daemon dies without `h1 down`, the next command starts a new one, ends the
 processes the old one left and runs the plan again. Units already done stay done.

@@ -60,6 +60,9 @@ pub struct Production {
     pub env: Vars,
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// Secret variables, by name, that this block's processes get.
+    #[serde(default)]
+    pub secrets: Vec<String>,
     pub kind: Kind,
 }
 
@@ -86,6 +89,9 @@ pub struct House {
     pub cooldown_s: u64,
     /// Must pass before a unit is sent there.
     pub probe: Option<Check>,
+    /// Secret variables, by name, that this block's processes get.
+    #[serde(default)]
+    pub secrets: Vec<String>,
 }
 
 /// How an MCP server is shared between units. `Auto` is not written in
@@ -106,6 +112,9 @@ pub struct Mcp {
     pub calls: u32,
     pub idle_ms: u64,
     pub deny: Vec<String>,
+    /// Secret variables, by name, that this block's processes get.
+    #[serde(default)]
+    pub secrets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +138,25 @@ pub struct Plan {
     pub vars: Vars,
     /// What the scope declared, as every unit is told it. No secret values.
     pub briefing: String,
+    /// Values of the secrets some block lists. `env` holds no secret.
+    #[serde(default)]
+    pub granted: Vars,
+    /// Secrets set here that no block lists.
+    #[serde(default)]
+    pub withheld: Vec<String>,
+}
+
+impl Plan {
+    /// `env` plus the secrets these names ask for.
+    pub fn env_for<'a>(&self, names: impl IntoIterator<Item = &'a String>) -> Vars {
+        let mut env = self.env.clone();
+        for name in names {
+            if let Some(value) = self.granted.get(name) {
+                env.insert(name.clone(), value.clone());
+            }
+        }
+        env
+    }
 }
 
 pub struct Input<'a> {
@@ -314,7 +342,10 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         probe: input.probe,
     });
     problems.extend(resolved.problems.iter().cloned());
-    let base_env = resolved.child_env();
+    let secret = |name: &str| resolved.vars.get(name).is_some_and(|v| v.secret);
+    // No secret is in it: a block gets one only by listing it.
+    let mut base_env = resolved.child_env();
+    base_env.retain(|name, _| !secret(name));
 
     // Variables first, so every later string can use them.
     let mut vars = input.vars.clone();
@@ -329,7 +360,12 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             bp::Value::Str(s) => {
                 bp::expand(s, |name| {
                     let missing = if let Some(v) = name.strip_prefix("env.") {
-                        !base_env.contains_key(v)
+                        if secret(v) {
+                            problems.push(format!(
+                                "line {line}: ${{{name}}} is a secret; list it in `secrets`"
+                            ));
+                        }
+                        !secret(v) && !base_env.contains_key(v)
                     } else if let Some(v) = name.strip_prefix("var.") {
                         !blocks
                             .iter()
@@ -512,6 +548,26 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             }
         };
 
+    // The secrets a block asks for by name.
+    let listed = |f: &mut Fields, block: &Block, what: &str, problems: &mut Vec<String>| {
+        let line = block
+            .attrs
+            .iter()
+            .find(|a| a.key == "secrets")
+            .map_or(block.line, |a| a.line);
+        let names = f
+            .take("secrets", "a list of strings", problems, strings)
+            .unwrap_or_default();
+        for name in &names {
+            if !secret(name) || env::is_leak(name) {
+                problems.push(format!(
+                    "line {line}: {what}: `{name}` is not a secret variable of this scope"
+                ));
+            }
+        }
+        names
+    };
+
     let mut houses: Vec<House> = Vec::new();
     for block in blocks.iter().filter(|b| b.kind == "house") {
         let Some(name) = block.name.clone() else {
@@ -536,6 +592,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let house_env = f
             .take("env", "a map of strings", &mut problems, pairs)
             .unwrap_or_default();
+        let secrets = listed(&mut f, block, &what, &mut problems);
         let fail = f.take("fail", "a list of strings", &mut problems, strings);
         let compact = f.take("compact", "a string", &mut problems, string);
         let cooldown = f.take("cooldown", "a duration", &mut problems, duration_ms);
@@ -602,6 +659,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             compact,
             cooldown_s: cooldown.map_or(120, |ms| ms / 1000),
             probe,
+            secrets,
         });
     }
 
@@ -619,6 +677,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let env = f
             .take("env", "a map of strings", &mut problems, pairs)
             .unwrap_or_default();
+        let secrets = listed(&mut f, block, &what, &mut problems);
         let share = f
             .take(
                 "share",
@@ -656,6 +715,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             calls,
             idle_ms: idle.unwrap_or(10 * 60 * 1000),
             deny: deny_list,
+            secrets,
         });
     }
 
@@ -694,6 +754,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let mcp = f
             .take("mcp", "a list of strings", &mut problems, strings)
             .unwrap_or_default();
+        let secrets = listed(&mut f, block, &what, &mut problems);
         let mcp_line = block
             .attrs
             .iter()
@@ -775,6 +836,14 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                         Some(_) => {}
                     }
                 }
+                for h in ladder.iter().filter(|_| !secrets.is_empty()) {
+                    if houses.iter().any(|x| &x.name == h && !x.acp.is_empty()) {
+                        problems.push(format!(
+                            "{what}: its units in house \"{h}\" share one process; \
+                             list `secrets` on the house"
+                        ));
+                    }
+                }
                 let checked = done.is_some();
                 Kind::Agent(Agent {
                     houses: ladder,
@@ -801,6 +870,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             cwd,
             env: own_env,
             mcp,
+            secrets,
             kind,
         });
     }
@@ -885,18 +955,6 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             plain.join("  ")
         ));
     }
-    let secrets: Vec<&str> = names
-        .iter()
-        .map(|n| n.as_str())
-        .chain(spec.secret.iter().map(String::as_str))
-        .filter(|n| resolved.vars.get(*n).is_some_and(|v| v.secret))
-        .collect();
-    if !secrets.is_empty() {
-        told.push(format!(
-            "Secrets set in your environment (use them by name, never print them): {}",
-            secrets.join(", ")
-        ));
-    }
     let usable: Vec<&str> = resolved
         .anchors
         .iter()
@@ -915,6 +973,20 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             spec.anchors.join(", ")
         ));
     }
+    let values = resolved.child_env();
+    let granted: Vars = houses
+        .iter()
+        .flat_map(|h| &h.secrets)
+        .chain(mcps.iter().flat_map(|m| &m.secrets))
+        .chain(productions.iter().flat_map(|p| &p.secrets))
+        .filter_map(|n| values.get_key_value(n))
+        .map(|(n, v)| (n.clone(), v.clone()))
+        .collect();
+    let withheld = values
+        .keys()
+        .filter(|n| secret(n) && !granted.contains_key(*n))
+        .cloned()
+        .collect();
     let plan = Plan {
         file: input.file.to_path_buf(),
         scope: input.scope.to_path_buf(),
@@ -928,6 +1000,8 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         briefing: told.join("\n"),
         secrets: resolved.secret_values(),
         vars: input.vars.clone(),
+        granted,
+        withheld,
     };
     Ok((plan, resolved))
 }

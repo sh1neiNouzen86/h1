@@ -56,15 +56,19 @@ impl Run {
         self.units.tick(&self.plan, mux, &self.services, &mut units);
         for job in units {
             let sink = self.sink.clone();
-            let env = self.plan.env.clone();
+            let env = self.plan.env_for(match &job {
+                Job::Done { secrets, .. } | Job::House { secrets, .. } => secrets,
+            });
             let scope = self.plan.scope.clone();
             std::thread::spawn(move || {
                 sink(match job {
-                    Job::Done { unit, check, cwd } => Probed::Done {
+                    Job::Done {
+                        unit, check, cwd, ..
+                    } => Probed::Done {
                         unit,
                         ok: probe::run(&check, &cwd, &env, probe::DONE_LIMIT),
                     },
-                    Job::House { name, check } => Probed::House {
+                    Job::House { name, check, .. } => Probed::House {
                         ok: probe::run(&check, &scope, &env, probe::LIMIT),
                         name,
                     },
