@@ -60,6 +60,15 @@ enum Cmd {
     },
     /// Memory held by the daemon and everything it hosts
     Mem,
+    /// Search what finished units wrote
+    Find {
+        /// Words to search for
+        #[arg(required = true)]
+        text: Vec<String>,
+        /// How many results
+        #[arg(short = 'k', default_value_t = 5)]
+        count: usize,
+    },
     /// Host a command in a terminal of this scope's mux
     Run {
         name: String,
@@ -517,6 +526,24 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Cmd::Done { unit } => {
             let reply = client(&scope)?.call("done", json!({ "unit": unit }))?;
             println!("{}", reply["text"].as_str().unwrap_or(""));
+        }
+        Cmd::Find { text, count } => {
+            let text = text.join(" ");
+            let reply = client(&scope)?.call("find", json!({ "text": text, "k": count }))?;
+            let found = reply["found"].as_array().cloned().unwrap_or_default();
+            if found.is_empty() {
+                println!("nothing found");
+            }
+            for hit in &found {
+                println!(
+                    "{:.2}  {}",
+                    hit["score"].as_f64().unwrap_or(0.0),
+                    hit["unit"].as_str().unwrap_or("")
+                );
+                for line in hit["text"].as_str().unwrap_or("").lines() {
+                    println!("    {line}");
+                }
+            }
         }
         Cmd::Mem => {
             let m = client(&scope)?.call("mem", json!({}))?;

@@ -39,6 +39,8 @@ pub struct Unit {
     pub note: String,
     pub doing: String,
     #[serde(skip)]
+    said: String,
+    #[serde(skip)]
     trouble: Option<String>,
     #[serde(skip)]
     reported: bool,
@@ -83,8 +85,15 @@ pub enum Job {
     },
 }
 
+pub struct Finished {
+    pub label: String,
+    pub dir: PathBuf,
+    pub said: String,
+}
+
 pub struct Units {
     pub list: Vec<Unit>,
+    pub finished: Vec<Finished>,
     pub endpoint: Option<std::sync::Arc<crate::endpoint::Endpoint>>,
     pub agents: Option<crate::agents::Agents>,
     pub houses: Houses,
@@ -139,6 +148,7 @@ impl Units {
                     tokens: None,
                     note: String::new(),
                     doing: String::new(),
+                    said: String::new(),
                     trouble: None,
                     reported: false,
                     at,
@@ -168,6 +178,7 @@ impl Units {
             .collect();
         Units {
             list,
+            finished: Vec::new(),
             endpoint: None,
             agents: None,
             houses: Houses(houses),
@@ -686,6 +697,15 @@ impl Units {
         }
     }
 
+    /// Queue an ended unit's work for the indexer.
+    fn finish(&mut self, i: usize) {
+        let u = &mut self.list[i];
+        let label = format!("{}.{}", u.name, u.attempt);
+        let dir = self.dir.join(&label);
+        let said = std::mem::take(&mut u.said);
+        self.finished.push(Finished { label, dir, said });
+    }
+
     /// Take a running unit off the field and line up its replacement.
     fn lose(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, house_fault: bool) {
         // The state this attempt ends in, decided again below.
@@ -702,6 +722,7 @@ impl Units {
             None => "kia",
         };
         self.capture_end(mux, i, ending, why);
+        self.finish(i);
         let u = &mut self.list[i];
         if let Some(id) = u.pane.take() {
             let note = format!("KIA: {why}");
@@ -737,6 +758,7 @@ impl Units {
 
     fn win(&mut self, mux: &mut Mux, i: usize, why: &str) {
         self.capture_end(mux, i, "done", why);
+        self.finish(i);
         let u = &mut self.list[i];
         if let Some(id) = u.pane {
             let note = format!("done: {why}");
@@ -881,6 +903,24 @@ impl Units {
                 endpoint.bind(session.clone(), unit.to_owned(), servers.to_vec());
             }
             return;
+        }
+        if let crate::acp::Out::Text(t) = &out
+            && let Some(name) = self
+                .agents
+                .as_ref()
+                .and_then(|a| a.unit_of(owner))
+                .map(|(unit, _)| unit.to_owned())
+            && let Some(u) = self
+                .list
+                .iter_mut()
+                .find(|u| u.name == name && u.state == State::Running)
+        {
+            let room = (1usize << 20).saturating_sub(u.said.len());
+            let mut end = room.min(t.len());
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            u.said.push_str(&t[..end]);
         }
         let body = match &mut self.agents {
             Some(a) => a.handle(mux, owner, out),

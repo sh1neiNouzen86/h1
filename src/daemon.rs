@@ -25,6 +25,7 @@ pub enum Msg {
     Mux(MuxMsg),
     Probe(Probed),
     Acp(String, crate::acp::Out),
+    Indexed(String, Result<usize, String>),
     Api {
         path: String,
         body: Value,
@@ -50,6 +51,8 @@ struct Daemon {
     stop_secrets: Vec<String>,
     outbox: Sender<crate::outbox::Msg>,
     acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
+    recall: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::recall::Recall>>>>,
+    indexer: Option<std::sync::mpsc::Sender<crate::units::Finished>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -260,6 +263,11 @@ impl Daemon {
     }
 
     fn start(&mut self, plan: Plan) {
+        if let Ok(mut slot) = self.recall.lock() {
+            *slot = None;
+        }
+        self.indexer = None;
+        let embedder = plan.embedder.clone();
         let queue = self.queue.clone();
         let units = scope::state_dir(&self.scope).join("units");
         let pool = if plan.mcps.is_empty() {
@@ -286,6 +294,47 @@ impl Daemon {
         }
         self.endpoint.set(pool);
         self.mux.bus.hide(self.secrets());
+        if let Some(embedder) = embedder {
+            let secrets = self.secrets();
+            let (indexer, finished) = channel::<crate::units::Finished>();
+            self.indexer = Some(indexer);
+            let recall = self.recall.clone();
+            let queue = self.queue.clone();
+            let dir = scope::state_dir(&self.scope).join("recall");
+            std::thread::spawn(move || {
+                // An earlier plan's indexer may hold the store until its last unit is in.
+                let mut opened = crate::recall::Recall::open(&dir, embedder.clone());
+                for _ in 0..60 {
+                    if !matches!(&opened, Err(e) if e == "Locked") {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                    opened = crate::recall::Recall::open(&dir, embedder.clone());
+                }
+                match opened {
+                    Ok(opened) => {
+                        let opened = Arc::new(opened);
+                        if let Ok(mut slot) = recall.lock() {
+                            *slot = Some(opened.clone());
+                        }
+                        for unit in finished {
+                            let text = if unit.said.is_empty() {
+                                crate::recall::transcript(&unit.dir)
+                            } else {
+                                Some(unit.said)
+                            };
+                            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                                let outcome = opened.index(&unit.label, &text, &secrets);
+                                let _ = queue.send(Msg::Indexed(unit.label, outcome));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = queue.send(Msg::Indexed(String::new(), Err(e)));
+                    }
+                }
+            });
+        }
     }
 
     /// Keep on disk what a next daemon would need: the plan's file, which units
@@ -477,6 +526,10 @@ impl Daemon {
                 Ok(Msg::Api { path, body, reply }) => {
                     let _ = reply.send(self.api(&path, body));
                 }
+                Ok(Msg::Indexed(label, outcome)) => match outcome {
+                    Ok(n) => self.mux.event("indexed", &label, format!("{n} passages")),
+                    Err(e) => self.mux.event("index_failed", &label, e),
+                },
                 Err(_) => {}
             }
             if Instant::now() >= next {
@@ -486,6 +539,12 @@ impl Daemon {
                 }
                 if let Some(run) = &mut self.run {
                     run.tick(&mut self.mux);
+                    let finished = std::mem::take(&mut run.units.finished);
+                    if let Some(indexer) = &self.indexer {
+                        for unit in finished {
+                            let _ = indexer.send(unit);
+                        }
+                    }
                 }
                 self.mux.tick();
                 if self.stopping.is_none() {
@@ -607,6 +666,7 @@ fn answer(
     bus: &crate::bus::Bus,
     endpoint: &crate::endpoint::Endpoint,
     events: &std::path::Path,
+    recall: &std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::recall::Recall>>>>,
 ) {
     let url = req.url().to_owned();
     if let Some(name) = url.strip_prefix("/mcp/") {
@@ -705,6 +765,35 @@ fn answer(
             .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
             .and_then(|t| endpoint.unit(t))
     };
+    if authorised && *req.method() == Method::Post && url == "/v1/find" {
+        let mut raw = String::new();
+        let read = std::io::Read::read_to_string(
+            &mut std::io::Read::take(req.as_reader(), MAX_BODY),
+            &mut raw,
+        );
+        let body = read
+            .map_err(|e| e.to_string())
+            .and_then(|_| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string()));
+        let (status, body) = match body.and_then(|body| {
+            let query = text(&body, "text")?;
+            let k = body["k"].as_u64().unwrap_or(5).min(50) as usize;
+            Ok((query, k))
+        }) {
+            Err(e) => (400, json!({ "error": e })),
+            Ok((query, k)) => {
+                let recall = recall.lock().ok().and_then(|slot| slot.clone());
+                match recall {
+                    None => (400, json!({ "error": "no embedder in this plan" })),
+                    Some(recall) => match recall.find(&query, k) {
+                        Ok(found) => (200, json!({ "found": found })),
+                        Err(e) => (400, json!({ "error": e })),
+                    },
+                }
+            }
+        };
+        respond_json(req, status, body);
+        return;
+    }
     let result = match url.strip_prefix("/v1/") {
         Some("ping") if unit.is_some() && *req.method() == Method::Post => Ok(json!({})),
         _ if !authorised && unit.is_none() => Err((403, "bad token".to_owned())),
@@ -840,6 +929,8 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         stop_secrets: Vec::new(),
         outbox: outbox.sender(),
         acp,
+        recall: Arc::new(std::sync::Mutex::new(None)),
+        indexer: None,
     };
     daemon.mux.bus.hide(daemon.secrets());
     daemon.recover(recovered.state);
@@ -859,16 +950,20 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     {
         let token = token.clone();
         let endpoint = endpoint.clone();
+        let recall = daemon.recall.clone();
         std::thread::spawn(move || {
             for req in server.incoming_requests() {
-                let (token, queue, bus, endpoint, events) = (
+                let (token, queue, bus, endpoint, events, recall) = (
                     token.clone(),
                     queue.clone(),
                     bus.clone(),
                     endpoint.clone(),
                     events.clone(),
+                    recall.clone(),
                 );
-                std::thread::spawn(move || answer(req, &token, &queue, &bus, &endpoint, &events));
+                std::thread::spawn(move || {
+                    answer(req, &token, &queue, &bus, &endpoint, &events, &recall)
+                });
             }
         });
     }

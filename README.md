@@ -29,6 +29,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 plan FILE.bp            # check the plan and show the build
     h1 up FILE.bp              # run it
     h1 status | wait | mem
+    h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
     h1 canvas                  # every terminal, live; click one to type into it
     h1 down                    # stop everything in this scope
 
@@ -41,6 +42,7 @@ Inside a unit, `h1 done` reports the objective complete.
     env      { require = ["HOME"] tools = ["pi", "zig@0.15", "cargo>=1.92"] anchors = ["github.com/you"] }
     variable "name" { default = "x" }            # ${var.name}, --var name=y
     defaults { deny = ["claude", "anthropic"] spawn_every = "1s" }
+    embedder { url = "http://host:port/v1/embeddings" model = "name" dim = 768 }  # optional, see Recall
 
     house "muse" {                               # provider capacity
       run = ["pi", "--provider", "muse", "--model", "muse"]
@@ -116,6 +118,25 @@ units keep that and their brief in the system prompt.
 
 If a daemon dies without `h1 down`, the next command starts a new one, ends the
 processes the old one left and runs the plan again. Units already done stay done.
+
+## Recall
+
+With an `embedder` block, what each finished unit wrote is indexed for
+search by meaning: its reported text, or for pi units the assistant text and
+tool calls from its newest session transcript. Secret values are replaced
+with `<secret>` first. The text is split into passages of about 1,600
+characters, embedded in batches, and kept in the scope's state folder under
+`recall/` (passages as git blobs, vectors beside them), so it survives the
+plan and the daemon. Indexing runs off the daemon's loop; `h1 events` shows
+`indexed` with the number of newly embedded passages, or `index_failed`.
+
+`h1 find WORDS...` embeds the query and prints the closest passages with
+their score and unit, five by default (`-k N`, at most 50). Without an
+embedder in the running plan it fails. The endpoint is OpenAI-style: h1
+posts `{model, input}` and expects `data` items with `index` and
+`embedding`, each vector exactly `dim` long. Only plain `http://` is
+supported and no auth header is sent, so keep the embedder local or on a
+trusted network.
 
 ## Limits
 

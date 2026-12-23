@@ -1,0 +1,329 @@
+//! Recall: passages of finished units' work, searchable by meaning.
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn s<T: std::fmt::Display>(e: T) -> String {
+    e.to_string()
+}
+fn d<T: std::fmt::Debug>(e: T) -> String {
+    format!("{e:?}")
+}
+fn hash8(bytes: &[u8]) -> u64 {
+    let digest = Sha256::digest(bytes);
+    u64::from_be_bytes(digest[..8].try_into().expect("eight bytes"))
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Embedder {
+    pub url: String,
+    pub model: String,
+    pub dim: usize,
+}
+#[derive(Debug, serde::Serialize)]
+pub struct Found {
+    pub unit: String,
+    pub score: f32,
+    pub text: String,
+}
+
+pub fn transcript(unit_dir: &Path) -> Option<String> {
+    let entries = fs::read_dir(unit_dir.join("session")).ok()?;
+    let mut newest: Option<PathBuf> = None;
+    for entry in entries.filter_map(|entry| entry.ok()) {
+        let path = entry.path();
+        let is_jsonl = path.extension().is_some_and(|ext| ext == "jsonl");
+        let better = newest
+            .as_ref()
+            .is_none_or(|n| path.file_name() > n.file_name());
+        if is_jsonl && better {
+            newest = Some(path);
+        }
+    }
+    let text = fs::read_to_string(newest?).ok()?;
+    let mut parts = Vec::new();
+    let values = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    for value in values {
+        if value["message"]["role"] != "assistant" {
+            continue;
+        }
+        let Some(items) = value["message"]["content"].as_array() else {
+            continue;
+        };
+        for item in items {
+            let name = item["name"].as_str().unwrap_or_default();
+            let call = format!("{name} {}", item["arguments"]);
+            let text = item["text"].as_str().unwrap_or_default();
+            if item["type"] == "text" && !text.is_empty() {
+                parts.push(text.to_owned());
+            } else if item["type"] == "toolCall" {
+                parts.push(call.chars().take(2000).collect());
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+pub fn passages(text: &str) -> Vec<(usize, usize)> {
+    let (mut out, mut start) = (Vec::new(), 0);
+    while start < text.len() {
+        let mut end = (start + 1600).min(text.len());
+        if end < text.len() {
+            if let Some(i) = text[start..end].rfind('\n').filter(|&i| i > 800) {
+                end = start + i + 1;
+            } else {
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+            }
+        }
+        if !text[start..end].trim().is_empty() {
+            out.push((start, end - start));
+        }
+        start = end;
+    }
+    out
+}
+
+pub fn embed(e: &Embedder, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+    let rest = e.url.strip_prefix("http://").ok_or("not http://")?;
+    let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let suffix = if authority.contains(':') { "" } else { ":80" };
+    let addr = format!("{authority}{suffix}");
+    let body = serde_json::json!({"model": e.model, "input": texts}).to_string();
+    let req = format!(
+        "POST /{tail} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(&addr).map_err(|err| format!("connect {addr}: {err}"))?;
+    let timeout = Some(Duration::from_secs(60));
+    stream.set_read_timeout(timeout).map_err(s)?;
+    stream.set_write_timeout(timeout).map_err(s)?;
+    stream.write_all(req.as_bytes()).map_err(s)?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(s)?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let split = split.ok_or("no header end")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let head = head.to_lowercase();
+    let first = head.lines().next().unwrap_or_default();
+    let status = first.split_whitespace().nth(1).unwrap_or_default();
+    let mut payload = &raw[split + 4..];
+    if status != "200" {
+        let note: String = String::from_utf8_lossy(payload).chars().take(200).collect();
+        return Err(format!("embedder {status}: {note}"));
+    }
+    let decoded;
+    if head.contains("chunked") {
+        decoded = unchunk(payload)?;
+        payload = &decoded;
+    } else if let Some((_, rest)) = head.split_once("content-length:") {
+        let len = rest.split_whitespace().next().unwrap_or_default();
+        let len: usize = len.parse().map_err(s)?;
+        payload = payload.get(..len).ok_or("response is short")?;
+    }
+    let value: serde_json::Value = serde_json::from_slice(payload).map_err(s)?;
+    let data = value["data"].as_array().ok_or("answer has no data")?;
+    if data.len() != texts.len() {
+        return Err("wrong vector count".into());
+    }
+    let mut out = vec![None; texts.len()];
+    for item in data {
+        let index = item["index"].as_u64().ok_or("bad index")? as usize;
+        let vector = serde_json::from_value::<Vec<f32>>(item["embedding"].clone());
+        let vector = vector.map_err(s)?;
+        if vector.len() != e.dim || index >= out.len() || out[index].is_some() {
+            return Err("bad embedding in answer".into());
+        }
+        out[index] = Some(vector);
+    }
+    let out: Option<Vec<_>> = out.into_iter().collect();
+    out.ok_or_else(|| "index missing".into())
+}
+
+fn unchunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        let eol = rest.windows(2).position(|w| w == b"\r\n");
+        let eol = eol.ok_or("no chunk size")?;
+        let size_text = String::from_utf8_lossy(&rest[..eol]);
+        let size = size_text.split(';').next().unwrap_or_default().trim();
+        let size = usize::from_str_radix(size, 16).map_err(|_| "bad chunk size")?;
+        rest = &rest[eol + 2..];
+        if size == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(rest.get(..size).ok_or("chunked response is short")?);
+        rest = rest.get(size + 2..).ok_or("chunked response is short")?;
+    }
+}
+
+pub struct Recall {
+    store: h1_vec::Store,
+    git_dir: PathBuf,
+    blobs_file: PathBuf,
+    blobs: Mutex<Vec<String>>,
+    embedder: Embedder,
+}
+
+impl Recall {
+    pub fn open(dir: &Path, embedder: Embedder) -> Result<Recall, String> {
+        fs::create_dir_all(dir).map_err(s)?;
+        let git_dir = dir.join("items.git");
+        if !git_dir.exists() {
+            let mut cmd = Command::new("git");
+            cmd.args(["init", "-q", "--bare"]).arg(&git_dir);
+            run(&mut cmd, None)?;
+            let mut cmd = Command::new("git");
+            cmd.arg("--git-dir")
+                .arg(&git_dir)
+                .args(["config", "gc.pruneExpire", "never"]);
+            run(&mut cmd, None)?;
+        }
+        let blobs_file = dir.join("blobs");
+        let text = fs::read_to_string(&blobs_file).unwrap_or_default();
+        let mut blobs = Vec::new();
+        for line in text.lines() {
+            if !line.trim().is_empty() {
+                blobs.push(line.trim().to_owned());
+            }
+        }
+        let options = h1_vec::Options::new(embedder.dim);
+        let store = h1_vec::Store::open(dir.join("vec"), options).map_err(d)?;
+        Ok(Recall {
+            store,
+            git_dir,
+            blobs_file,
+            blobs: Mutex::new(blobs),
+            embedder,
+        })
+    }
+
+    pub fn index(&self, unit: &str, text: &str, secrets: &[String]) -> Result<usize, String> {
+        let mut clean = text.to_owned();
+        for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+            clean = clean.replace(secret.as_str(), "<secret>");
+        }
+        let blob = format!("unit {unit}\n{clean}");
+        let args = ["hash-object", "-w", "--stdin", "--no-filters"];
+        let out = self.git(&args, Some(blob.as_bytes()))?;
+        let id = String::from_utf8_lossy(&out).trim().to_owned();
+        let blob_pos = self.remember_blob(id)?;
+        let head = blob.len() - clean.len();
+        let mut todo = Vec::new();
+        for (n, (start, len)) in passages(&clean).into_iter().enumerate() {
+            let key = hash8(format!("{unit}\0{n}").as_bytes());
+            let hash = hash8(&clean.as_bytes()[start..start + len]);
+            let known = self.store.get(key).map_err(d)?;
+            if known.is_none_or(|row| row.hash != hash) {
+                todo.push((key, hash, head + start, len));
+            }
+        }
+        let mut embedded = 0;
+        for batch in todo.chunks(16) {
+            let mut texts = Vec::new();
+            for &(_, _, at, len) in batch {
+                texts.push(&blob[at..at + len]);
+            }
+            let vectors = embed(&self.embedder, &texts)?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let time = now.map_or(0, |dur| dur.as_secs() as u32);
+            let mut rows = Vec::new();
+            for (&(key, hash, at, len), v) in batch.iter().zip(&vectors) {
+                let at = h1_vec::Ref {
+                    blob: blob_pos as u32,
+                    offset: at as u32,
+                    len: len as u32,
+                };
+                rows.push(h1_vec::Row {
+                    key,
+                    hash,
+                    at,
+                    time,
+                    tags: [0; 4],
+                    vector: Cow::Borrowed(v),
+                });
+            }
+            self.store.put(&rows).map_err(d)?;
+            embedded += rows.len();
+        }
+        self.store.flush().map_err(d)?;
+        Ok(embedded)
+    }
+
+    fn remember_blob(&self, id: String) -> Result<usize, String> {
+        let mut blobs = self.blobs.lock().map_err(|_| "blobs lock poisoned")?;
+        if let Some(pos) = blobs.iter().position(|blob| *blob == id) {
+            return Ok(pos);
+        }
+        let mut options = fs::OpenOptions::new();
+        options.create(true).append(true);
+        let mut file = options.open(&self.blobs_file).map_err(s)?;
+        writeln!(file, "{id}").map_err(s)?;
+        blobs.push(id);
+        Ok(blobs.len() - 1)
+    }
+
+    pub fn find(&self, query: &str, k: usize) -> Result<Vec<Found>, String> {
+        let mut vectors = embed(&self.embedder, &[query])?;
+        let vector = vectors.pop().ok_or("no query vector")?;
+        let filter = h1_vec::Filter::default();
+        let hits = self.store.search(&vector, &filter, k).map_err(d)?;
+        let mut out = Vec::new();
+        for hit in hits {
+            let blobs = self.blobs.lock().map_err(|_| "blobs lock poisoned")?;
+            let id = blobs.get(hit.at.blob as usize).cloned();
+            let id = id.ok_or_else(|| format!("no blob {}", hit.at.blob))?;
+            drop(blobs);
+            let blob = self.git(&["cat-file", "blob", &id], None)?;
+            let (at, len) = (hit.at.offset as usize, hit.at.len as usize);
+            let end = at.checked_add(len).ok_or("passage outside blob")?;
+            let slice = blob.get(at..end).ok_or("passage outside blob")?;
+            let first = blob.split(|&b| b == b'\n').next().unwrap_or_default();
+            let line = std::str::from_utf8(first).unwrap_or_default();
+            let rest = line.strip_prefix("unit ").unwrap_or_default();
+            let unit = rest.split_whitespace().next().ok_or("blob has no unit")?;
+            out.push(Found {
+                unit: unit.to_owned(),
+                score: hit.score,
+                text: String::from_utf8(slice.to_vec()).map_err(s)?,
+            });
+        }
+        Ok(out)
+    }
+
+    fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        let mut cmd = Command::new("git");
+        cmd.arg("--git-dir").arg(&self.git_dir).args(args);
+        run(&mut cmd, stdin)
+    }
+}
+
+fn run(command: &mut Command, stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    command.env_remove("GIT_DIR");
+    command.env_remove("GIT_WORK_TREE");
+    command.env_remove("GIT_INDEX_FILE");
+    command.stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|err| format!("git: {err}"))?;
+    if let Some(bytes) = stdin {
+        let mut input = child.stdin.take().ok_or("git stdin missing")?;
+        input.write_all(bytes).map_err(s)?;
+    }
+    let out = child.wait_with_output().map_err(s)?;
+    if !out.status.success() {
+        return Err(format!(
+            "git: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out.stdout)
+}

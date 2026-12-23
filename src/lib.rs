@@ -18,6 +18,7 @@ pub mod outbox;
 pub mod plan;
 pub mod pool;
 pub mod probe;
+pub mod recall;
 pub mod run;
 pub mod scope;
 pub mod services;

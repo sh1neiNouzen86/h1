@@ -116,6 +116,8 @@ pub struct Plan {
     pub houses: Vec<House>,
     #[serde(default)]
     pub mcps: Vec<Mcp>,
+    #[serde(default)]
+    pub embedder: Option<crate::recall::Embedder>,
     /// In build order: everything comes after what it waits for.
     pub productions: Vec<Production>,
     pub spawn_every_ms: u64,
@@ -417,6 +419,69 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             spawn_every_ms = ms;
         }
         f.finish(&mut problems);
+    }
+
+    let mut embedder: Option<crate::recall::Embedder> = None;
+    let mut embedder_seen = false;
+    for block in blocks.iter().filter(|b| b.kind == "embedder") {
+        let second = embedder_seen;
+        embedder_seen = true;
+        if second {
+            problems.push(format!("line {}: embedder is declared twice", block.line));
+        }
+        let mut f = Fields::new(block);
+        let has_url = f.left.contains_key("url");
+        let has_model = f.left.contains_key("model");
+        let has_dim = f.left.contains_key("dim");
+        let url = f.take("url", "a string", &mut problems, string);
+        let model = f.take("model", "a string", &mut problems, string);
+        let dim = f.take("dim", "a number", &mut problems, number);
+        f.finish(&mut problems);
+        if !has_url {
+            problems.push(format!("line {}: embedder: `url` is required", block.line));
+        }
+        if !has_model {
+            problems.push(format!(
+                "line {}: embedder: `model` is required",
+                block.line
+            ));
+        }
+        if !has_dim {
+            problems.push(format!("line {}: embedder: `dim` is required", block.line));
+        }
+        let url_ok = match &url {
+            Some(u) if !u.starts_with("http://") => {
+                problems.push(format!(
+                    "line {}: embedder: `url` must start with \"http://\"",
+                    block.line
+                ));
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let dim_ok = match dim {
+            Some(0) => {
+                problems.push(format!(
+                    "line {}: embedder: `dim` must be at least 1",
+                    block.line
+                ));
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if !second
+            && url_ok
+            && dim_ok
+            && let (Some(url), Some(model), Some(dim)) = (url, model, dim)
+        {
+            embedder = Some(crate::recall::Embedder {
+                url,
+                model,
+                dim: dim as usize,
+            });
+        }
     }
 
     // A command must exist, and must not be something this plan forbids.
@@ -741,11 +806,19 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
     }
 
     for block in &blocks {
-        if !["env", "variable", "defaults", "house", "mcp", "production"]
-            .contains(&block.kind.as_str())
+        if ![
+            "env",
+            "variable",
+            "defaults",
+            "embedder",
+            "house",
+            "mcp",
+            "production",
+        ]
+        .contains(&block.kind.as_str())
         {
             problems.push(format!(
-                "line {}: unknown block `{}`; blocks are env, variable, defaults, house, mcp, production",
+                "line {}: unknown block `{}`; blocks are env, variable, defaults, embedder, house, mcp, production",
                 block.line, block.kind
             ));
         }
@@ -848,6 +921,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         env: base_env,
         houses,
         mcps,
+        embedder,
         productions,
         spawn_every_ms,
         tools: tools.join(", "),
