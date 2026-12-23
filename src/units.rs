@@ -1225,10 +1225,13 @@ impl Units {
                 tokens: u.tokens,
                 compacted: u.compacted,
                 trouble,
+                calls: &[],
             },
             &Limits {
                 stall: Duration::from_secs(a.stall_s),
                 budget: a.budget,
+                spin: a.spin,
+                drift: a.drift,
             },
         );
         match verdict {

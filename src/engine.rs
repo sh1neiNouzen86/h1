@@ -12,6 +12,17 @@ const TROUBLE_QUIET: Duration = Duration::from_secs(15);
 pub struct Limits {
     pub stall: Duration,
     pub budget: Option<u64>,
+    /// Same call this many times in the last twice as many: spinning. 0 is off.
+    pub spin: u32,
+    /// This many calls in a row with no edit or write: drifting. 0 is off.
+    pub drift: u32,
+}
+
+/// One finished tool call, hashed from name, input and result.
+#[derive(Debug, Clone, Copy)]
+pub struct Call<'a> {
+    pub hash: &'a str,
+    pub tool: &'a str,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -27,6 +38,8 @@ pub struct Seen<'a> {
     pub compacted: bool,
     /// The house's failure text found on the screen.
     pub trouble: Option<&'a str>,
+    /// Recent finished calls, oldest first.
+    pub calls: &'a [Call<'a>],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +78,31 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
         }
         if used >= budget / 2 && !seen.compacted {
             return Verdict::Compact;
+        }
+    }
+    if limits.spin > 0 {
+        let spin = limits.spin as usize;
+        let window = &seen.calls[seen.calls.len().saturating_sub(2 * spin)..];
+        for call in window {
+            let n = window.iter().filter(|c| c.hash == call.hash).count();
+            if n >= spin {
+                return Verdict::Kia(format!(
+                    "spinning: {} gave the same result {n} times",
+                    call.tool
+                ));
+            }
+        }
+    }
+    if limits.drift > 0 {
+        let drift = limits.drift as usize;
+        if seen.calls.len() >= drift
+            && seen.calls[seen.calls.len() - drift..].iter().all(|c| {
+                !c.tool.eq_ignore_ascii_case("edit") && !c.tool.eq_ignore_ascii_case("write")
+            })
+        {
+            return Verdict::Kia(format!(
+                "drifting: {drift} tool calls with no edit or write"
+            ));
         }
     }
     if seen.quiet >= limits.stall {

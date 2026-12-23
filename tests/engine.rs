@@ -1,6 +1,6 @@
 //! Suite 5: what happens to a unit: KIA, next house, health, stall, done.
 
-use h1::engine::{Houses, Limits, Seen, Slot, Verdict, decide};
+use h1::engine::{Call, Houses, Limits, Seen, Slot, Verdict, decide};
 use h1::env::Vars;
 use h1::health;
 use h1::mux::{Mux, MuxMsg};
@@ -21,6 +21,8 @@ fn verdicts() {
     let limits = Limits {
         stall: secs(60),
         budget: Some(1000),
+        spin: 8,
+        drift: 0,
     };
     let working = Seen {
         age: secs(100),
@@ -63,6 +65,73 @@ fn verdicts() {
     assert_eq!(health::count(silent), 6);
     let told = r#"{"type":"message","message":{"content":"x","usage":{"input":7,"output":3,"cacheRead":90}}}"#;
     assert_eq!(health::count(told), 100);
+}
+
+#[test]
+fn spinning_units_are_replaced() {
+    let call = |hash, tool| Call { hash, tool };
+    let seen = |calls| Seen {
+        age: secs(100),
+        quiet: secs(1),
+        calls,
+        ..Seen::default()
+    };
+    let limits = |spin| Limits {
+        stall: secs(60),
+        budget: None,
+        spin,
+        drift: 0,
+    };
+    let same = vec![call("a", "bash"); 8];
+    assert_eq!(
+        decide(&seen(&same), &limits(8)),
+        Verdict::Kia("spinning: bash gave the same result 8 times".into())
+    );
+    let ab: Vec<_> = (0..16)
+        .map(|i| {
+            if i % 2 == 0 {
+                call("a", "read")
+            } else {
+                call("b", "bash")
+            }
+        })
+        .collect();
+    assert!(matches!(decide(&seen(&ab), &limits(8)), Verdict::Kia(_)));
+    let changing: Vec<_> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+        .into_iter()
+        .map(|h| call(h, "bash"))
+        .collect();
+    assert_eq!(decide(&seen(&changing), &limits(8)), Verdict::Keep);
+    assert_eq!(decide(&seen(&same), &limits(0)), Verdict::Keep);
+    // Old repeats fall out of the last 2*spin window.
+    let mut old = vec![call("a", "bash"); 8];
+    old.extend(changing.iter().copied());
+    old.extend(changing.iter().copied());
+    assert_eq!(decide(&seen(&old), &limits(8)), Verdict::Keep);
+
+    // Drift is opt-in: N calls in a row with no edit or write.
+    let drift = Limits {
+        drift: 4,
+        ..limits(0)
+    };
+    let reads = vec![
+        call("a", "read"),
+        call("b", "bash"),
+        call("c", "read"),
+        call("d", "bash"),
+    ];
+    assert_eq!(
+        decide(&seen(&reads), &drift),
+        Verdict::Kia("drifting: 4 tool calls with no edit or write".into())
+    );
+    let wrote = vec![
+        call("a", "read"),
+        call("b", "edit"),
+        call("c", "read"),
+        call("d", "bash"),
+    ];
+    assert_eq!(decide(&seen(&wrote), &drift), Verdict::Keep);
+    assert_eq!(decide(&seen(&reads), &limits(0)), Verdict::Keep);
 }
 
 #[test]

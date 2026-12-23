@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 const MAX_UNITS: u32 = 200;
 
+fn default_spin() -> u32 {
+    8
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum Check {
     /// Healthy once it has stayed up for a moment.
@@ -41,6 +45,12 @@ pub struct Agent {
     pub brief: String,
     pub done: Option<Check>,
     pub stall_s: u64,
+    /// Same call this many times in the last twice as many: spinning. 0 is off.
+    #[serde(default = "default_spin")]
+    pub spin: u32,
+    /// Calls in a row with no edit or write: drifting. 0 (default) is off.
+    #[serde(default)]
+    pub drift: u32,
     /// Tokens one unit may use before it is replaced.
     pub budget: Option<u64>,
     pub respawn: u32,
@@ -835,6 +845,8 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                         .filter(|c| matches!(c, Check::File(_) | Check::Cmd(_)))
                 });
                 let stall = f.take("stall", "a duration", &mut problems, duration_ms);
+                let spin = f.take("spin", "a number", &mut problems, number);
+                let drift = f.take("drift", "a number", &mut problems, number);
                 let budget = f.take("budget", "a number of tokens", &mut problems, |v| {
                     v.as_num().ok().map(|n| n as u64)
                 });
@@ -872,6 +884,8 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     brief,
                     done,
                     stall_s: stall.map_or(600, |ms| ms / 1000),
+                    spin: spin.unwrap_or(8),
+                    drift: drift.unwrap_or(0),
                     budget,
                     // With a check, units keep coming until it passes, up to a safety cap.
                     respawn: respawn.unwrap_or(if checked { 20 } else { 2 }),
