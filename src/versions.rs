@@ -1,0 +1,824 @@
+//! The version store: snapshots of a scope in a private git repository,
+//! with alternatives that fork from any version and go their own way.
+//! The scope's own repository is never touched: git runs with its own
+//! GIT_DIR, index and config, and no hooks.
+
+use std::fs;
+use std::io::Write;
+use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub unit: String,
+    pub attempt: u32,
+}
+
+impl Who {
+    pub fn new(unit: &str, attempt: u32) -> Who {
+        Who {
+            unit: unit.to_owned(),
+            attempt,
+        }
+    }
+    /// Changes no unit can claim, such as shell edits: recorded as shared.
+    pub fn shared() -> Who {
+        Who::new("shared", 0)
+    }
+    fn key(&self) -> String {
+        format!("{}-{}", clean(&self.unit), self.attempt)
+    }
+}
+
+pub enum Paths {
+    All,
+    Only(Vec<PathBuf>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VersionId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BlobId(pub String);
+
+impl std::fmt::Display for VersionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", &self.0[..self.0.len().min(12)])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Version {
+    pub id: VersionId,
+    pub parent: Option<VersionId>,
+    pub who: Who,
+    pub why: String,
+    pub time: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Fork {
+    pub dir: PathBuf,
+    pub origin: VersionId,
+    pub latest: VersionId,
+}
+
+/// The only interface the rest of H1 talks to, so the engine can be swapped.
+pub trait Versions: Send + Sync {
+    fn snapshot(&self, who: &Who, paths: Paths, why: &str) -> Result<VersionId, String>;
+    fn log(&self, filter: &Who) -> Result<Vec<Version>, String>;
+    fn diff(&self, from: &VersionId, to: &VersionId) -> Result<String, String>;
+    fn restore(&self, id: &VersionId, paths: &[PathBuf]) -> Result<(), String>;
+    fn put(&self, text: &[u8]) -> Result<BlobId, String>;
+    fn get(&self, blob: &BlobId, at: Range<u64>) -> Result<Vec<u8>, String>;
+}
+
+pub struct GitVersions {
+    scope: PathBuf,
+    state: PathBuf,
+    secrets: Vec<String>,
+    skipped: Mutex<Vec<PathBuf>>,
+    lock: Mutex<()>,
+}
+
+fn clean(name: &str) -> String {
+    let out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if out.is_empty() || out == "." || out == ".." {
+        "unit".into()
+    } else {
+        out
+    }
+}
+
+fn io<T>(r: std::io::Result<T>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
+/// Mask known secret values out of text, for transcripts and briefs.
+pub fn mask(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets.iter().filter(|s| s.len() >= 6) {
+        out = out.replace(secret.as_str(), "<secret>");
+    }
+    out
+}
+
+impl GitVersions {
+    pub fn new(scope: &Path, state: &Path, secrets: Vec<String>) -> Result<GitVersions, String> {
+        let scope = fs::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+        let store = GitVersions {
+            scope,
+            state: state.to_path_buf(),
+            secrets: secrets.into_iter().filter(|s| s.len() >= 6).collect(),
+            skipped: Mutex::new(Vec::new()),
+            lock: Mutex::new(()),
+        };
+        store.init()?;
+        Ok(store)
+    }
+
+    /// The store for a scope: a fork folder points back at its origin store.
+    pub fn open_for(scope: &Path, secrets: Vec<String>) -> Result<GitVersions, String> {
+        let scope = fs::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+        let marker = scope.join(".h1/versions-state");
+        let state = match fs::read_to_string(&marker) {
+            Ok(text) if !text.trim().is_empty() => PathBuf::from(text.trim()),
+            _ => crate::scope::state_dir(&scope),
+        };
+        GitVersions::new(&scope, &state, secrets)
+    }
+
+    pub fn scope(&self) -> &Path {
+        &self.scope
+    }
+
+    /// Files the last snapshot left out because they held a known secret.
+    pub fn skipped(&self) -> Vec<PathBuf> {
+        self.skipped.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        self.state.join("versions.git")
+    }
+
+    fn init(&self) -> Result<(), String> {
+        io(fs::create_dir_all(self.state.join("index")))?;
+        let dir = self.git_dir();
+        if !dir.join("HEAD").exists() {
+            io(fs::create_dir_all(&self.state))?;
+            let out = Command::new("git")
+                .args(["init", "--bare", "-q"])
+                .arg(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output();
+            let out = io(out)?;
+            if !out.status.success() {
+                return Err(format!(
+                    "git init: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
+        // Exact bytes: the project's .gitattributes must not rewrite files.
+        let info = dir.join("info");
+        io(fs::create_dir_all(&info))?;
+        io(fs::write(
+            info.join("attributes"),
+            "* -text -eol -ident -filter -working-tree-encoding\n",
+        ))?;
+        Ok(())
+    }
+
+    fn run(
+        &self,
+        args: &[&str],
+        index: Option<&Path>,
+        stdin: Option<&[u8]>,
+    ) -> Result<(i32, Vec<u8>), String> {
+        let index = index
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.state.join("index/default"));
+        let mut cmd = Command::new("git");
+        cmd.args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .args(args)
+        .current_dir(&self.scope)
+        .env("GIT_DIR", self.git_dir())
+        .env("GIT_WORK_TREE", &self.scope)
+        .env("GIT_INDEX_FILE", &index)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "h1")
+        .env("GIT_AUTHOR_EMAIL", "h1@localhost")
+        .env("GIT_COMMITTER_NAME", "h1")
+        .env("GIT_COMMITTER_EMAIL", "h1@localhost")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = io(cmd.spawn())?;
+        if let Some(bytes) = stdin {
+            io(child.stdin.take().unwrap().write_all(bytes))?;
+        }
+        let out = io(child.wait_with_output())?;
+        let code = out.status.code().unwrap_or(1);
+        if code != 0 && args.first() != Some(&"check-ignore") {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(format!(
+                "git {}: {err}",
+                args.first().copied().unwrap_or("")
+            ));
+        }
+        Ok((code, out.stdout))
+    }
+
+    fn git(
+        &self,
+        args: &[&str],
+        index: Option<&Path>,
+        stdin: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        Ok(self.run(args, index, stdin)?.1)
+    }
+
+    fn git_text(&self, args: &[&str], index: Option<&Path>) -> Result<String, String> {
+        Ok(String::from_utf8_lossy(&self.git(args, index, None)?)
+            .trim()
+            .to_owned())
+    }
+
+    fn resolve(&self, id: &VersionId) -> Result<VersionId, String> {
+        let spec = format!("{}^ {{commit}}", id.0).replace(' ', "");
+        let full = self
+            .git_text(&["rev-parse", "--verify", "-q", &spec], None)
+            .map_err(|_| format!("no such version: {}", id.0))?;
+        Ok(VersionId(full))
+    }
+    pub fn forks(&self) -> Vec<Fork> {
+        let text = fs::read_to_string(self.state.join("forks.tsv")).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| {
+                let mut parts = line.split(char::from(9));
+                Some(Fork {
+                    dir: PathBuf::from(parts.next()?),
+                    origin: VersionId(parts.next()?.to_owned()),
+                    latest: VersionId(parts.next()?.to_owned()),
+                })
+            })
+            .collect()
+    }
+
+    fn save_forks(&self, forks: &[Fork]) -> Result<(), String> {
+        io(fs::create_dir_all(&self.state))?;
+        let mut text = String::new();
+        for fork in forks {
+            text.push_str(&format!(
+                "{}\t{}\t{}\n",
+                fork.dir.display(),
+                fork.origin.0,
+                fork.latest.0
+            ));
+        }
+        io(fs::write(self.state.join("forks.tsv"), text))
+    }
+
+    fn fork_entry(&self) -> Option<Fork> {
+        self.forks().into_iter().find(|f| f.dir == self.scope)
+    }
+    fn ref_prefix(&self, who: &Who) -> String {
+        if self.fork_entry().is_some() {
+            let hash = crate::scope::fnv(self.scope.as_os_str().as_encoded_bytes());
+            format!(
+                "refs/h1/fork-{hash:016x}/{}/{}",
+                clean(&who.unit),
+                who.attempt
+            )
+        } else {
+            format!("refs/h1/{}/{}", clean(&who.unit), who.attempt)
+        }
+    }
+
+    fn refs(&self, prefix: &str) -> Vec<(u64, VersionId)> {
+        let Ok(text) = self.git_text(
+            &["for-each-ref", "--format=%(refname) %(objectname)", prefix],
+            None,
+        ) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(|line| {
+                let (name, id) = line.rsplit_once(' ')?;
+                let seq: u64 = name.rsplit('/').next()?.parse().ok()?;
+                Some((seq, VersionId(id.to_owned())))
+            })
+            .collect()
+    }
+
+    fn latest(&self, who: &Who) -> Option<VersionId> {
+        self.refs(&self.ref_prefix(who))
+            .into_iter()
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, id)| id)
+    }
+
+    fn relative(&self, path: &Path) -> Result<PathBuf, String> {
+        let path = if path.is_absolute() {
+            path.strip_prefix(&self.scope)
+                .map_err(|_| format!("{} is outside the scope", path.display()))?
+                .to_path_buf()
+        } else {
+            path.to_path_buf()
+        };
+        let mut out = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::Normal(name) => out.push(name),
+                Component::CurDir => {}
+                _ => return Err(format!("{} is outside the scope", path.display())),
+            }
+        }
+        if out.as_os_str().is_empty() {
+            return Err("empty path".into());
+        }
+        Ok(out)
+    }
+    /// Take ignored files, env files and secret-bearing files back out of
+    /// the index. Secret-bearing files are named in the return value.
+    fn prune(&self, index: &Path) -> Result<Vec<PathBuf>, String> {
+        let listed = self.git(&["ls-files", "--cached", "-z"], Some(index), None)?;
+        let paths: Vec<PathBuf> = listed
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
+            .collect();
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stdin = Vec::new();
+        for path in &paths {
+            stdin.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            stdin.push(0);
+        }
+        let (_, ignored_out) = self.run(
+            &["check-ignore", "-z", "--stdin"],
+            Some(index),
+            Some(&stdin),
+        )?;
+        let ignored: Vec<PathBuf> = ignored_out
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
+            .collect();
+        let mut remove: Vec<String> = Vec::new();
+        let mut skipped = Vec::new();
+        for path in &paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let env_file = name.starts_with(".env")
+                || name.ends_with(".env")
+                || path
+                    .components()
+                    .any(|c| c.as_os_str() == ".h1" || c.as_os_str() == ".git");
+            if env_file || ignored.contains(path) {
+                remove.push(path.to_string_lossy().into_owned());
+                continue;
+            }
+            if !self.secrets.is_empty() {
+                let full = self.scope.join(path);
+                let is_file = fs::symlink_metadata(&full)
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false);
+                if is_file {
+                    if let Ok(bytes) = fs::read(&full) {
+                        if self.secrets.iter().any(|s| contains(&bytes, s.as_bytes())) {
+                            remove.push(path.to_string_lossy().into_owned());
+                            skipped.push(path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !remove.is_empty() {
+            let mut args: Vec<&str> = vec!["rm", "--cached", "-q", "--ignore-unmatch", "--"];
+            args.extend(remove.iter().map(String::as_str));
+            self.git(&args, Some(index), None)?;
+        }
+        Ok(skipped)
+    }
+    /// Write a version's files under `root`: all of them, or only `paths`.
+    fn write_out(
+        &self,
+        id: &VersionId,
+        root: &Path,
+        paths: Option<&[PathBuf]>,
+    ) -> Result<usize, String> {
+        let mut args: Vec<String> = vec!["ls-tree".into(), "-r".into(), "-z".into(), id.0.clone()];
+        if let Some(paths) = paths {
+            args.push("--".into());
+            args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let listed = self.git(&refs, None, None)?;
+        let mut written = 0;
+        for entry in listed.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let text = String::from_utf8_lossy(entry).into_owned();
+            let Some((meta, name)) = text.split_once(char::from(9)) else {
+                continue;
+            };
+            let mut fields = meta.split(' ');
+            let mode = fields.next().unwrap_or("");
+            let _kind = fields.next();
+            let Some(oid) = fields.next() else { continue };
+            if mode == "160000" {
+                continue; // a submodule: its own repository, not ours to copy
+            }
+            let rel = self.relative(Path::new(name))?;
+            let dest = root.join(&rel);
+            if let Some(parent) = dest.parent() {
+                io(fs::create_dir_all(parent))?;
+            }
+            if dest.is_dir() && !dest.is_symlink() {
+                return Err(format!("{} is a folder here", dest.display()));
+            }
+            let bytes = self.git(&["cat-file", "blob", oid], None, None)?;
+            let _ = fs::remove_file(&dest);
+            if mode == "120000" {
+                #[cfg(unix)]
+                io(std::os::unix::fs::symlink(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    &dest,
+                ))?;
+                #[cfg(not(unix))]
+                io(fs::write(&dest, &bytes))?;
+            } else {
+                io(fs::write(&dest, &bytes))?;
+                #[cfg(unix)]
+                if mode == "100755" {
+                    use std::os::unix::fs::PermissionsExt;
+                    io(fs::set_permissions(
+                        &dest,
+                        fs::Permissions::from_mode(0o755),
+                    ))?;
+                }
+            }
+            written += 1;
+        }
+        Ok(written)
+    }
+
+    /// Fork a version into a new empty folder: an alternative that goes its
+    /// own way. Later snapshots there descend from this version.
+    pub fn fork(&self, id: &VersionId, dir: &Path) -> Result<Fork, String> {
+        refuse_unit()?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "version store lock poisoned".to_string())?;
+        let id = self.resolve(id)?;
+        let dir = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            io(std::env::current_dir())?.join(dir)
+        };
+        if dir.to_string_lossy().contains(char::from(9)) {
+            return Err("fork folder name holds a tab".into());
+        }
+        if dir.exists() {
+            let mut entries = io(fs::read_dir(&dir))?;
+            if entries.next().is_some() {
+                return Err(format!("{} is not empty", dir.display()));
+            }
+        }
+        io(fs::create_dir_all(&dir))?;
+        let dir = fs::canonicalize(&dir).unwrap_or(dir);
+        self.write_out(&id, &dir, None)?;
+        io(fs::create_dir_all(dir.join(".h1")))?;
+        io(fs::write(
+            dir.join(".h1/versions-state"),
+            format!("{}\n", self.state.display()),
+        ))?;
+        let fork = Fork {
+            dir: dir.clone(),
+            origin: id.clone(),
+            latest: id,
+        };
+        let mut forks = self.forks();
+        forks.retain(|f| f.dir != dir);
+        forks.push(fork.clone());
+        self.save_forks(&forks)?;
+        Ok(fork)
+    }
+
+    /// Keep a finished unit's transcript under a ref, secrets masked.
+    pub fn transcript(&self, who: &Who, text: &str) -> Result<BlobId, String> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "version store lock poisoned".to_string())?;
+        let blob = self.put(mask(text, &self.secrets).as_bytes())?;
+        let index = self.state.join(format!("index/transcript-{}", who.key()));
+        let _ = fs::remove_file(&index);
+        let cache = format!("100644,{},transcript.txt", blob.0);
+        self.git(
+            &["update-index", "--add", "--cacheinfo", &cache],
+            Some(&index),
+            None,
+        )?;
+        let tree = self.git_text(&["write-tree"], Some(&index))?;
+        let message = format!(
+            "transcript {}/{}\n\nH1-Who: {}/{}\nH1-Why: transcript",
+            who.unit, who.attempt, who.unit, who.attempt
+        );
+        let commit = self.git_text(&["commit-tree", &tree, "-m", &message], Some(&index))?;
+        let name = format!("refs/h1-transcripts/{}/{}", clean(&who.unit), who.attempt);
+        self.git(&["update-ref", &name, &commit], None, None)?;
+        Ok(blob)
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+impl Versions for GitVersions {
+    fn snapshot(&self, who: &Who, paths: Paths, why: &str) -> Result<VersionId, String> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "version store lock poisoned".to_string())?;
+        let hash = crate::scope::fnv(self.scope.as_os_str().as_encoded_bytes());
+        let index = self.state.join(format!("index/{}-{hash:016x}", who.key()));
+        match &paths {
+            Paths::All => {
+                self.git(&["add", "-A", "--", "."], Some(&index), None)?;
+            }
+            Paths::Only(list) => {
+                if list.is_empty() {
+                    return self
+                        .fork_entry()
+                        .map(|f| f.latest)
+                        .or_else(|| self.latest(who))
+                        .ok_or_else(|| "nothing to snapshot".to_string());
+                }
+                for path in list {
+                    let rel = self.relative(path)?;
+                    let name = rel.to_string_lossy().into_owned();
+                    let tracked = self
+                        .git_text(&["ls-files", "--", &name], Some(&index))
+                        .unwrap_or_default();
+                    if self.scope.join(&rel).exists() || !tracked.is_empty() {
+                        self.git(&["add", "-A", "--", &name], Some(&index), None)?;
+                    }
+                }
+            }
+        }
+        let skipped = self.prune(&index)?;
+        if let Ok(mut held) = self.skipped.lock() {
+            *held = skipped;
+        }
+        let tree = self.git_text(&["write-tree"], Some(&index))?;
+        let parent = self
+            .fork_entry()
+            .map(|f| f.latest)
+            .or_else(|| self.latest(who));
+        if let Some(parent) = &parent {
+            let spec = format!("{}^ {{tree}}", parent.0).replace(' ', "");
+            if self
+                .git_text(&["rev-parse", &spec], None)
+                .unwrap_or_default()
+                == tree
+            {
+                return Ok(parent.clone()); // nothing changed: no commit
+            }
+        }
+        let why_line: String = why
+            .lines()
+            .next()
+            .unwrap_or("snapshot")
+            .chars()
+            .take(120)
+            .collect();
+        let message = format!(
+            "{why_line}\n\nH1-Who: {}/{}\nH1-Why: {why_line}",
+            who.unit, who.attempt
+        );
+        let mut args: Vec<String> = vec!["commit-tree".into(), tree];
+        if let Some(parent) = &parent {
+            args.push("-p".into());
+            args.push(parent.0.clone());
+        }
+        args.push("-m".into());
+        args.push(message);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let id = VersionId(self.git_text(&refs, Some(&index))?);
+        let seq = self
+            .refs(&self.ref_prefix(who))
+            .into_iter()
+            .map(|(seq, _)| seq)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let name = format!("{}/{seq}", self.ref_prefix(who));
+        self.git(&["update-ref", &name, &id.0], None, None)?;
+        if self.fork_entry().is_some() {
+            let mut forks = self.forks();
+            for fork in &mut forks {
+                if fork.dir == self.scope {
+                    fork.latest = id.clone();
+                }
+            }
+            self.save_forks(&forks)?;
+        }
+        Ok(id)
+    }
+    fn log(&self, filter: &Who) -> Result<Vec<Version>, String> {
+        let tips = self.git_text(&["for-each-ref", "--format=%(objectname)", "refs/h1"], None)?;
+        let tips: Vec<&str> = tips.lines().filter(|l| !l.is_empty()).collect();
+        if tips.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sep = char::from(31).to_string();
+        let fmt = format!("--format=%H{sep}%P{sep}%ct{sep}%B{sep}");
+        let mut args: Vec<&str> = vec!["log", &fmt];
+        args.extend(tips);
+        let out = self.git(&args, None, None)?;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let mut versions = Vec::new();
+        let chunks: Vec<&str> = text.split(char::from(31)).collect();
+        for group in chunks.chunks(4) {
+            if group.len() < 4 {
+                continue;
+            }
+            let (id, parents, time, body) = (group[0].trim(), group[1], group[2], group[3]);
+            if id.is_empty() {
+                continue;
+            }
+            let mut who = Who::shared();
+            let mut why = body.lines().next().unwrap_or_default().to_owned();
+            for line in body.lines() {
+                if let Some(rest) = line.strip_prefix("H1-Who: ") {
+                    if let Some((unit, attempt)) = rest.rsplit_once('/') {
+                        who = Who::new(unit, attempt.trim().parse().unwrap_or(0));
+                    }
+                }
+                if let Some(rest) = line.strip_prefix("H1-Why: ") {
+                    why = rest.to_owned();
+                }
+            }
+            if !filter.unit.is_empty() && clean(&filter.unit) != clean(&who.unit) {
+                continue;
+            }
+            if filter.attempt != 0 && filter.attempt != who.attempt {
+                continue;
+            }
+            versions.push(Version {
+                id: VersionId(id.to_owned()),
+                parent: parents
+                    .split_whitespace()
+                    .next()
+                    .map(|p| VersionId(p.to_owned())),
+                who,
+                why,
+                time: time.trim().parse().unwrap_or(0),
+            });
+        }
+        versions.sort_by_key(|v| std::cmp::Reverse(v.time));
+        Ok(versions)
+    }
+    fn diff(&self, from: &VersionId, to: &VersionId) -> Result<String, String> {
+        let from = self.resolve(from)?;
+        let to = self.resolve(to)?;
+        let out = self.git(
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--binary",
+                &from.0,
+                &to.0,
+                "--",
+                ".",
+            ],
+            None,
+            None,
+        )?;
+        Ok(mask(&String::from_utf8_lossy(&out), &self.secrets))
+    }
+
+    fn restore(&self, id: &VersionId, paths: &[PathBuf]) -> Result<(), String> {
+        refuse_unit()?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "version store lock poisoned".to_string())?;
+        let id = self.resolve(id)?;
+        if paths.is_empty() {
+            self.write_out(&id, &self.scope.clone(), None)?;
+            return Ok(());
+        }
+        for path in paths {
+            let rel = self.relative(path)?;
+            let written =
+                self.write_out(&id, &self.scope.clone(), Some(std::slice::from_ref(&rel)))?;
+            if written == 0 {
+                // It did not exist in that version: restoring removes it.
+                let dest = self.scope.join(&rel);
+                if dest.is_dir() && !dest.is_symlink() {
+                    return Err(format!("{} is a folder here", dest.display()));
+                }
+                let _ = fs::remove_file(&dest);
+            }
+        }
+        Ok(())
+    }
+    fn put(&self, text: &[u8]) -> Result<BlobId, String> {
+        let out = self.git(&["hash-object", "-w", "--stdin"], None, Some(text))?;
+        Ok(BlobId(String::from_utf8_lossy(&out).trim().to_owned()))
+    }
+
+    fn get(&self, blob: &BlobId, at: Range<u64>) -> Result<Vec<u8>, String> {
+        let spec = format!("{}^ {{blob}}", blob.0).replace(' ', "");
+        let full = self
+            .git_text(&["rev-parse", "--verify", "-q", &spec], None)
+            .map_err(|_| format!("no such blob: {}", blob.0))?;
+        let bytes = self.git(&["cat-file", "blob", &full], None, None)?;
+        let start = (at.start as usize).min(bytes.len());
+        let end = (at.end as usize).min(bytes.len()).max(start);
+        Ok(bytes[start..end].to_vec())
+    }
+}
+
+fn refuse_unit() -> Result<(), String> {
+    if std::env::var_os("H1_UNIT").is_some() {
+        return Err("not allowed from a unit".into());
+    }
+    Ok(())
+}
+/// One writer thread: snapshots never run on the daemon's loop.
+pub struct Writer {
+    tx: mpsc::Sender<Job>,
+}
+
+enum Job {
+    Snapshot(
+        Who,
+        Paths,
+        String,
+        Option<mpsc::Sender<Result<VersionId, String>>>,
+    ),
+    Transcript(Who, String),
+    Flush(mpsc::Sender<()>),
+}
+
+impl Writer {
+    pub fn start(store: Arc<GitVersions>) -> Writer {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                match job {
+                    Job::Snapshot(who, paths, why, reply) => {
+                        let result = store.snapshot(&who, paths, &why);
+                        if let Some(reply) = reply {
+                            let _ = reply.send(result);
+                        }
+                    }
+                    Job::Transcript(who, text) => {
+                        let _ = store.transcript(&who, &text);
+                    }
+                    Job::Flush(reply) => {
+                        let _ = reply.send(());
+                    }
+                }
+            }
+        });
+        Writer { tx }
+    }
+
+    pub fn snapshot(&self, who: Who, paths: Paths, why: &str) {
+        let _ = self
+            .tx
+            .send(Job::Snapshot(who, paths, why.to_owned(), None));
+    }
+
+    pub fn snapshot_wait(&self, who: Who, paths: Paths, why: &str) -> Result<VersionId, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Job::Snapshot(who, paths, why.to_owned(), Some(reply)))
+            .map_err(|_| "version writer is gone".to_string())?;
+        rx.recv()
+            .map_err(|_| "version writer is gone".to_string())?
+    }
+
+    pub fn transcript(&self, who: Who, text: String) {
+        let _ = self.tx.send(Job::Transcript(who, text));
+    }
+
+    /// Wait until everything queued so far is written.
+    pub fn flush(&self) {
+        let (reply, rx) = mpsc::channel();
+        if self.tx.send(Job::Flush(reply)).is_ok() {
+            let _ = rx.recv();
+        }
+    }
+}
