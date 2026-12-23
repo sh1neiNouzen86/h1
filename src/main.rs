@@ -3,7 +3,7 @@ use h1::client::Client;
 use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
-use h1::{daemon, scope};
+use h1::{daemon, logs, scope};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -99,8 +99,57 @@ enum Cmd {
     },
     /// Stop everything in this scope, the daemon included
     Down,
+    /// Packed logs of finished runs
+    Logs {
+        #[command(subcommand)]
+        command: Option<LogsCmd>,
+    },
     #[command(hide = true)]
     Daemon,
+}
+
+#[derive(Subcommand)]
+enum LogsCmd {
+    /// Lines containing text, secrets masked
+    Search {
+        text: String,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// List a run's logs, or show one (secrets masked unless --raw)
+    Show {
+        run: String,
+        log: Option<String>,
+        #[arg(long)]
+        tail: Option<usize>,
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Write a run's originals into a folder, never overwriting
+    Restore {
+        run: String,
+        log: Option<String>,
+        #[arg(long)]
+        to: PathBuf,
+    },
+    /// Check packed runs against their checksums
+    Verify { run: Option<String> },
+    /// Delete packed runs
+    Rm {
+        #[arg(required = true)]
+        runs: Vec<String>,
+    },
+    /// List runs older than an age such as 30d; delete only with --apply
+    Prune {
+        #[arg(long)]
+        older: String,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// After each pack, delete runs older than this age, or off
+    Keep { value: String },
+    /// Pack a folder as one run named after it, leaving the originals
+    Import { dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -484,6 +533,55 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             println!("{:<16} {:>12.1}", "TOTAL", mib(&m["total_kib"]));
         }
+        Cmd::Logs { command } => match command {
+            None => {
+                for run in logs::list()? {
+                    println!(
+                        "{}  {}  {}  {}  {}",
+                        run.date, run.run, run.logs, run.original, run.packed
+                    );
+                }
+            }
+            Some(LogsCmd::Search { text, run }) => {
+                for line in logs::search(&text, run.as_deref())? {
+                    println!("{line}");
+                }
+            }
+            Some(LogsCmd::Show {
+                run,
+                log,
+                tail,
+                raw,
+            }) => {
+                use std::io::Write as _;
+                let bytes = logs::show(&run, log.as_deref(), tail, raw)?;
+                std::io::stdout()
+                    .write_all(&bytes)
+                    .map_err(|e| e.to_string())?;
+            }
+            Some(LogsCmd::Restore { run, log, to }) => {
+                for name in logs::restore(&run, log.as_deref(), &to)? {
+                    println!("{name}");
+                }
+            }
+            Some(LogsCmd::Verify { run }) => {
+                for line in logs::verify_runs(run.as_deref())? {
+                    println!("{line}");
+                }
+            }
+            Some(LogsCmd::Rm { runs }) => {
+                for name in logs::remove(&runs)? {
+                    println!("{name}");
+                }
+            }
+            Some(LogsCmd::Prune { older, apply }) => {
+                for name in logs::prune(&older, apply)? {
+                    println!("{name}");
+                }
+            }
+            Some(LogsCmd::Keep { value }) => println!("{}", logs::keep(&value)?),
+            Some(LogsCmd::Import { dir }) => println!("{}", logs::import(&dir)?),
+        },
         Cmd::Run { name, cwd, command } => {
             let spec = env::Spec::for_scope(&scope)?;
             let env = env::resolve(env::Request {

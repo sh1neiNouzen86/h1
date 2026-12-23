@@ -295,3 +295,60 @@ fn an_empty_shell_leaves_the_project_alone() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn logs_pack_read_and_verify_every_byte() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("logs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let source = root.join("source");
+    std::fs::create_dir_all(source.join("sub")).unwrap();
+    let odd: Vec<u8> = vec![0, 255, 10, 13, 0x80, b'x', 0];
+    std::fs::write(source.join("empty.log"), b"").unwrap();
+    std::fs::write(source.join("odd.bin"), &odd).unwrap();
+    std::fs::write(source.join("name with spaces.log"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(
+        source.join("sub/secret.log"),
+        "a hunter2-secret b hunter2-secret",
+    )
+    .unwrap();
+    let out = root.join("cold/run.h1log.zst");
+    let index = h1::logs::pack(&source, &out, &["hunter2-secret".to_string()]).unwrap();
+    assert_eq!(
+        std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let dir_mode = std::fs::metadata(out.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(dir_mode & 0o777, 0o700);
+    assert_eq!(index.entries.len(), 4);
+    assert_eq!(h1::logs::index(&out).unwrap().entries[0].name, "empty.log");
+    assert_eq!(h1::logs::read(&out, "empty.log").unwrap(), Vec::<u8>::new());
+    assert_eq!(h1::logs::read(&out, "odd.bin").unwrap(), odd);
+    assert_eq!(
+        h1::logs::read(&out, "name with spaces.log").unwrap(),
+        b"one\ntwo\nthree\n".to_vec()
+    );
+    assert_eq!(
+        h1::logs::read(&out, "sub/secret.log").unwrap(),
+        b"a <secret> b <secret>".to_vec()
+    );
+    assert_eq!(
+        h1::logs::tail(&out, "name with spaces.log", 2).unwrap(),
+        b"two\nthree\n".to_vec()
+    );
+    h1::logs::verify(&out).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    let scratch = root.join("scratch.zst");
+    for pos in 0..bytes.len() {
+        let mut flipped = bytes.clone();
+        flipped[pos] ^= 1;
+        std::fs::write(&scratch, &flipped).unwrap();
+        assert!(h1::logs::verify(&scratch).is_err(), "flip at {pos}");
+        std::fs::write(&scratch, &bytes[..pos]).unwrap();
+        assert!(h1::logs::verify(&scratch).is_err(), "cut at {pos}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

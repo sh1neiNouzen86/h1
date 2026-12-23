@@ -10,6 +10,7 @@ pub mod endpoint;
 pub mod engine;
 pub mod env;
 pub mod health;
+pub mod logs;
 pub mod mcp;
 pub mod mem;
 pub mod mux;
