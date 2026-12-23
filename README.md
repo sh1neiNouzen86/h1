@@ -291,4 +291,5 @@ trusted network.
 - Muse (muse-proxy) holds the history itself, rotates to a fresh chat every 14
   turns or 45,000 characters and then resends at most 15,000. `budget` measures
   pi's transcript, not what Muse still remembers: keep jobs small for it.
-- Built and run on Linux only; macOS and Windows are untried. `h1 mem` needs /proc.
+- Run on Linux, arm64 and x86-64 (CI). On macOS, CI builds it and runs the
+  environment tests only; Windows is untried. `h1 mem` needs /proc.
