@@ -50,6 +50,10 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 usage --json
     h1 usage --host NAME       # ask another machine, over ssh
     h1 usage report            # add one record, JSON on stdin
+    h1 usage install claude    # status line hook (+ telemetry env); or agy
+    h1 usage sessions          # snapshots kept from status lines, with totals
+    h1 usage listen            # receive Claude Code telemetry on 127.0.0.1:4318
+    h1 usage telemetry         # totals received by listen
     h1 tracker stop
 
 Inside a unit, `h1 done` reports the objective complete.
@@ -192,6 +196,23 @@ Numbers come from `h1 usage report`, `gh api rate_limit` (asked at most once a
 minute) and `agy usage` (at most every 5 minutes). Nothing is worked out from
 money spent, and what no source says is shown as `?`. After a reset time passes
 the old count is dropped.
+
+For Claude Code and Antigravity, `h1 usage install claude` (or `agy`) adds a
+status line command to the tool's own settings (keeping every other key,
+chaining any status line already there, and leaving a `.h1-bak` copy). The
+tool then hands H1 one JSON object on stdin each refresh: rate limits go to
+the tracker, and the newest snapshot per session (model, effort, cost, context
+window, prompt cache, lines changed, durations; for agy, agent state and
+subagent count) is kept under `usage/` in H1's home for `h1 usage sessions`.
+For Claude it also sets the OpenTelemetry env so the tool exports metrics and
+events to `h1 usage listen` on 127.0.0.1 only; `h1 usage telemetry` prints
+the totals by metric and event name, model, type, tool, decision and language.
+
+Every number comes from what the unmodified tool itself hands out: its status
+line JSON, its OpenTelemetry export, or `agy usage`. H1 never reads any token,
+cookie, keyring entry or credential file, makes no network call of its own,
+and never stores an email, account id, prompt or response text, tool arguments
+or file contents.
 
     echo '{"service":"demo","measure":"requests","used":30,"limit":120,
            "resets_at":"2027-01-01T00:00:00Z"}' | h1 usage report

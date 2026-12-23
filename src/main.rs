@@ -5,7 +5,7 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, logs, scope, sessions, signin, tracker};
+use h1::{bunker, daemon, logs, scope, sessions, signin, tracker, usage};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -232,6 +232,38 @@ enum Cmd {
 enum UsageCmd {
     /// Record one JSON object from stdin
     Report,
+    /// Status line hook: read the tool's JSON on stdin, print one line
+    Statusline {
+        #[arg(value_parser = ["claude", "agy"])]
+        kind: String,
+        /// Pipe the same JSON into this command and print its output
+        #[arg(long)]
+        then: Option<String>,
+    },
+    /// Snapshots kept from status lines, with totals
+    Sessions {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Receive Claude Code OpenTelemetry (OTLP JSON) on 127.0.0.1
+    Listen {
+        #[arg(long, default_value_t = 4318)]
+        port: u16,
+    },
+    /// Totals received by `listen`
+    Telemetry {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add the status line (and Claude telemetry env) to settings
+    Install {
+        #[arg(value_parser = ["claude", "agy"])]
+        kind: String,
+        #[arg(long)]
+        settings: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1206,6 +1238,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             None => println!("nothing is running in {}", scope.display()),
         },
         Cmd::Daemon => daemon::serve(scope)?,
+        Cmd::Usage {
+            command: Some(UsageCmd::Statusline { kind, then }),
+            ..
+        } => usage::statusline(&scope::home(), &kind, then.as_deref()),
         Cmd::Usage { .. } | Cmd::Tracker { .. } if std::env::var_os("H1_UNIT").is_some() => {
             return Err("usage numbers are not for units".into());
         }
@@ -1223,6 +1259,43 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let record: Value = serde_json::from_str(&text).map_err(|e| format!("stdin: {e}"))?;
             tracker::ask(&scope::home(), &json!({ "op": "report", "record": record }))?;
+        }
+        Cmd::Usage {
+            command: Some(UsageCmd::Sessions { json }),
+            ..
+        } => {
+            if json {
+                println!("{}", usage::sessions_json(&scope::home()));
+            } else {
+                print!("{}", usage::sessions_text(&scope::home()));
+            }
+        }
+        Cmd::Usage {
+            command: Some(UsageCmd::Listen { port }),
+            ..
+        } => usage::listen(&scope::home(), port)?,
+        Cmd::Usage {
+            command: Some(UsageCmd::Telemetry { json }),
+            ..
+        } => {
+            if json {
+                let text = serde_json::to_string_pretty(&usage::load_telemetry(&scope::home()))
+                    .map_err(|e| e.to_string())?;
+                println!("{text}");
+            } else {
+                print!("{}", usage::telemetry_text(&scope::home()));
+            }
+        }
+        Cmd::Usage {
+            command:
+                Some(UsageCmd::Install {
+                    kind,
+                    settings,
+                    dry_run,
+                }),
+            ..
+        } => {
+            print!("{}", usage::install(&kind, settings.as_deref(), dry_run)?)
         }
         Cmd::Usage { json, host, .. } => {
             let records = match host {

@@ -30,6 +30,7 @@ pub mod sessions;
 pub mod signin;
 pub mod tracker;
 pub mod units;
+pub mod usage;
 pub mod versions;
 
 pub mod agents;
