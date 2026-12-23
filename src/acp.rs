@@ -64,6 +64,8 @@ struct Session {
     closing: bool,
     close_since: Option<Instant>,
     tools: HashMap<String, ToolState>,
+    mcp_calls: HashMap<String /*toolCallId*/, (String /*server*/, String /*tool*/)>,
+    servers: Vec<String>,
 }
 #[derive(Clone, Copy)]
 enum Req {
@@ -277,6 +279,17 @@ impl Inner {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
+                if u.pointer("/_meta/is_mcp_tool_call")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    && let (Some(server), Some(tool_name)) = (
+                        u.pointer("/rawInput/server").and_then(Value::as_str),
+                        u.pointer("/rawInput/tool").and_then(Value::as_str),
+                    )
+                {
+                    s.mcp_calls
+                        .insert(id.clone(), (server.to_owned(), tool_name.to_owned()));
+                }
                 let tool = s.tools.entry(id.clone()).or_default();
                 if let Some(x) = u.get("title").and_then(Value::as_str) {
                     tool.title = x.to_owned();
@@ -317,9 +330,24 @@ impl Inner {
             .and_then(|p| p.get("options"))
             .and_then(Value::as_array);
         let st = lock(&self.state);
+        let mcp_approval = v
+            .pointer("/params/_meta/is_mcp_tool_approval")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let mcp_id = v
+            .pointer("/params/toolCall/toolCallId")
+            .and_then(Value::as_str);
         let allowed = sid
             .and_then(|sid| st.sessions.iter().find(|s| s.id.as_deref() == Some(sid)))
             .is_some_and(|s| {
+                if mcp_approval {
+                    return mcp_id.and_then(|id| s.mcp_calls.get(id)).is_some_and(
+                        |(server, tool)| {
+                            s.servers.iter().any(|x| x == server)
+                                || s.allow.iter().any(|a| a == &format!("{server}_{tool}"))
+                        },
+                    );
+                }
                 s.allow
                     .iter()
                     .any(|a| Some(a.as_str()) == name || Some(a.as_str()) == kind)
@@ -488,6 +516,11 @@ impl Agent {
         }
         st.next_seq += 1;
         let seq = st.next_seq;
+        let servers = mcp
+            .iter()
+            .filter_map(|e| e.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
         st.sessions.push(Session {
             seq,
             owner,
@@ -500,6 +533,8 @@ impl Agent {
             closing: false,
             close_since: None,
             tools: HashMap::new(),
+            mcp_calls: HashMap::new(),
+            servers,
         });
         self.0.dispatch_new(&mut st);
     }

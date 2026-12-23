@@ -87,6 +87,15 @@ unless the plan sets `permission` there itself. OpenCode's `execute` runs
 scripts, network access included: `execute` allows it along with the shell, and
 `other` allows it alone. MCP servers from the plan are reached through it.
 
+Codex works the same way through its official adapter, `acp = ["codex-acp"]`.
+H1 starts it in read-only mode (`INITIAL_AGENT_MODE`, unless the plan sets it):
+commands that only read run without asking, and anything that writes or uses the
+network asks, as kind `execute`. MCP servers in the production's `mcp` list are
+allowed; any other needs `<server>_<tool>` in `allow`.
+
+Terminal units of pi, Codex, OpenCode (`opencode run`) and Claude Code are given
+the plan's MCP servers too.
+
 ## What happens to a unit
 
 | Seen | Then |

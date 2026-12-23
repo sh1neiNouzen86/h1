@@ -381,6 +381,57 @@ impl Units {
                 ]);
             }
         }
+        if argv
+            .first()
+            .and_then(|arg| Path::new(arg).file_name())
+            .is_some_and(|name| name == "claude")
+            && let Some(endpoint) = &endpoint
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let token = endpoint.token(&u.name, &p.mcp);
+            let mut servers = serde_json::Map::new();
+            for name in &p.mcp {
+                servers.insert(
+                    name.clone(),
+                    serde_json::json!({
+                        "type": "http",
+                        "url": format!("{}/{name}", endpoint.url()),
+                        "headers": {"Authorization": format!("Bearer {token}")},
+                    }),
+                );
+            }
+            let config = serde_json::json!({"mcpServers": servers});
+            let path = unit_dir.join("mcp.json");
+            let written = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| file.write_all(config.to_string().as_bytes()));
+            if let Err(e) = written {
+                let message = e.to_string();
+                self.lose(plan, mux, i, &message, true);
+                return;
+            }
+            argv.extend([
+                "--mcp-config".into(),
+                path.display().to_string(),
+                "--strict-mcp-config".into(),
+            ]);
+        }
+        // `opencode run` joins the background service unless told otherwise, and
+        // that service sees none of this unit's environment.
+        if argv
+            .first()
+            .and_then(|arg| Path::new(arg).file_name())
+            .is_some_and(|name| name == "opencode")
+            && argv.get(1).is_some_and(|arg| arg == "run")
+            && !argv.iter().any(|a| a == "--standalone" || a == "--server")
+        {
+            argv.insert(2, "--standalone".into());
+        }
         let mut brief = self.brief(plan, u, a, &p.cwd);
         for value in &plan.secrets {
             brief = brief.replace(value, "<secret>");
@@ -403,6 +454,46 @@ impl Units {
             env.insert("H1_MCP_URL".into(), endpoint.url());
             env.insert("H1_MCP".into(), p.mcp.join(","));
             env.insert("H1_MCP_TOKEN".into(), endpoint.token(&u.name, &p.mcp));
+        }
+        if argv
+            .first()
+            .and_then(|arg| Path::new(arg).file_name())
+            .is_some_and(|name| name == "opencode")
+            && let Some(endpoint) = &endpoint
+        {
+            let token = endpoint.token(&u.name, &p.mcp);
+            let text = env
+                .get("OPENCODE_CONFIG_CONTENT")
+                .map_or("{}", String::as_str);
+            let Ok(mut config) = serde_json::from_str::<serde_json::Map<String, Value>>(text)
+            else {
+                let message = "OPENCODE_CONFIG_CONTENT is not a JSON object";
+                self.lose(plan, mux, i, message, true);
+                return;
+            };
+            let Some(mcp) = config
+                .entry("mcp")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+            else {
+                let message = "OPENCODE_CONFIG_CONTENT mcp is not a JSON object";
+                self.lose(plan, mux, i, message, true);
+                return;
+            };
+            for name in &p.mcp {
+                mcp.insert(
+                    name.clone(),
+                    serde_json::json!({
+                        "type": "remote",
+                        "url": format!("{}/{name}", endpoint.url()),
+                        "headers": {"Authorization": format!("Bearer {token}")},
+                    }),
+                );
+            }
+            env.insert(
+                "OPENCODE_CONFIG_CONTENT".into(),
+                Value::Object(config).to_string(),
+            );
         }
         // So the unit finds `h1 done`.
         if let Ok(exe) = std::env::current_exe()
@@ -473,6 +564,10 @@ impl Units {
         if opencode && let Err(e) = ask_first(&mut env) {
             self.lose(plan, mux, i, &e, true);
             return;
+        }
+        if h.acp.iter().any(|arg| arg.contains("codex-acp")) {
+            env.entry("INITIAL_AGENT_MODE".into())
+                .or_insert_with(|| "read-only".into());
         }
         let mut brief = self.brief(plan, u, a, &p.cwd);
         for value in &plan.secrets {
