@@ -3,8 +3,9 @@ use h1::client::Client;
 use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
-use h1::{bunker, daemon, logs, scope};
+use h1::{bunker, daemon, logs, scope, tracker};
 use serde_json::{Value, json};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -113,6 +114,22 @@ enum Cmd {
         #[command(subcommand)]
         command: Option<LogsCmd>,
     },
+    /// What is left of each service's limits
+    #[command(args_conflicts_with_subcommands = true)]
+    Usage {
+        #[command(subcommand)]
+        command: Option<UsageCmd>,
+        #[arg(long)]
+        json: bool,
+        /// Ask another machine, over ssh
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// The one process that holds the usage numbers
+    Tracker {
+        #[command(subcommand)]
+        command: TrackerCmd,
+    },
     /// Run a command walled off from the rest of this machine
     Bunker {
         /// `check`: try each attack, inside and out
@@ -136,6 +153,19 @@ enum Cmd {
         #[arg(allow_hyphen_values = true)]
         target: String,
     },
+}
+
+#[derive(Subcommand)]
+enum UsageCmd {
+    /// Record one JSON object from stdin
+    Report,
+}
+
+#[derive(Subcommand)]
+enum TrackerCmd {
+    /// Hold the numbers; other commands start this themselves
+    Serve,
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -747,6 +777,51 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             None => println!("nothing is running in {}", scope.display()),
         },
         Cmd::Daemon => daemon::serve(scope)?,
+        Cmd::Usage { .. } | Cmd::Tracker { .. } if std::env::var_os("H1_UNIT").is_some() => {
+            return Err("usage numbers are not for units".into());
+        }
+        Cmd::Usage {
+            command: Some(UsageCmd::Report),
+            ..
+        } => {
+            let mut text = String::new();
+            std::io::stdin()
+                .take(tracker::MAX_REQUEST + 1)
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())?;
+            if text.len() as u64 > tracker::MAX_REQUEST {
+                return Err("stdin: the record is too large".into());
+            }
+            let record: Value = serde_json::from_str(&text).map_err(|e| format!("stdin: {e}"))?;
+            tracker::ask(&scope::home(), &json!({ "op": "report", "record": record }))?;
+        }
+        Cmd::Usage { json, host, .. } => {
+            let records = match host {
+                Some(host) => tracker::remote(&host)?,
+                None => {
+                    let mut reply = tracker::ask(&scope::home(), &json!({ "op": "list" }))?;
+                    serde_json::from_value(reply["records"].take()).map_err(|e| e.to_string())?
+                }
+            };
+            if json {
+                let text = serde_json::to_string_pretty(&records).map_err(|e| e.to_string())?;
+                println!("{text}");
+            } else {
+                print!("{}", tracker::table(&records, tracker::now()));
+            }
+        }
+        Cmd::Tracker {
+            command: TrackerCmd::Serve,
+        } => tracker::serve(&scope::home())?,
+        Cmd::Tracker {
+            command: TrackerCmd::Stop,
+        } => {
+            if tracker::stop(&scope::home())? {
+                println!("stopped the tracker");
+            } else {
+                println!("no tracker is running");
+            }
+        }
         Cmd::Bunker {
             action: Some(_), ..
         } => return bunker::check(&scope::home()),

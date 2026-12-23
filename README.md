@@ -36,6 +36,12 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 bunker -- CMD...        # run a command walled off from the machine
     h1 bunker check            # try each attack, inside and out
 
+    h1 usage                   # what is left of each service's limits
+    h1 usage --json
+    h1 usage --host NAME       # ask another machine, over ssh
+    h1 usage report            # add one record, JSON on stdin
+    h1 tracker stop
+
 Inside a unit, `h1 done` reports the objective complete.
 
 ## The battle plan
@@ -121,6 +127,23 @@ Limits: the network is the machine's own, so any host and local service answers.
 The command keeps your environment, secrets included. A folder with no `.git` or
 `h1.bp` can be given one, and submodule hooks are not pinned. Plans do not use
 the bunker yet.
+
+## Usage
+
+One tracker process per H1 home holds what is left of each service's limits. It
+takes `tracker.lock`, answers on `tracker.sock` and is started by the first
+command that needs it, so any number of h1 commands share it. It saves every
+change to `tracker.json`.
+
+Numbers come from `h1 usage report`, `gh api rate_limit` (asked at most once a
+minute) and `agy usage` (at most every 5 minutes). Nothing is worked out from
+money spent, and what no source says is shown as `?`. After a reset time passes
+the old count is dropped.
+
+    echo '{"service":"demo","measure":"requests","used":30,"limit":120,
+           "resets_at":"2027-01-01T00:00:00Z"}' | h1 usage report
+
+These commands are refused inside a unit. Plans do not act on the numbers yet.
 
 ## What happens to a unit
 

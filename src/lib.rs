@@ -23,6 +23,7 @@ pub mod recall;
 pub mod run;
 pub mod scope;
 pub mod services;
+pub mod tracker;
 pub mod units;
 
 pub mod agents;

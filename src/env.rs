@@ -526,7 +526,12 @@ pub fn wanted(spec: &str) -> (&str, Option<Rule>) {
 }
 
 /// Run a short command and return its output, or nothing if it is slow.
-fn capture(program: &Path, args: &[&str], env: &Vars, limit: Duration) -> Option<String> {
+pub(crate) fn capture(
+    program: &Path,
+    args: &[&str],
+    env: &Vars,
+    limit: Duration,
+) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()

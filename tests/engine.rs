@@ -199,3 +199,37 @@ fn units_are_replaced_until_the_objective_is_met() {
     );
     mux.kill_all();
 }
+
+#[test]
+fn usage_records_keep_the_unknown_and_drop_the_expired() {
+    use h1::tracker::{parse_agy, parse_report, seconds};
+    let report = serde_json::json!({
+        "service": "demo", "measure": "requests", "used": 30, "limit": 120,
+        "resets_at": "2026-12-23T11:49:49Z"
+    });
+    let reset = 1_798_026_589;
+    assert_eq!(seconds("2026-12-23T18:49:49.5+07:00"), Some(reset));
+    let record = parse_report(report, reset - 60).unwrap();
+    assert_eq!(record.resets_at, Some(reset));
+    assert_eq!(
+        (record.source.as_str(), record.seen_at),
+        ("report", reset - 60)
+    );
+    assert_eq!(record.clone().at(reset - 1).ratio(), Some(0.25));
+    let after = record.at(reset);
+    assert_eq!(
+        (after.used, after.limit, after.ratio()),
+        (None, Some(120), None)
+    );
+    let typo = serde_json::json!({ "service": "demo", "measure": "m", "usd": 3 });
+    assert!(parse_report(typo, reset).is_err());
+
+    let said = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-23T11:49:49Z\n\
+                Gemini Models\tFive Hour Limit Remaining\tdisabled\t\nnoise\n";
+    let read = parse_agy(said, reset);
+    assert_eq!(read.len(), 1);
+    assert_eq!(
+        (read[0].measure.as_str(), read[0].used),
+        ("Weekly Limit", Some(100))
+    );
+}
