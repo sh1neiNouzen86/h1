@@ -3,7 +3,7 @@
 
 use crate::bp;
 use crate::context::{self, Notes};
-use crate::engine::{self, Houses, Limits, Seen, Slot, Verdict};
+use crate::engine::{self, Call, Houses, Limits, Seen, Slot, Verdict};
 use crate::health;
 use crate::mux::{Mux, SpawnSpec, Tag};
 use crate::plan::{Agent, Check, Kind, Plan};
@@ -69,6 +69,9 @@ pub struct Unit {
     asked_done: Instant,
     #[serde(skip)]
     next_health: Instant,
+    /// Recent finished calls as (hash, tool), oldest first; hash only.
+    #[serde(skip)]
+    calls: Vec<(String, String)>,
     /// Tool calls that were running when h1 died; outcome unknown.
     #[serde(skip)]
     unsure: Vec<String>,
@@ -223,6 +226,7 @@ impl Units {
                     next_done: now,
                     asked_done: now,
                     next_health: now,
+                    calls: Vec::new(),
                     unsure: Vec::new(),
                     signin_keys: Vec::new(),
                 });
@@ -332,6 +336,22 @@ impl Units {
                 (changed, text)
             }
             "compacted" => (true, text),
+            "call" => {
+                let (Some(hash), Some(tool)) = (body["hash"].as_str(), body["tool"].as_str())
+                else {
+                    return;
+                };
+                if hash.is_empty() || tool.is_empty() {
+                    return;
+                }
+                let hash: String = hash.chars().take(128).collect();
+                let tool: String = tool.chars().take(64).collect();
+                u.calls.push((hash, tool));
+                if u.calls.len() > 1024 {
+                    u.calls.drain(..u.calls.len() - 1024);
+                }
+                (false, String::new())
+            }
             _ => return,
         };
         if changed {
@@ -477,6 +497,7 @@ impl Units {
         u.doing = String::new();
         u.trouble = None;
         u.reported = false;
+        u.calls.clear();
         u.house = house.clone();
         let u = &self.list[i];
         let p = &plan.productions[u.at];
@@ -1215,6 +1236,11 @@ impl Units {
             })
             .flatten();
         let trouble = reported.as_deref().or(shown);
+        let calls: Vec<Call> = u
+            .calls
+            .iter()
+            .map(|(hash, tool)| Call { hash, tool })
+            .collect();
         let verdict = engine::decide(
             &Seen {
                 done: u.done,
@@ -1225,7 +1251,7 @@ impl Units {
                 tokens: u.tokens,
                 compacted: u.compacted,
                 trouble,
-                calls: &[],
+                calls: &calls,
             },
             &Limits {
                 stall: Duration::from_secs(a.stall_s),
