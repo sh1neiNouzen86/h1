@@ -194,14 +194,12 @@ fn char_spellings(data: &[u8], pos: usize, c: char) -> Vec<usize> {
         if let Some((value, end)) = unicode_escape(data, pos) {
             if value == c as u32 {
                 out.push(end);
-            } else if (0xD800..0xDC00).contains(&value) {
-                if let Some((low, end2)) = unicode_escape(data, end) {
-                    if (0xDC00..0xE000).contains(&low)
-                        && 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00) == c as u32
-                    {
-                        out.push(end2);
-                    }
-                }
+            } else if (0xD800..0xDC00).contains(&value)
+                && let Some((low, end2)) = unicode_escape(data, end)
+                && (0xDC00..0xE000).contains(&low)
+                && 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00) == c as u32
+            {
+                out.push(end2);
             }
         }
     }
@@ -405,6 +403,19 @@ fn mask_assignments(data: &[u8]) -> Vec<u8> {
             out.extend_from_slice(&data[start..i]);
             continue;
         }
+        // Already masked: printing masks again, and `<secret>` must not
+        // grow a second `>` (the unquoted scan stops before it).
+        let value = &data[value_start..value_end];
+        if value == b"<secret>" || (value == b"<secret" && data.get(value_end) == Some(&b'>')) {
+            let end = if value == b"<secret>" {
+                value_end
+            } else {
+                value_end + 1
+            };
+            out.extend_from_slice(&data[start..end]);
+            i = end;
+            continue;
+        }
         out.extend_from_slice(&data[start..value_start]);
         out.extend_from_slice(b"<secret>");
         i = value_end;
@@ -548,10 +559,10 @@ fn token_prefix(word: &[u8]) -> Option<usize> {
         (b"SG.", 20),
     ];
     for (prefix, shortest) in PREFIXES {
-        if let Some(at) = find_from(word, prefix, 0) {
-            if word.len() - at >= *shortest {
-                return Some(at);
-            }
+        if let Some(at) = find_from(word, prefix, 0)
+            && word.len() - at >= *shortest
+        {
+            return Some(at);
         }
     }
     for prefix in [b"AKIA".as_slice(), b"ASIA".as_slice()] {
@@ -696,7 +707,7 @@ fn find<'a>(index: &'a Index, name: &str) -> R<&'a Entry> {
         .entries
         .iter()
         .find(|e| e.name == name)
-        .ok_or_else(|| format!("no log named {name}"))
+        .ok_or_else(|| format!("no log named {}", mask(name)))
 }
 fn read_entry(file: &Path, entry: &Entry) -> R<Vec<u8>> {
     let mut f = io(File::open(file))?;
@@ -705,13 +716,16 @@ fn read_entry(file: &Path, entry: &Entry) -> R<Vec<u8>> {
         data.extend_from_slice(&decode_frame(&mut f, entry, i)?);
     }
     if sha(&data) != entry.sha256 {
-        return Err(format!("checksum mismatch for {}", entry.name));
+        return Err(format!("checksum mismatch for {}", mask(&entry.name)));
     }
     Ok(data)
 }
 pub fn pack(source: &Path, out: &Path, secrets: &[String]) -> R<Index> {
     if fs::symlink_metadata(out).is_ok() {
-        return Err(format!("{} already exists", out.display()));
+        return Err(format!(
+            "{} already exists",
+            mask(&out.display().to_string())
+        ));
     }
     if !io(fs::metadata(source))?.is_dir() {
         return Err("source is not a folder".into());
@@ -764,7 +778,10 @@ pub fn pack(source: &Path, out: &Path, secrets: &[String]) -> R<Index> {
     };
     if fs::symlink_metadata(out).is_ok() {
         let _ = fs::remove_file(&temp);
-        return Err(format!("{} already exists", out.display()));
+        return Err(format!(
+            "{} already exists",
+            mask(&out.display().to_string())
+        ));
     }
     io(fs::rename(&temp, out))?;
     io(io(File::open(&parent))?.sync_all())?;
@@ -800,7 +817,8 @@ fn pack_into(
             Err(e) => -i64::try_from(e.duration().as_secs()).unwrap_or(i64::MAX),
         };
         entries.push(Entry {
-            name: name.clone(),
+            // The index is stored in the clear, so names are masked too.
+            name: String::from_utf8_lossy(&redact(name.as_bytes(), secrets)).into_owned(),
             size: data.len() as u64,
             mode: meta.mode() & 0o7777,
             mtime,
@@ -821,9 +839,9 @@ fn pack_into(
     io(handle.write_all(&(json.len() as u64).to_le_bytes()))?;
     io(handle.write_all(MARKER))?;
     io(handle.sync_all())?;
-    for (name, path) in files {
-        if read(temp, name)? != redact(&io(fs::read(path))?, secrets) {
-            return Err(format!("read-back mismatch for {name}"));
+    for ((name, path), entry) in files.iter().zip(&index.entries) {
+        if read(temp, &entry.name)? != redact(&io(fs::read(path))?, secrets) {
+            return Err(format!("read-back mismatch for {}", mask(name)));
         }
     }
     Ok(index)
@@ -902,7 +920,7 @@ fn store() -> PathBuf {
 
 fn check_run(run: &str) -> R<PathBuf> {
     if run.is_empty() || run == "." || run.contains('/') || run.contains("..") {
-        return Err(format!("bad run name: {run}"));
+        return Err(format!("bad run name: {}", mask(run)));
     }
     Ok(store().join(format!("{run}.h1log.zst")))
 }
@@ -911,7 +929,7 @@ fn existing_run(run: &str) -> R<PathBuf> {
     let path = check_run(run)?;
     match fs::metadata(&path) {
         Ok(meta) if meta.is_file() => Ok(path),
-        _ => Err(format!("no such run: {run}")),
+        _ => Err(format!("no such run: {}", mask(run))),
     }
 }
 
@@ -960,10 +978,10 @@ fn date_of(time: std::time::SystemTime) -> String {
 pub fn list() -> R<Vec<RunInfo>> {
     let mut out = Vec::new();
     for (run, path, mtime) in run_files()? {
-        let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+        let index = index(&path).map_err(|e| format!("{}: {e}", mask(&run)))?;
         out.push(RunInfo {
             date: date_of(mtime),
-            run,
+            run: mask(&run),
             logs: index.entries.len(),
             original: index.entries.iter().map(|e| e.size).sum(),
             packed: io(fs::metadata(&path))?.len(),
@@ -979,7 +997,7 @@ fn refuse_unit() -> R<()> {
     Ok(())
 }
 
-fn mask(text: &str) -> String {
+fn env_secrets() -> Vec<String> {
     let mut secrets: Vec<String> = std::env::vars_os()
         .filter_map(|(name, value)| {
             let name = name.into_string().ok()?;
@@ -989,48 +1007,13 @@ fn mask(text: &str) -> String {
         .collect();
     secrets.sort();
     secrets.dedup();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let mut out = text.to_owned();
-    for secret in &secrets {
-        out = out.replace(secret.as_str(), "<secret>");
-    }
-    while let Some(start) = out.find("-----BEGIN") {
-        let Some(rel) = out[start..].find("PRIVATE KEY") else {
-            break;
-        };
-        let after = start + rel + "PRIVATE KEY".len();
-        let Some(end) = out[after..].find("-----") else {
-            break;
-        };
-        out.replace_range(start..after + end + 5, "<secret>");
-    }
-    let mut masked = String::with_capacity(out.len());
-    let mut word = String::new();
-    for c in out.chars() {
-        if c.is_ascii_alphanumeric()
-            || matches!(c, '_' | '-' | '.' | '/' | '+' | ':' | '@' | '~' | '%')
-        {
-            word.push(c);
-        } else {
-            if !word.is_empty() {
-                if crate::env::is_secret("", &word) {
-                    masked.push_str("<secret>");
-                } else {
-                    masked.push_str(&word);
-                }
-                word.clear();
-            }
-            masked.push(c);
-        }
-    }
-    if !word.is_empty() {
-        if crate::env::is_secret("", &word) {
-            masked.push_str("<secret>");
-        } else {
-            masked.push_str(&word);
-        }
-    }
-    masked
+    secrets
+}
+
+/// Mask printed text with the same rules used when a run is saved, so a
+/// pack made before a shape was known is still covered on screen.
+fn mask(text: &str) -> String {
+    String::from_utf8_lossy(&redact(text.as_bytes(), &env_secrets())).into_owned()
 }
 
 fn chosen(run: Option<&str>) -> R<Vec<(String, PathBuf)>> {
@@ -1046,13 +1029,19 @@ fn chosen(run: Option<&str>) -> R<Vec<(String, PathBuf)>> {
 pub fn search(text: &str, run: Option<&str>) -> R<Vec<String>> {
     let mut out = Vec::new();
     for (run, path) in chosen(run)? {
-        let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+        let index = index(&path).map_err(|e| format!("{}: {e}", mask(&run)))?;
         for entry in &index.entries {
-            let data =
-                read_entry(&path, entry).map_err(|e| format!("{run} {}: {e}", entry.name))?;
+            let data = read_entry(&path, entry)
+                .map_err(|e| format!("{} {}: {e}", mask(&run), mask(&entry.name)))?;
             for (n, line) in String::from_utf8_lossy(&data).lines().enumerate() {
                 if line.contains(text) {
-                    out.push(format!("{run}  {}  {}: {}", entry.name, n + 1, mask(line)));
+                    out.push(format!(
+                        "{}  {}  {}: {}",
+                        mask(&run),
+                        mask(&entry.name),
+                        n + 1,
+                        mask(line)
+                    ));
                 }
             }
         }
@@ -1066,10 +1055,10 @@ pub fn show(run: &str, log: Option<&str>, tail_lines: Option<usize>, raw: bool) 
     }
     let path = existing_run(run)?;
     let Some(log) = log else {
-        let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+        let index = index(&path).map_err(|e| format!("{}: {e}", mask(run)))?;
         let mut out = String::new();
         for entry in &index.entries {
-            out.push_str(&format!("{}  {}\n", entry.name, entry.size));
+            out.push_str(&format!("{}  {}\n", mask(&entry.name), entry.size));
         }
         return Ok(out.into_bytes());
     };
@@ -1088,7 +1077,7 @@ pub fn show(run: &str, log: Option<&str>, tail_lines: Option<usize>, raw: bool) 
 pub fn restore(run: &str, log: Option<&str>, to: &Path) -> R<Vec<String>> {
     refuse_unit()?;
     let path = existing_run(run)?;
-    let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+    let index = index(&path).map_err(|e| format!("{}: {e}", mask(run)))?;
     let selected: Vec<&Entry> = match log {
         Some(log) => vec![find(&index, log)?],
         None => index.entries.iter().collect(),
@@ -1103,11 +1092,14 @@ pub fn restore(run: &str, log: Option<&str>, to: &Path) -> R<Vec<String>> {
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)));
         if !safe {
-            return Err(format!("refusing unsafe name: {}", entry.name));
+            return Err(format!("refusing unsafe name: {}", mask(&entry.name)));
         }
         let dest = to.join(rel);
         if fs::symlink_metadata(&dest).is_ok() {
-            return Err(format!("{} already exists", dest.display()));
+            return Err(format!(
+                "{} already exists",
+                mask(&dest.display().to_string())
+            ));
         }
         dests.push((entry, dest));
     }
@@ -1116,7 +1108,7 @@ pub fn restore(run: &str, log: Option<&str>, to: &Path) -> R<Vec<String>> {
         let parent = dest.parent().unwrap_or(to);
         io(fs::create_dir_all(parent))?;
         if !io(fs::canonicalize(parent))?.starts_with(&root) {
-            return Err(format!("refusing unsafe name: {}", entry.name));
+            return Err(format!("refusing unsafe name: {}", mask(&entry.name)));
         }
         let data = read_entry(&path, entry)?;
         let mode = entry.mode & 0o777;
@@ -1133,7 +1125,7 @@ pub fn restore(run: &str, log: Option<&str>, to: &Path) -> R<Vec<String>> {
             UNIX_EPOCH - std::time::Duration::from_secs(entry.mtime.unsigned_abs())
         };
         io(file.set_times(fs::FileTimes::new().set_modified(when)))?;
-        out.push(entry.name.clone());
+        out.push(mask(&entry.name));
     }
     Ok(out)
 }
@@ -1141,8 +1133,8 @@ pub fn restore(run: &str, log: Option<&str>, to: &Path) -> R<Vec<String>> {
 pub fn verify_runs(run: Option<&str>) -> R<Vec<String>> {
     let mut out = Vec::new();
     for (run, path) in chosen(run)? {
-        verify(&path).map_err(|e| format!("{run}: {e}"))?;
-        out.push(format!("{run}: ok"));
+        verify(&path).map_err(|e| format!("{}: {e}", mask(&run)))?;
+        out.push(format!("{}: ok", mask(&run)));
     }
     Ok(out)
 }
@@ -1162,7 +1154,7 @@ pub fn remove(runs: &[String]) -> R<Vec<String>> {
     for path in &paths {
         io(fs::remove_file(path))?;
     }
-    Ok(names)
+    Ok(names.iter().map(|n| mask(n)).collect())
 }
 
 fn parse_age(value: &str) -> R<std::time::Duration> {
@@ -1201,7 +1193,7 @@ pub fn prune(older_than: &str, apply: bool) -> R<Vec<String>> {
             if apply {
                 io(fs::remove_file(&path))?;
             }
-            out.push(run);
+            out.push(mask(&run));
         }
     }
     Ok(out)
@@ -1287,7 +1279,7 @@ fn mask_file(path: &Path, secrets: &[String], at: usize) -> R<()> {
 pub fn retire(units_dir: &Path, scope_name: &str, secrets: &[String]) -> R<()> {
     if scope_name.is_empty() || scope_name == "." || scope_name == ".." || scope_name.contains('/')
     {
-        return Err(format!("bad scope name: {scope_name}"));
+        return Err(format!("bad scope name: {}", mask(scope_name)));
     }
     match fs::read_dir(units_dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1374,7 +1366,10 @@ pub fn pack_pending() {
             if !Path::new(&format!("/proc/{pid}")).exists()
                 && let Err(e) = fs::remove_file(entry.path())
             {
-                eprintln!("h1 logs: removing {}: {e}", entry.path().display());
+                eprintln!(
+                    "h1 logs: removing {}: {e}",
+                    mask(&entry.path().display().to_string())
+                );
             }
         }
     }
@@ -1403,20 +1398,26 @@ pub fn pack_pending() {
         };
         if out.is_file() && verify(&out).is_ok() {
             if let Err(e) = fs::remove_dir_all(&folder) {
-                eprintln!("h1 logs: removing {}: {e}", folder.display());
+                eprintln!(
+                    "h1 logs: removing {}: {e}",
+                    mask(&folder.display().to_string())
+                );
             }
             continue;
         }
         match pack(&folder, &out, &[]) {
             Ok(_) => {
                 if let Err(e) = fs::remove_dir_all(&folder) {
-                    eprintln!("h1 logs: removing {}: {e}", folder.display());
+                    eprintln!(
+                        "h1 logs: removing {}: {e}",
+                        mask(&folder.display().to_string())
+                    );
                 }
                 if let Err(e) = apply_keep() {
                     eprintln!("h1 logs: {e}");
                 }
             }
-            Err(e) => eprintln!("h1 logs: packing {run}: {e}"),
+            Err(e) => eprintln!("h1 logs: packing {}: {e}", mask(&run)),
         }
     }
     drop(lock);
@@ -1424,17 +1425,20 @@ pub fn pack_pending() {
 
 pub fn import(dir: &Path) -> R<String> {
     if !io(fs::metadata(dir))?.is_dir() {
-        return Err(format!("{} is not a folder", dir.display()));
+        return Err(format!(
+            "{} is not a folder",
+            mask(&dir.display().to_string())
+        ));
     }
     let name = match dir.file_name().and_then(|n| n.to_str()) {
         Some(name) if name != "." && name != ".." => name.to_owned(),
         _ => io(fs::canonicalize(dir))?
             .file_name()
             .and_then(|n| n.to_str().map(str::to_owned))
-            .ok_or_else(|| format!("bad folder name: {}", dir.display()))?,
+            .ok_or_else(|| format!("bad folder name: {}", mask(&dir.display().to_string())))?,
     };
     let out = check_run(&name)?;
-    pack(dir, &out, &[])?;
+    pack(dir, &out, &env_secrets())?;
     apply_keep()?;
-    Ok(name)
+    Ok(mask(&name))
 }

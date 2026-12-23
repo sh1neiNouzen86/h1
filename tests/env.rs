@@ -718,3 +718,71 @@ fn editor_nvim_writes_keeps_and_overwrites_on_force() {
 
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn packed_logs_mask_planted_secrets() {
+    let dir = scope("log-mask", "");
+    let source = dir.join("run");
+    std::fs::create_dir_all(&source).unwrap();
+    let known = "planted-known-value-123456";
+    let lines = [
+        "ordinary line stays".to_string(),
+        "MODE=fast TOKEN_COUNT=42".to_string(),
+        format!("env {known} store planted-store-value-abcdef signin planted-signin-key-987654"),
+        "MY_API_KEY=planted-assignment-value".to_string(),
+        "ALREADY_API_KEY=<secret>".to_string(),
+        "{\"api_key\": \"planted-json-value-123\"}".to_string(),
+        "Authorization: Bearer planted-bearer-token-123".to_string(),
+        "Authorization: Basic plantedbasic123456".to_string(),
+        "Cookie: session=planted-cookie-value; theme=dark".to_string(),
+        "postgres://user:planted-url-password@host/db".to_string(),
+        "sk-plantedtoken123456 ghp_plantedtoken123456 AKIAPLANTED123456789".to_string(),
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwbGFudGVkIn0.plantedSignature123".to_string(),
+        "-----BEGIN PRIVATE KEY-----".to_string(),
+        "plantedpemBody123456789".to_string(),
+        "-----END PRIVATE KEY-----".to_string(),
+        "planted\\u002dknown-value-123456".to_string(),
+        "planted%2Dstore%2Dvalue%2Dabcdef".to_string(),
+        "planted-known-".to_string(),
+        "  value-123456".to_string(),
+    ];
+    std::fs::write(source.join("screen.txt"), lines.join("\n")).unwrap();
+    let out = dir.join("run.pack");
+    let _ = std::fs::remove_file(&out);
+    let secrets = vec![
+        known.to_string(),
+        "planted-store-value-abcdef".to_string(),
+        "planted-signin-key-987654".to_string(),
+    ];
+    h1::logs::pack(&source, &out, &secrets).unwrap();
+    h1::logs::verify(&out).unwrap();
+    let shown = String::from_utf8(h1::logs::read(&out, "screen.txt").unwrap()).unwrap();
+    let raw = std::fs::read(&out).unwrap();
+    for planted in [
+        "planted-known",
+        "planted-store",
+        "planted-signin",
+        "planted-assignment",
+        "planted-json",
+        "planted-bearer",
+        "plantedbasic",
+        "planted-cookie",
+        "planted-url-password",
+        "sk-planted",
+        "ghp_planted",
+        "AKIAPLANTED",
+        "eyJhbGci",
+        "plantedpem",
+    ] {
+        assert!(!shown.contains(planted), "{planted} leaked in {shown}");
+        assert!(
+            !raw.windows(planted.len()).any(|w| w == planted.as_bytes()),
+            "{planted} in raw pack"
+        );
+    }
+    assert!(shown.contains("ordinary line stays"));
+    assert!(shown.contains("MODE=fast TOKEN_COUNT=42"), "{shown}");
+    assert!(shown.contains("<secret>"));
+    assert!(shown.contains("ALREADY_API_KEY=<secret>"), "{shown}");
+    assert!(!shown.contains("<secret>>"), "{shown}");
+}

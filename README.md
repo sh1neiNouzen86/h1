@@ -285,6 +285,16 @@ A name that is not a secret variable of the scope is a plan problem, and so is
 the house may list secrets there. `h1 plan` prints who gets which names and what
 is withheld from all. `h1 run` is your own command and still gets everything.
 
+Packed logs are masked when a run is saved, and again when printed: known
+secret values (environment, granted from the store, copied for sign-in),
+including JSON-escaped, percent-encoded and line-split forms, plus shapes
+with no known value — secret-named assignments and JSON fields,
+Authorization and Cookie headers, Bearer tokens, URL passwords, PEM
+private keys, and common token shapes (sk-, ghp_, AKIA, JWT). An unknown
+value with no secret name and no known shape is not masked. `--raw` and
+`restore` return what is in the pack, so a pack made before a shape was
+known can still hold it; printing without `--raw` masks it.
+
 ### The secret store
 
 A secret need not sit in your environment or a `.env` file. `h1 secret init`
