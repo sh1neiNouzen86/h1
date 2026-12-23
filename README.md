@@ -98,6 +98,29 @@ Inside a unit, `h1 done` reports the objective complete.
 The brief is passed as the last argument of the house's command, followed by the
 unit's post, the done condition and the tools found on this host.
 
+`part = "name"` on a production names the production line it belongs to.
+Grouping only: it changes nothing about when units start.
+
+Instead of `units`, a production can take
+`decide = { house = "muse" question = "Spawn more?" }`: one worker starts,
+then a decision unit in that house is asked the question. Each yes adds one
+more worker and the question is asked again; a no stops the line growing.
+`queue = 5` caps how many of the line wait or run at once; the rest stay
+queued until a slot frees. It is the default, and house `slots` still apply.
+
+A merge line is an ordinary production whose `after` lists every line it
+merges, as the fusion core in `examples/conquest.bp` does: it starts only
+when all of them are done, and its units merge and check the result.
+
+An `observer { house = "muse" ... }` block watches the whole plan. With
+`validate = "..."`, a unit in its house checks the first line's output
+before dependents start; an objection sends that line back to redo it, and
+only a plain no lets the plan proceed. When every line is done, `question`
+is asked: yes ends the run, no starts another round, up to `rounds` (1 to
+3) in all. `${round}` in a brief or `done` is the current round number, so
+each round can keep its own folder. `spawn = "60s"` replaces a unit that
+never starts working within that time.
+
 A house can instead share one agent process among many units, over the Agent
 Client Protocol. It takes `acp` in place of `run`:
 

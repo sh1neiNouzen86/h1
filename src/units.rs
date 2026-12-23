@@ -1144,7 +1144,6 @@ impl Units {
         self.finished.push(Finished { label, dir, said });
     }
 
-    /// Take a running unit off the field and line up its replacement.
     fn log_check(&mut self, plan: &Plan, i: usize, what: &str, ok: bool, why: &str) {
         if plan.observer.is_none() {
             return;
@@ -1162,6 +1161,7 @@ impl Units {
         }
     }
 
+    /// Take a running unit off the field and line up its replacement.
     fn lose(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, house_fault: bool) {
         self.log_check(plan, i, "replaced", false, why);
         // The state this attempt ends in, decided again below.

@@ -1,0 +1,109 @@
+battleplan 1
+
+// The drawing, as a plan.
+//
+//   objective ─► COMMAND CENTER (orchestrator)
+//                        │ splits the plan             ┌────────────────────┐
+//           ┌────────────┼────────────┐                │ ORBITAL COMMAND    │
+//           ▼            ▼            ▼                │ milestone met?     │
+//       BARRACKS      FACTORY      STARPORT            │ any line failing?  │
+//       spawn 1       spawn 1      spawn 1             │                    │
+//       more? ↺       more? ↺      more? ↺             │                    │
+//       queue 5       queue 5      queue 5             │                    │
+//           └────────────┼────────────┘                │                    │
+//                        ▼                             │                    │
+//                FUSION CORE (2-3 agents) ────────────►│                    │
+//                                                      └────────────────────┘
+//   not met: round again from the Command Center, 3 at most
+
+env {
+  require = ["HOME"]
+  tools   = ["pi", "agy", "git"]
+}
+
+// The input, yours or from outside:  --var objective="..."
+variable "objective" {}
+variable "muse_ext" { default = "${env.HOME}/.local/share/pi-agent-extensions/muse-proxy/index.ts" }
+
+// The models. 9 agents at once between them; the rest wait for a slot.
+house "muse" {                                        # first choice
+  run     = ["pi", "--provider", "muse", "--model", "muse",
+             "-na", "--no-mcp", "--no-extensions", "-e", "${var.muse_ext}",
+             "--session-dir", "${unit_dir}/session"]
+  slots   = 6
+  compact = "/compact"
+}
+
+house "gemini" {                                      # when Muse is full or failing
+  run   = ["agy", "--mode", "auto", "--model", "gemini-4-neon-high", "-i"]
+  slots = 2
+}
+
+house "qwen4" {                                       # your own hardware (Bourbon)
+  run   = ["pi", "--provider", "llama-swap", "--model", "qwen4-35b-a3b-64k",
+           "-na", "--no-mcp", "--no-extensions", "--session-dir", "${unit_dir}/session"]
+  slots = 1
+  probe = "http://127.0.0.1:8600/v1/models"           # skipped while Bourbon is away
+}
+
+# off: Codex, since you asked for no new Codex work.
+# off: house "codex" { run = ["codex"] slots = 1 }
+# off: OpenCode, not tried here.
+# off: house "opencode" { run = ["opencode", "run"] slots = 1 }
+
+production "command_center" {
+  houses = ["muse", "gemini", "qwen4"]
+  brief  = "You are the Command Center: you orchestrate and do none of the work. Objective: ${var.objective}. If plan/round-${round}/ is new and an earlier round folder exists, read it first. Read what is already in plan/round-${round}/. Write or revise one job for each of barracks, factory and starport in plan/round-${round}/NAME.md: goal, expected output, what to use, what is off limits. The three run in parallel, so no job may depend on another or edit the same files. For each, write plan/round-${round}/NAME.check: a shell script that fails now and passes only when that job is done. Also write plan/round-${round}/fusion.check: a quick lint, build and one live check of the merged result, not the whole test suite."
+  done   = "cmd:for n in barracks factory starport; do test -s plan/round-${round}/$n.md && test -s plan/round-${round}/$n.check || exit 1; done; test -s plan/round-${round}/fusion.check"
+  stall  = "10m"
+}
+
+// The three executors: the same block, three names.
+production "barracks" {
+  houses = ["muse", "gemini", "qwen4"]
+  after  = ["command_center"]
+  decide = { house = "muse" question = "Spawn more?" }
+  queue  = 5
+  brief  = "Your job is plan/round-${round}/barracks.md; touch only what it names, and never plan/round-${round}/. Loop: take the next failing item, do it, run sh plan/round-${round}/barracks.check, note what is left with h1 note."
+  done   = "cmd:sh plan/round-${round}/barracks.check"
+  stall  = "10m"
+}
+
+production "factory" {
+  houses = ["muse", "gemini", "qwen4"]
+  after  = ["command_center"]
+  decide = { house = "muse" question = "Spawn more?" }
+  queue  = 5
+  brief  = "Your job is plan/round-${round}/factory.md; touch only what it names, and never plan/round-${round}/. Loop: take the next failing item, do it, run sh plan/round-${round}/factory.check, note what is left with h1 note."
+  done   = "cmd:sh plan/round-${round}/factory.check"
+  stall  = "10m"
+}
+
+production "starport" {
+  houses = ["muse", "gemini", "qwen4"]
+  after  = ["command_center"]
+  decide = { house = "muse" question = "Spawn more?" }
+  queue  = 5
+  brief  = "Your job is plan/round-${round}/starport.md; touch only what it names, and never plan/round-${round}/. Loop: take the next failing item, do it, run sh plan/round-${round}/starport.check, note what is left with h1 note."
+  done   = "cmd:sh plan/round-${round}/starport.check"
+  stall  = "10m"
+}
+
+// The merge. Starts only when all three executors are done.
+production "fusion_core" {
+  houses = ["muse", "gemini", "qwen4"]
+  after  = ["barracks", "factory", "starport"]
+  units  = 2                                          # 2 or 3
+  brief  = "Fusion Core, unit ${index}. Unit 1 merges the three results into one, following plan/round-${round}/. Any other unit reviews that merge and validates the code, without editing a file unit 1 is editing. Keep it light: sh plan/round-${round}/fusion.check is the gate."
+  done   = "cmd:sh plan/round-${round}/fusion.check"
+  stall  = "10m"
+}
+
+// Orbital Command, the observer.
+observer {
+  house    = "muse"
+  validate = "Would anything in this plan make it fail?"       # of the Command Center's plan
+  question = "Is the milestone met, or is a production line failing?"
+  spawn    = "60s"      # replace a unit that never starts working
+  rounds   = 3          # not met: round again, this many at most
+}
