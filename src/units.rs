@@ -126,6 +126,10 @@ pub struct Units {
     watching: bool,
     pub met: Option<bool>,
     pub round: u32,
+    validated: bool,
+    has_validate: bool,
+    tries: u32,
+    objection: String,
 }
 
 /// How a unit with a shell keeps a note.
@@ -192,6 +196,10 @@ fn agent(plan: &Plan, at: usize) -> Option<&Agent> {
         Kind::Agent(a) => Some(a),
         Kind::Service(_) => None,
     }
+}
+
+fn first_line(plan: &Plan) -> Option<usize> {
+    (0..plan.productions.len()).find(|&at| agent(plan, at).is_some())
 }
 
 /// Private sign-in folders live beside the sessions folder, never in it:
@@ -302,6 +310,10 @@ impl Units {
             watching: plan.observer.is_some(),
             met: None,
             round: 1,
+            validated: plan.observer.as_ref().is_none_or(|o| o.validate.is_none()),
+            has_validate: plan.observer.as_ref().is_some_and(|o| o.validate.is_some()),
+            tries: 0,
+            objection: String::new(),
             versions: None,
         }
     }
@@ -336,6 +348,9 @@ impl Units {
             .collect();
         if self.round > 1 {
             names.push(format!("@round-{}", self.round));
+        }
+        if self.validated && self.has_validate {
+            names.push("@validated".into());
         }
         names
     }
@@ -429,6 +444,9 @@ impl Units {
             {
                 self.round = round;
             }
+            if name == "@validated" {
+                self.validated = true;
+            }
         }
         for name in done {
             if self.list.iter().any(|u| &u.name == name) {
@@ -488,6 +506,14 @@ impl Units {
     /// decide line is in place only once asking has stopped; a
     /// failed ask unit means no, it does not fail the line.
     fn open(&self, plan: &Plan, at: usize, services: &Services) -> bool {
+        if !self.validated
+            && let Some(first) = first_line(plan)
+            && plan.productions[at]
+                .after
+                .contains(&plan.productions[first].name)
+        {
+            return false;
+        }
         plan.productions[at].after.iter().all(|dep| {
             if plan
                 .productions
@@ -562,6 +588,14 @@ impl Units {
                     agent(plan, at).map(|a| format!("{}: {}\n", p.name, own(&a.brief)))
                 })
                 .collect();
+            if u.name.starts_with("observer-validate-") {
+                return format!(
+                    "{}\n\nThe production lines were:\n{lines}\nIf nothing here would make the plan fail, write the single word no to the file {}/{}.answer. Otherwise write the reasons there. Then run: h1 done",
+                    own(o.validate.as_deref().unwrap_or_default()),
+                    self.dir.display(),
+                    u.name,
+                );
+            }
             return format!(
                 "{}\n\nThe production lines were:\n{lines}\nWrite the single word yes or no to the file {}/{}.answer, then run: h1 done",
                 own(&o.question),
@@ -667,6 +701,12 @@ impl Units {
             text.push_str(&format!(
                 "\nH1 died while these tool calls were running, so nobody knows whether they happened: {}. Check before you do any of them again.",
                 u.unsure.join(", ")
+            ));
+        }
+        if !self.objection.is_empty() && first_line(plan) == Some(u.at) {
+            text.push_str(&format!(
+                "\n\nThe observer found this would fail the plan, fix it:\n{}",
+                self.objection
             ));
         }
         text
@@ -1457,11 +1497,82 @@ impl Units {
         self.asking = still;
     }
 
+    fn validate(&mut self, plan: &Plan, mux: &mut Mux) {
+        let Some(first) = first_line(plan) else {
+            self.validated = true;
+            return;
+        };
+        let name = format!("observer-validate-{}-{}", self.round, self.tries + 1);
+        match self.list.iter().position(|u| u.name == name) {
+            None => {
+                let done = self
+                    .list
+                    .iter()
+                    .filter(|u| u.at == first && !u.decision)
+                    .all(|u| u.state == State::Done);
+                if done {
+                    let _ = std::fs::remove_file(self.dir.join(format!("{name}.answer")));
+                    let mut unit = blank_unit(name, "observer".into(), 1, first, true);
+                    unit.decision = true;
+                    unit.watch = true;
+                    self.list.push(unit);
+                }
+            }
+            Some(i) if matches!(self.list[i].state, State::Done | State::Failed) => {
+                let text = std::fs::read_to_string(self.dir.join(format!("{name}.answer")))
+                    .unwrap_or_default();
+                let text = text.trim().to_string();
+                let bare = text.strip_suffix('.').unwrap_or(&text);
+                if bare.eq_ignore_ascii_case("no") {
+                    self.validated = true;
+                    self.objection.clear();
+                    mux.event("validated", "observer", "plan validated");
+                } else if self.tries < 2 {
+                    self.tries += 1;
+                    self.objection = text.clone();
+                    for u in self
+                        .list
+                        .iter_mut()
+                        .filter(|u| u.at == first && !u.decision)
+                    {
+                        u.state = State::Waiting;
+                        u.done = false;
+                        u.checked = false;
+                        u.attempt = 0;
+                        u.next_done = Instant::now();
+                    }
+                    mux.event("objection", "observer", text);
+                } else {
+                    for u in self
+                        .list
+                        .iter_mut()
+                        .filter(|u| matches!(u.state, State::Waiting | State::Queued))
+                    {
+                        u.state = State::Failed;
+                        u.note = format!("plan not validated: {text}");
+                    }
+                    self.watching = false;
+                    self.validated = true;
+                    self.met = Some(false);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
     fn observe(&mut self, plan: &Plan, mux: &mut Mux) {
         if !self.watching {
             return;
         }
-        if let Some(u) = self.list.iter().find(|u| u.watch) {
+        if !self.validated {
+            self.validate(plan, mux);
+            return;
+        }
+        if let Some(u) = self
+            .list
+            .iter()
+            .find(|u| u.watch && u.name.starts_with("observer-ask-"))
+        {
             if matches!(u.state, State::Done | State::Failed) {
                 let name = u.name.clone();
                 let yes = self.said_yes(&name);
@@ -1471,6 +1582,9 @@ impl Units {
                     self.list = first_units(plan);
                     self.asking = asking_lines(plan);
                     self.complete = false;
+                    self.validated = plan.observer.as_ref().is_none_or(|o| o.validate.is_none());
+                    self.tries = 0;
+                    self.objection.clear();
                     mux.event(
                         "round",
                         "observer",
@@ -1658,8 +1772,15 @@ impl Units {
             return;
         }
         // A decision unit that left a yes/no answer is done, even when it
-        // exited without claiming it through `h1 done`.
-        if u.decision && !pane.alive() && Self::answer_in(&self.dir, &u.name).is_some() {
+        // exited without claiming it through `h1 done`. A validate unit's
+        // answer may instead be the reasons, so any non-empty answer counts.
+        if u.decision
+            && !pane.alive()
+            && (Self::answer_in(&self.dir, &u.name).is_some()
+                || (u.name.starts_with("observer-validate-")
+                    && std::fs::read_to_string(self.dir.join(format!("{}.answer", u.name)))
+                        .is_ok_and(|text| !text.trim().is_empty())))
+        {
             u.done = true;
         }
         // pi units say themselves when the provider failed them. Other programs

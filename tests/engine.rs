@@ -647,6 +647,97 @@ fn observer_runs_a_second_round() {
     mux.kill_all();
 }
 
+/// An observer validate objection reruns the first line before its
+/// dependents start; a clear no then lets them run.
+#[test]
+fn observer_validates_before_dependents() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-observer-validate");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent = r#"
+        case "$H1_UNIT" in
+          observer-validate-1-1) echo missing tests > units/$H1_UNIT.answer ;;
+          observer-validate-1-2) echo no > units/$H1_UNIT.answer ;;
+          observer-ask-1) echo yes > units/$H1_UNIT.answer ;;
+          *) echo ok > out-$H1_UNIT ;;
+        esac"#;
+    std::fs::write(dir.join("agent.sh"), agent).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "shell" { run = ["sh", "agent.sh"] slots = 5 }
+        observer { house = "shell" question = "Met?" rounds = 1 validate = "Would it fail?" }
+        production "a" {
+          houses = ["shell"]
+          units = 1
+          brief = "write out-${unit}"
+          done = "file:out-${unit}"
+        }
+        production "b" {
+          houses = ["shell"]
+          units = 1
+          after = ["a"]
+          brief = "write out-${unit}"
+          done = "file:out-${unit}"
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    let end = Instant::now() + secs(30);
+    while !run.units.finished() {
+        assert!(
+            Instant::now() < end,
+            "not finished: {:#?}",
+            mux.bus.since(0).events
+        );
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    assert!(run.units.finished());
+    assert_eq!(run.units.met, Some(true));
+    let b = run
+        .units
+        .list
+        .iter()
+        .find(|u| u.name == "b-1")
+        .expect("b unit");
+    assert_eq!(b.state, State::Done);
+    for name in ["observer-validate-1-1", "observer-validate-1-2"] {
+        let v = run
+            .units
+            .list
+            .iter()
+            .find(|u| u.name == name)
+            .expect("validate unit");
+        assert_eq!(v.state, State::Done);
+    }
+    mux.kill_all();
+}
+
 /// A failed worker does not stall asking: yes adds u-2, u-2 fails,
 /// the next ask says yes again, and a third ask ends the plan with no.
 #[test]
