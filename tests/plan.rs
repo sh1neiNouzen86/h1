@@ -62,6 +62,7 @@ fn builds_services_first_in_dependency_order() {
           houses = ["h"]
           mcp = ["memory"]
           units = 3
+          part = "build"
           brief = "job ${var.n} in ${scope}, unit ${unit}"
           done = "file:out-${index}"
           stall = "2m"
@@ -83,6 +84,9 @@ fn builds_services_first_in_dependency_order() {
         panic!("not agents")
     };
     assert_eq!(a.stall_s, 120);
+    assert_eq!(a.queue, 5);
+    assert_eq!(plan.productions[2].part.as_deref(), Some("build"));
+    assert_eq!(plan.productions[0].part, None);
     assert!(a.brief.starts_with("job 7 in /") && a.brief.ends_with("unit ${unit}"));
     assert_eq!(plan.productions[2].mcp, ["memory"]);
     assert_eq!(plan.mcps.len(), 1);

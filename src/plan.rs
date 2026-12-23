@@ -16,6 +16,10 @@ fn default_spin() -> u32 {
     8
 }
 
+fn default_queue() -> u32 {
+    5
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum Check {
     /// Healthy once it has stayed up for a moment.
@@ -42,6 +46,9 @@ pub struct Agent {
     /// The ladder: first choice first.
     pub houses: Vec<String>,
     pub units: u32,
+    /// At most this many units waiting or running at once.
+    #[serde(default = "default_queue")]
+    pub queue: u32,
     pub brief: String,
     pub done: Option<Check>,
     pub stall_s: u64,
@@ -66,6 +73,9 @@ pub enum Kind {
 pub struct Production {
     pub name: String,
     pub after: Vec<String>,
+    /// The part (production line) this belongs to; grouping only.
+    #[serde(default)]
+    pub part: Option<String>,
     pub cwd: PathBuf,
     pub env: Vars,
     #[serde(default)]
@@ -779,6 +789,10 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         if !cwd.is_dir() {
             problems.push(format!("{what}: no folder {}", cwd.display()));
         }
+        let part = f.take("part", "a string", &mut problems, string);
+        if part.as_deref() == Some("") {
+            problems.push(format!("{what}: `part` is empty"));
+        }
         let own_env = f
             .take("env", "a map of strings", &mut problems, pairs)
             .unwrap_or_default();
@@ -881,6 +895,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 Kind::Agent(Agent {
                     houses: ladder,
                     units,
+                    queue: default_queue(),
                     brief,
                     done,
                     stall_s: stall.map_or(600, |ms| ms / 1000),
@@ -902,6 +917,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         productions.push(Production {
             name,
             after,
+            part,
             cwd,
             env: own_env,
             mcp,

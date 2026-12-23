@@ -2,7 +2,7 @@
 
 use crate::engine::Houses;
 use crate::mux::Mux;
-use crate::plan::Plan;
+use crate::plan::{Kind, Plan};
 use crate::probe;
 use crate::services::{Services, State};
 use crate::units::{Job, Units};
@@ -118,10 +118,26 @@ impl Run {
                 })
             })
             .collect();
+        let productions: Vec<Value> = self
+            .plan
+            .productions
+            .iter()
+            .map(|p| {
+                let (kind, houses, units, queue) = match &p.kind {
+                    Kind::Service(_) => ("service", Vec::new(), 0, 0),
+                    Kind::Agent(a) => ("agent", a.houses.clone(), a.units, a.queue),
+                };
+                json!({
+                    "name": p.name, "kind": kind, "after": p.after,
+                    "houses": houses, "units": units, "part": p.part, "queue": queue,
+                })
+            })
+            .collect();
         let restarts: u32 = self.services.list.iter().map(|s| s.restarts).sum();
         json!({
             "file": self.plan.file,
             "order": order,
+            "productions": productions,
             "services": self.services.list,
             "units": self.units.list,
             "houses": houses,
