@@ -103,7 +103,7 @@ production "fusion_core" {
 observer {
   house    = "muse"
   validate = "Would anything in this plan make it fail?"       # of the Command Center's plan
-  question = "Is the milestone met, or is a production line failing?"
+  question = "Is the milestone met, with no production line failing?"
   spawn    = "60s"      # replace a unit that never starts working
   rounds   = 3          # not met: round again, this many at most
 }
