@@ -572,6 +572,12 @@ fn a_kept_passphrase_opens_the_store_unasked() {
 }
 
 #[test]
+fn a_colour_is_not_a_secret_whatever_its_name() {
+    assert!(!h1::env::is_secret("GUM_LOG_KEY_FOREGROUND", "#0d0807"));
+    assert!(h1::env::is_secret("API_KEY", "#not-a-colour-1"));
+}
+
+#[test]
 fn every_command_on_path_can_be_found() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scope("tools", "");

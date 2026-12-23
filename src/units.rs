@@ -268,7 +268,11 @@ impl Units {
     pub fn held(&self) -> Vec<String> {
         self.list
             .iter()
-            .flat_map(|u| u.signin_keys.iter().cloned())
+            .flat_map(|u| u.signin_keys.iter())
+            // A local server's dummy key ("none", "ollama") is no secret, and
+            // masking it would blank that word everywhere.
+            .filter(|k| k.len() >= 8 && !k.starts_with('!'))
+            .cloned()
             .collect()
     }
 

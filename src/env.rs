@@ -69,6 +69,14 @@ pub fn is_leak(name: &str) -> bool {
 }
 
 pub fn is_secret(name: &str, value: &str) -> bool {
+    // A colour is no secret, whatever its name: GUM_LOG_KEY_FOREGROUND=#0d0807.
+    if matches!(value.len(), 4..=9)
+        && value
+            .strip_prefix('#')
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return false;
+    }
     let upper = name.to_ascii_uppercase();
     // Where a shell is, and where an agent socket is, are not secrets.
     let place = matches!(upper.as_str(), "PWD" | "OLDPWD") || upper.ends_with("_SOCK");
