@@ -19,15 +19,19 @@ jobs:
       - run: cargo test --workspace --locked
   # macOS: it builds, and the environment behaves there as it does on Linux.
   macos:
-    # Not macos-latest: zig 0.15.2, which libghostty needs, cannot link
-    # against the macOS 26 SDK.
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.15.2
+      # libghostty needs zig 0.15. Homebrew's build of it carries the fix that
+      # lets it link against the macOS 26 SDK; ziglang.org's does not.
+      - run: |
+          brew install zig@0.15
+          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --workspace --locked
       - run: cargo test --locked --test env
