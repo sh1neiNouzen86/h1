@@ -8,6 +8,7 @@ use crate::health;
 use crate::mux::{Mux, SpawnSpec, Tag};
 use crate::plan::{Agent, Check, Kind, Plan};
 use crate::services::Services;
+use crate::signin;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -71,6 +72,9 @@ pub struct Unit {
     /// Tool calls that were running when h1 died; outcome unknown.
     #[serde(skip)]
     unsure: Vec<String>,
+    /// Key values copied into this unit's private sign-in folder.
+    #[serde(skip)]
+    signin_keys: Vec<String>,
 }
 
 /// A check to run off the daemon thread.
@@ -174,6 +178,20 @@ fn agent(plan: &Plan, at: usize) -> Option<&Agent> {
     }
 }
 
+/// Private sign-in folders live beside the sessions folder, never in it:
+/// that one is packed into the log store.
+fn signin_root(dir: &Path) -> PathBuf {
+    dir.parent()
+        .map_or_else(|| dir.to_owned(), Path::to_owned)
+        .join("signin")
+}
+
+impl Drop for Units {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(signin_root(&self.dir));
+    }
+}
+
 impl Units {
     pub fn new(plan: &Plan, dir: PathBuf) -> Units {
         let now = Instant::now();
@@ -206,9 +224,12 @@ impl Units {
                     asked_done: now,
                     next_health: now,
                     unsure: Vec::new(),
+                    signin_keys: Vec::new(),
                 });
             }
         }
+        // Left over from a killed daemon: copied keys must not linger.
+        let _ = std::fs::remove_dir_all(signin_root(&dir));
         let houses = plan
             .houses
             .iter()
@@ -241,6 +262,14 @@ impl Units {
                 u.unsure.push(tool.clone());
             }
         }
+    }
+
+    /// Key values copied into running units' private sign-in folders.
+    pub fn held(&self) -> Vec<String> {
+        self.list
+            .iter()
+            .flat_map(|u| u.signin_keys.iter().cloned())
+            .collect()
     }
 
     pub fn done_names(&self) -> Vec<String> {
@@ -621,6 +650,23 @@ impl Units {
                 Value::Object(config).to_string(),
             );
         }
+        // A bare unit sees only its house's sign-in, not the user's whole
+        // folder. An error here loses the unit, like the config errors above.
+        let mut signin_keys = Vec::new();
+        if h.bare && h.acp.is_empty() {
+            let private = signin_root(&self.dir).join(format!("{}.{}", u.name, u.attempt));
+            let session = unit_dir.join("session");
+            match signin::make(&argv, &env, &private, &session) {
+                Ok(made) => {
+                    env.extend(made.env);
+                    signin_keys = made.keys;
+                }
+                Err(e) => {
+                    self.lose(plan, mux, i, &e, true);
+                    return;
+                }
+            }
+        }
         // So the unit finds `h1 done`.
         if let Ok(exe) = std::env::current_exe()
             && let Some(bin) = exe.parent()
@@ -648,6 +694,7 @@ impl Units {
                 let u = &mut self.list[i];
                 u.pane = Some(id);
                 u.state = State::Running;
+                u.signin_keys = signin_keys;
             }
             Err(e) => self.lose(plan, mux, i, &e, true),
         }
@@ -823,6 +870,9 @@ impl Units {
     fn finish(&mut self, i: usize) {
         let u = &mut self.list[i];
         let label = format!("{}.{}", u.name, u.attempt);
+        // Replaced, finished or failed: the copied sign-in goes now.
+        let _ = std::fs::remove_dir_all(signin_root(&self.dir).join(&label));
+        u.signin_keys.clear();
         let dir = self.dir.join(&label);
         let said = std::mem::take(&mut u.said);
         self.finished.push(Finished { label, dir, said });

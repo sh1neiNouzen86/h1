@@ -4,7 +4,7 @@ use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
-use h1::{bunker, daemon, logs, scope, tracker};
+use h1::{bunker, daemon, logs, scope, signin, tracker};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -411,6 +411,22 @@ fn print_plan(plan: &Plan) {
             format!("acp {}  ({} sessions)", h.acp.join(" "), h.sessions)
         };
         println!("house      {:<12} {} slots   {}", h.name, h.slots, command);
+        let mut env = plan.env_for(&h.secrets);
+        env.extend(h.env.clone());
+        let argv = if h.acp.is_empty() { &h.run } else { &h.acp };
+        let kind = if !h.bare {
+            signin::Kind::Own("bare = false")
+        } else if !h.acp.is_empty() {
+            signin::Kind::Own("an acp house")
+        } else {
+            signin::plan(argv, &env)
+        };
+        match kind {
+            signin::Kind::Private => println!("      sign-in: private"),
+            signin::Kind::Own(reason) => {
+                println!("      sign-in: yours, shared ({reason})")
+            }
+        }
         print_secrets(&h.secrets, &plan.locked);
     }
     for m in &plan.mcps {

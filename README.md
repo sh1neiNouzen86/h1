@@ -152,6 +152,24 @@ touched; these are switches given at start.
 A provider that comes from a `pi` extension needs that extension named with
 `-e` in `run`, or `bare = false`.
 
+### Sign-ins
+
+A bare unit does not see your whole sign-in folder. It gets a private copy
+(folders `0700`, files `0600`, removed when the unit is replaced, finishes or
+fails) holding only its house's sign-in: for `pi`, the one provider named by
+`--provider` or `--model` in `auth.json` and `models.json`, with empty
+settings; for `codex`, only `OPENAI_API_KEY` from `auth.json` (or an empty
+folder when the key is in the environment), with sessions linked back so
+they are not lost; for `claude` with `ANTHROPIC_API_KEY` set, an empty
+private config folder. Copied keys are masked on screens and in logs. The
+printed plan says `sign-in: private` or `sign-in: yours, shared (reason)`
+for each house.
+
+Some houses keep sharing your own sign-in: OAuth sign-ins, which cannot be
+copied without signing you out; `pi` with no provider on the command;
+`codex` or `claude` with no API key; programs H1 does not know; and `acp`
+houses. `bare = false` turns all of this off.
+
 Instructions are `AGENTS.md` in the H1 folder (`~/.local/state/h1`), for every
 agent you run, then the project's `AGENTS.md` or `CLAUDE.md` files from the
 repository root down to the unit's folder, 8000 bytes at most.

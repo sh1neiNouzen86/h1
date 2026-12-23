@@ -237,7 +237,8 @@ impl Daemon {
             .filter(|(k, v)| v.len() >= 6 && crate::env::is_secret(k, v))
             .map(|(_, v)| v);
         let plan = self.run.iter().flat_map(|r| r.plan.secrets.clone());
-        own.chain(plan).collect()
+        let held = self.run.iter().flat_map(|r| r.units.held());
+        own.chain(plan).chain(held).collect()
     }
 
     /// Take every secret value out of something about to be shown.
