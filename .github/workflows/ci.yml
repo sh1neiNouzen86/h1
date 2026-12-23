@@ -19,7 +19,9 @@ jobs:
       - run: cargo test --workspace --locked
   # macOS: it builds, and the environment behaves there as it does on Linux.
   macos:
-    runs-on: macos-latest
+    # Not macos-latest: zig 0.15.2, which libghostty needs, cannot link
+    # against the macOS 26 SDK.
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
