@@ -332,7 +332,9 @@ impl Daemon {
         let secrets = self.secrets();
         if let Some(run) = &mut self.run {
             run.units.endpoint = Some(endpoint);
-            run.units.versions = crate::versions::GitVersions::open_for(&self.scope, secrets).ok().map(|s| crate::versions::Writer::start(std::sync::Arc::new(s)));
+            run.units.versions = crate::versions::GitVersions::open_for(&self.scope, secrets)
+                .ok()
+                .map(|s| crate::versions::Writer::start(std::sync::Arc::new(s)));
             run.units.agents = Some(crate::agents::Agents::new(self.acp.clone()));
         }
         self.endpoint.set(pool);
@@ -568,7 +570,9 @@ impl Daemon {
             }
             if let Some(run) = &self.run {
                 run.units.save_screens(&mut self.mux);
-                if let Some(w) = &run.units.versions { w.flush(); }
+                if let Some(w) = &run.units.versions {
+                    w.flush();
+                }
             }
             self.stop_secrets = self.secrets();
             // Drop the run first, or it would restart what is being killed.

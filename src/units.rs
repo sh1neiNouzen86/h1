@@ -312,7 +312,13 @@ impl Units {
                 String::new(),
             ),
             "idle" => {
-                if let Some(w) = &self.versions { w.snapshot(crate::versions::Who::new(&u.name, u.attempt), crate::versions::Paths::All, "turn"); }
+                if let Some(w) = &self.versions {
+                    w.snapshot(
+                        crate::versions::Who::new(&u.name, u.attempt),
+                        crate::versions::Paths::All,
+                        "turn",
+                    );
+                }
                 let doing = if text.is_empty() {
                     kind.into()
                 } else {

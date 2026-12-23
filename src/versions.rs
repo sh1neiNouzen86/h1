@@ -825,9 +825,10 @@ impl Writer {
         let newest = versions.first()?;
         let oldest = versions.last()?;
         // No parent: the predecessor made the first version, diff from empty.
-        let from = oldest.parent.clone().unwrap_or_else(|| {
-            VersionId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into())
-        });
+        let from = oldest
+            .parent
+            .clone()
+            .unwrap_or_else(|| VersionId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()));
         let diff = self.store.diff(&from, &newest.id).ok()?;
         if diff.trim().is_empty() {
             return None;
