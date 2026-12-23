@@ -143,6 +143,7 @@ impl Run {
             "houses": houses,
             "kia": restarts + self.units.kia,
             "finished": self.units.finished(),
+            "milestone": self.plan.observer.as_ref().map(|o| json!({"question": o.question, "round": 1, "rounds": o.rounds, "met": self.units.met})),
         })
     }
 }

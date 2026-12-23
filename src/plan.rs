@@ -166,9 +166,9 @@ pub struct Plan {
     pub mcps: Vec<Mcp>,
     #[serde(default)]
     pub embedder: Option<crate::recall::Embedder>,
-    /// In build order: everything comes after what it waits for.
     #[serde(default)]
     pub observer: Option<Observer>,
+    /// In build order: everything comes after what it waits for.
     pub productions: Vec<Production>,
     pub spawn_every_ms: u64,
     /// The host's tooling, as every unit is told it.

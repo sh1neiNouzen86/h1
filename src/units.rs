@@ -83,6 +83,8 @@ pub struct Unit {
     /// Answers "spawn more?" for its line; not a worker.
     #[serde(skip)]
     decision: bool,
+    #[serde(skip)]
+    watch: bool,
 }
 
 /// A check to run off the daemon thread.
@@ -121,6 +123,8 @@ pub struct Units {
     complete: bool,
     /// Productions whose decide line may still add a worker.
     asking: Vec<usize>,
+    watching: bool,
+    pub met: Option<bool>,
 }
 
 /// How a unit with a shell keeps a note.
@@ -233,6 +237,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         unsure: Vec::new(),
         signin_keys: Vec::new(),
         decision: false,
+        watch: false,
     }
 }
 
@@ -284,6 +289,8 @@ impl Units {
             next_spawn: now,
             complete: false,
             asking,
+            watching: plan.observer.is_some(),
+            met: None,
             versions: None,
         }
     }
@@ -437,10 +444,15 @@ impl Units {
             u.state = State::Done;
             u.note = "done before the restart".into();
         }
+        if done.iter().any(|n| n == "observer-ask-1") {
+            self.met = Some(self.said_yes("observer-ask-1"));
+            self.watching = false;
+        }
     }
 
     pub fn finished(&self) -> bool {
-        self.asking.is_empty()
+        !self.watching
+            && self.asking.is_empty()
             && self
                 .list
                 .iter()
@@ -513,6 +525,24 @@ impl Units {
                 _ => None,
             })
         };
+        if u.watch
+            && let Some(o) = &plan.observer
+        {
+            let lines: String = plan
+                .productions
+                .iter()
+                .enumerate()
+                .filter_map(|(at, p)| {
+                    agent(plan, at).map(|a| format!("{}: {}\n", p.name, own(&a.brief)))
+                })
+                .collect();
+            return format!(
+                "{}\n\nThe production lines were:\n{lines}\nWrite the single word yes or no to the file {}/{}.answer, then run: h1 done",
+                own(&o.question),
+                self.dir.display(),
+                u.name,
+            );
+        }
         if u.decision {
             let count = |states: &[State]| {
                 self.list
@@ -1170,7 +1200,9 @@ impl Units {
             let waiting = self.list.iter().any(|u| {
                 u.state == State::Waiting
                     && agent(plan, u.at).is_some_and(|a| {
-                        if u.decision {
+                        if u.watch {
+                            plan.observer.as_ref().is_some_and(|o| o.house == h.name)
+                        } else if u.decision {
                             a.decide.as_ref().is_some_and(|d| d.house == h.name)
                         } else {
                             a.houses.contains(&h.name)
@@ -1398,6 +1430,41 @@ impl Units {
         self.asking = still;
     }
 
+    fn observe(&mut self, plan: &Plan) {
+        if !self.watching {
+            return;
+        }
+        if let Some(u) = self.list.iter().find(|u| u.watch) {
+            if matches!(u.state, State::Done | State::Failed) {
+                self.met = Some(self.said_yes(&u.name));
+                self.watching = false;
+            }
+            return;
+        }
+        let lines_done = self.asking.is_empty()
+            && !self.list.is_empty()
+            && self
+                .list
+                .iter()
+                .all(|u| matches!(u.state, State::Done | State::Failed));
+        if !lines_done {
+            return;
+        }
+        let Some(at) = (0..plan.productions.len())
+            .rev()
+            .find(|&at| agent(plan, at).is_some())
+        else {
+            self.watching = false;
+            return;
+        };
+        let name = "observer-ask-1".to_string();
+        let _ = std::fs::remove_file(self.dir.join(format!("{name}.answer")));
+        let mut unit = blank_unit(name, "observer".into(), 1, at, true);
+        unit.decision = true;
+        unit.watch = true;
+        self.list.push(unit);
+    }
+
     /// Promote queued units while a production has queue room. A unit
     /// that loses goes back to Waiting and keeps its slot; only Done or
     /// Failed frees one.
@@ -1429,6 +1496,7 @@ impl Units {
         }
         self.admit(plan);
         self.ask(plan, mux);
+        self.observe(plan);
         let now = Instant::now();
         self.probe_houses(plan, now, jobs);
         for i in 0..self.list.len() {
@@ -1442,7 +1510,9 @@ impl Units {
                         continue;
                     }
                     // Services are healthy before any agent spawns.
-                    if !services.all_healthy() || !self.open(plan, at, services) {
+                    if !services.all_healthy()
+                        || (!self.list[i].watch && !self.open(plan, at, services))
+                    {
                         continue;
                     }
                     if !self.list[i].checked {
@@ -1470,7 +1540,12 @@ impl Units {
                         continue;
                     }
                     let only;
-                    let ladder: &[String] = if self.list[i].decision
+                    let ladder: &[String] = if self.list[i].watch
+                        && let Some(o) = &plan.observer
+                    {
+                        only = vec![o.house.clone()];
+                        &only
+                    } else if self.list[i].decision
                         && let Some(d) = &a.decide
                     {
                         only = vec![d.house.clone()];

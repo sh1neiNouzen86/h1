@@ -501,6 +501,80 @@ fn decide_asks_until_the_answer_is_no() {
     mux.kill_all();
 }
 
+/// An observer: one worker finishes, then the observer unit answers
+/// yes and the milestone is met.
+#[test]
+fn observer_asks_once_when_lines_finish() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-observer");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent = r#"
+        case "$H1_UNIT" in
+          *-ask-*) echo yes > units/$H1_UNIT.answer ;;
+          *) sleep 0.2; echo ok > out-$H1_UNIT ;;
+        esac"#;
+    std::fs::write(dir.join("agent.sh"), agent).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "shell" { run = ["sh", "agent.sh"] slots = 5 }
+        observer { house = "shell" question = "Met?" }
+        production "u" {
+          houses = ["shell"]
+          units = 1
+          brief = "write out-${unit}"
+          done = "file:out-${unit}"
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    let end = Instant::now() + secs(30);
+    while !run.units.finished() {
+        assert!(
+            Instant::now() < end,
+            "not finished: {:#?}",
+            mux.bus.since(0).events
+        );
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    assert!(run.units.finished());
+    let observer = run
+        .units
+        .list
+        .iter()
+        .find(|u| u.name == "observer-ask-1")
+        .expect("observer unit");
+    assert_eq!(observer.state, State::Done);
+    assert_eq!(run.units.met, Some(true));
+    assert_eq!(run.status()["milestone"]["met"], true);
+    mux.kill_all();
+}
+
 /// A failed worker does not stall asking: yes adds u-2, u-2 fails,
 /// the next ask says yes again, and a third ask ends the plan with no.
 #[test]
