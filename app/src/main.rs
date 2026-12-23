@@ -4,7 +4,6 @@
 mod chat;
 mod daemon;
 mod modules;
-#[allow(dead_code)]
 mod plan_graph;
 mod plan_view;
 
@@ -43,6 +42,7 @@ const GAP: f32 = 28.0;
 /// The plan card: one column a section.
 const COLUMN: f32 = 248.0;
 const PLAN: &str = "\0plan";
+const GRAPH: &str = "\0graph";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -97,6 +97,8 @@ struct View {
     plan_size: Rc<Cell<(f32, f32)>>,
     /// The newest `.bp` file in the scope, shown instead of the plan card.
     plan_file: Option<PlanFile>,
+    /// The battle plan graph drawn from the plan file, left of its text.
+    graph: Option<plan_graph::Graph>,
     /// Keys leave in order, on their own thread.
     keys: mpsc::Sender<(String, String, bool)>,
 }
@@ -380,6 +382,7 @@ impl View {
             canvas_at: Rc::default(),
             plan_size: Rc::default(),
             plan_file: None,
+            graph: None,
             keys,
         }
     }
@@ -400,6 +403,15 @@ impl View {
             Err(e) => self.error = Some(e),
         }
         self.plan_file = PlanFile::refresh(&self.daemon.scope, self.plan_file.take());
+        self.graph = self.plan_file.as_ref().and_then(|f| {
+            plan_graph::graph(
+                &f.lines
+                    .iter()
+                    .map(|l| l.text())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        });
         self.arrange();
         if !self.touched {
             self.fit();
@@ -443,7 +455,13 @@ impl View {
     fn items(&self) -> Vec<(String, (f32, f32))> {
         let plan = (self.plan_file.is_some() || self.state.plan.is_some())
             .then(|| (PLAN.to_owned(), self.plan_box()));
-        plan.into_iter()
+        let graph = self
+            .graph
+            .as_ref()
+            .map(|g| (GRAPH.to_owned(), (g.width, g.height)));
+        graph
+            .into_iter()
+            .chain(plan)
             .chain(
                 self.state
                     .panes
@@ -513,6 +531,12 @@ impl View {
     }
 
     fn fit(&mut self) {
+        if self.graph.is_some()
+            && let Some(rect) = self.rect_of(GRAPH)
+        {
+            self.show_rect(rect, 1.0);
+            return;
+        }
         let mut all: Option<(f32, f32, f32, f32)> = None;
         for (key, _) in self.items() {
             if let Some((x, y, w, h)) = self.rect_of(&key) {
@@ -549,9 +573,11 @@ impl View {
         );
         // Terminals are drawn over one another in order, under the plan card.
         let mut keys: Vec<String> = self.items().into_iter().map(|(k, _)| k).collect();
-        if keys.first().is_some_and(|k| k == PLAN) {
-            keys.rotate_left(1);
-        }
+        let cards = keys
+            .iter()
+            .take_while(|k| *k == GRAPH || *k == PLAN)
+            .count();
+        keys.rotate_left(cards);
         keys.into_iter().rev().find(|key| {
             self.rect_of(key).is_some_and(|(x, y, w, h)| {
                 world.0 >= x && world.0 <= x + w && world.1 >= y && world.1 <= y + h
@@ -584,7 +610,7 @@ impl View {
         self.settings = false;
         let at = self.local(e.position);
         let hit = self.hit(at);
-        self.typing = hit.clone().filter(|k| k != PLAN);
+        self.typing = hit.clone().filter(|k| k != PLAN && k != GRAPH);
         if let Some(name) = &self.typing {
             self.selected = Selected::Agent(name.clone());
         }
@@ -731,7 +757,7 @@ impl View {
             Selected::Section(_) => Some(PLAN.to_owned()),
             Selected::Nothing => None,
         };
-        self.typing = key.clone().filter(|k| k != PLAN);
+        self.typing = key.clone().filter(|k| k != PLAN && k != GRAPH);
         if let (Tab::Focus, Selected::Agent(name)) = (self.tab, &self.selected) {
             self.members = vec![name.clone()];
             self.terminal = false;
@@ -908,6 +934,145 @@ impl View {
             .into_any_element()
     }
 
+    /// The battle plan graph, left of the plan file text.
+    fn graph_card(&self) -> Option<AnyElement> {
+        let &(x, y) = self.places.get(GRAPH)?;
+        let graph = self.graph.clone()?;
+        let (z, offset) = (self.zoom, self.offset);
+        Some(
+            div()
+                .absolute()
+                .left(px(offset.0 + x * z))
+                .top(px(offset.1 + y * z))
+                .w(px(graph.width * z))
+                .h(px(graph.height * z))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |b, _, window, cx| {
+                            let (ox, oy) = x_y(b.origin);
+                            let at = |gx: f32, gy: f32| point(px(ox + gx * z), px(oy + gy * z));
+                            window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                                for arrow in &graph.arrows {
+                                    let colour = if arrow.dashed { 0x555555 } else { 0x8a8a8a };
+                                    for pair in arrow.points.windows(2) {
+                                        let (x1, y1) = pair[0];
+                                        let (x2, y2) = pair[1];
+                                        let w = (x2 - x1).abs().max(2.0);
+                                        let h = (y2 - y1).abs().max(2.0);
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                at(
+                                                    x1.min(x2) - if w <= 2.0 { 1.0 } else { 0.0 },
+                                                    y1.min(y2) - if h <= 2.0 { 1.0 } else { 0.0 },
+                                                ),
+                                                size(px(w * z), px(h * z)),
+                                            ),
+                                            rgb(colour),
+                                        ));
+                                    }
+                                    if let Some(&(hx, hy)) = arrow.points.last() {
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                at(hx - 4.0, hy - 4.0),
+                                                size(px(8.0 * z), px(8.0 * z)),
+                                            ),
+                                            rgb(colour),
+                                        ));
+                                    }
+                                }
+                                let ui = font(".SystemUIFont");
+                                let mut bold = ui.clone();
+                                bold.weight = FontWeight::MEDIUM;
+                                for node in &graph.nodes {
+                                    let (bg, edge) = match node.kind {
+                                        plan_graph::Kind::Objective => (0x1c261c, 0x7aa87a),
+                                        plan_graph::Kind::Observer => (SIDE, 0x6a8aaa),
+                                        plan_graph::Kind::Production => (TERM, 0x4a4a4a),
+                                    };
+                                    let edge = if node.dashed { 0x555555 } else { edge };
+                                    window.paint_quad(quad(
+                                        Bounds::new(
+                                            at(node.x, node.y),
+                                            size(px(node.w * z), px(node.h * z)),
+                                        ),
+                                        px(10.0 * z),
+                                        rgb(bg),
+                                        px(1.0),
+                                        rgb(edge),
+                                        BorderStyle::Solid,
+                                    ));
+                                    if 13.0 * z < 4.0 {
+                                        let mut bar = |row: f32, text: &str, colour: u32| {
+                                            let width = (text.chars().count() as f32 * 7.0)
+                                                .min(node.w - 24.0);
+                                            window.paint_quad(fill(
+                                                Bounds::new(
+                                                    at(node.x + 12.0, node.y + row),
+                                                    size(px(width * z), px((6.0 * z).max(1.0))),
+                                                ),
+                                                rgb(colour),
+                                            ));
+                                        };
+                                        bar(12.0, &node.title, TEXT);
+                                        for (i, ln) in node.lines.iter().enumerate() {
+                                            bar(38.0 + i as f32 * 19.0, &ln.text, 0x6f6f6f);
+                                        }
+                                        continue;
+                                    }
+                                    let title_colour = if node.dashed { MUTED } else { TEXT };
+                                    line(
+                                        window,
+                                        cx,
+                                        at(node.x + 12.0, node.y + 9.0),
+                                        node.title.clone(),
+                                        13.0 * z,
+                                        plain(&node.title, bold.clone(), title_colour),
+                                        None,
+                                    );
+                                    for (i, ln) in node.lines.iter().enumerate() {
+                                        let colour = if ln.muted || node.dashed {
+                                            MUTED
+                                        } else {
+                                            0xc8c8c8
+                                        };
+                                        line(
+                                            window,
+                                            cx,
+                                            at(node.x + 12.0, node.y + 34.0 + i as f32 * 19.0),
+                                            ln.text.clone(),
+                                            13.0 * z,
+                                            plain(&ln.text, ui.clone(), colour),
+                                            None,
+                                        );
+                                    }
+                                }
+                                if 11.5 * z >= 4.0 {
+                                    for arrow in &graph.arrows {
+                                        if let Some(label) = &arrow.label {
+                                            let (lx, ly) = arrow.label_at;
+                                            let shift = label.chars().count() as f32 * 3.2;
+                                            line(
+                                                window,
+                                                cx,
+                                                at(lx - shift, ly - 7.0),
+                                                label.clone(),
+                                                11.5 * z,
+                                                plain(label, ui.clone(), MUTED),
+                                                None,
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The plan file itself, read-only, where the plan card would be.
     fn plan_card(&self, file: &PlanFile) -> Option<AnyElement> {
         let &(x, y) = self.places.get(PLAN)?;
@@ -948,6 +1113,29 @@ impl View {
                                 }
                                 let size_px = font_size * z;
                                 if size_px < 4.0 {
+                                    for (i, ln) in file.lines.iter().enumerate() {
+                                        let text = ln.text();
+                                        if text.trim().is_empty() {
+                                            continue;
+                                        }
+                                        let row = font_size * 1.35 * z;
+                                        let width = (text.trim_end().chars().count() as f32
+                                            * cell
+                                            * size_px)
+                                            .min(f32::from(b.size.width) - 2.0 * PAD * z);
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                point(
+                                                    px(ox + PAD * z),
+                                                    px(oy
+                                                        + (HEAD + i as f32 * font_size * 1.35) * z
+                                                        + row * 0.3),
+                                                ),
+                                                size(px(width.max(1.0)), px((row * 0.4).max(1.0))),
+                                            ),
+                                            rgb(0x6f6f6f),
+                                        ));
+                                    }
                                     return;
                                 }
                                 let digits = file.lines.len().max(1).to_string().len();
@@ -1192,6 +1380,7 @@ impl View {
             .on_mouse_move(cx.listener(Self::pull))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .child(terminals)
+            .children(self.graph_card())
             .children(
                 self.plan_file
                     .as_ref()
