@@ -223,6 +223,15 @@ impl Daemon {
                 let run = self.run.as_mut().ok_or("no plan is up")?;
                 Ok(json!({ "text": run.note(&unit, note)? }))
             }
+            "queue" => {
+                let production = text(&body, "production")?;
+                let queue = body["queue"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("queue must be a number")?;
+                let run = self.run.as_mut().ok_or("no plan is up")?;
+                Ok(json!({ "text": run.set_queue(&production, queue)? }))
+            }
             "unit" => {
                 if let Some(run) = &mut self.run {
                     run.units.report(&mut self.mux, &body);

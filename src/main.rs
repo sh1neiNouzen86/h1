@@ -86,6 +86,12 @@ enum Cmd {
         #[arg(long, default_value_t = 1800)]
         timeout: u64,
     },
+    /// Set a production's queue cap on the live run: spawn one, then ask for more
+    Queue {
+        production: String,
+        /// At most this many units waiting or running
+        queue: u32,
+    },
     /// From inside a unit: the objective is complete
     Done {
         #[arg(long, env = "H1_UNIT")]
@@ -1058,6 +1064,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
+        }
+        Cmd::Queue { production, queue } => {
+            let body = json!({ "production": production, "queue": queue });
+            let reply = client(&scope)?.call("queue", body)?;
+            println!("{}", reply["text"].as_str().unwrap_or(""));
         }
         Cmd::Done { unit } => {
             let reply = client(&scope)?.call("done", json!({ "unit": unit }))?;

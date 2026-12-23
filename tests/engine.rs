@@ -162,6 +162,56 @@ enum Msg {
     Probe(Probed),
 }
 
+/// Spawn one, then ask for more: raising the queue cap on the live
+/// run admits queued units; lowering it kills nothing.
+#[test]
+fn queue_cap_raises_on_the_live_run() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("queue");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bp = r#"
+        house "h" { run = ["sh", "-c", "sleep 60"] slots = 3 }
+        production "gate" { run = ["sh", "-c", "sleep 60"] health = "log:up" }
+        production "u" {
+          houses = ["h"]
+          units = 3
+          queue = 1
+          brief = "job"
+          done = "file:out"
+          after = ["gate"]
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let mut run = Run::new(plan, dir.join("units"), Arc::new(|_| {}));
+    let states = |run: &Run| run.units.list.iter().map(|u| u.state).collect::<Vec<_>>();
+    assert_eq!(states(&run), [State::Waiting, State::Queued, State::Queued]);
+    assert!(run.set_queue("ghost", 2).is_err());
+    assert!(run.set_queue("gate", 2).is_err(), "a service has no queue");
+    assert!(run.set_queue("u", 0).is_err());
+    assert_eq!(run.set_queue("u", 2).unwrap(), "u: queue 1 -> 2");
+    let mut mux = Mux::new(Arc::new(|_| {}));
+    run.tick(&mut mux);
+    assert_eq!(
+        states(&run),
+        [State::Waiting, State::Waiting, State::Queued]
+    );
+    // Lowering stops admission; it does not send a unit back.
+    run.set_queue("u", 1).unwrap();
+    run.tick(&mut mux);
+    assert_eq!(
+        states(&run),
+        [State::Waiting, State::Waiting, State::Queued]
+    );
+}
+
 /// Real processes standing in for agents: a dead house, a unit that stalls,
 /// and one that is killed by hand.
 #[test]

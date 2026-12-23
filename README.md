@@ -32,6 +32,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 plan FILE.bp            # check the plan and show the build
     h1 up FILE.bp              # run it
     h1 status | wait | mem
+    h1 queue NAME N            # set a production's queue cap on the live run
     h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
     h1 canvas                  # every terminal on one free canvas: see below
     h1 down                    # stop everything in this scope
@@ -90,6 +91,7 @@ Inside a unit, `h1 done` reports the objective complete.
     production "workers" {                       # agent units
       houses = ["qwen4", "muse"]                 # first choice first
       units = 3 after = ["db"]
+      queue = 5                                  # at most 5 waiting or running (the default)
       brief = "Write ${unit}.md about topic ${index}."
       done = "file:${unit}.md"                   # or cmd:...; without it, `h1 done`
       stall = "10m" budget = 60000 respawn = 20   # default 20 with done, else 2
@@ -105,8 +107,13 @@ Instead of `units`, a production can take
 `decide = { house = "muse" question = "Spawn more?" }`: one worker starts,
 then a decision unit in that house is asked the question. Each yes adds one
 more worker and the question is asked again; a no stops the line growing.
-`queue = 5` caps how many of the line wait or run at once; the rest stay
-queued until a slot frees. It is the default, and house `slots` still apply.
+`queue = 5` caps how many of a production's units are waiting or running
+at once; the rest stay queued until one is done or failed. It is the
+default, and house `slots` still apply. To spawn one and ask for more,
+start with `queue = 1`, look at it with `h1 status` or the canvas, then
+raise the cap on the live run with `h1 queue workers 3`: no restart,
+running and finished units are untouched, and the plan file is not
+changed. Lowering the cap only stops admission; it kills nothing.
 
 A merge line is an ordinary production whose `after` lists every line it
 merges, as the fusion core in `examples/conquest.bp` does: it starts only

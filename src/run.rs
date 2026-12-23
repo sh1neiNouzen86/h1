@@ -93,6 +93,28 @@ impl Run {
         self.units.note(&self.plan, unit, text)
     }
 
+    /// Set a production's queue cap on the live run: spawn one with
+    /// `queue = 1`, look, then ask for more. Raising admits queued
+    /// units on the next tick; lowering stops admission and kills
+    /// nothing. The plan file is not touched.
+    pub fn set_queue(&mut self, production: &str, queue: u32) -> Result<String, String> {
+        if queue == 0 || queue > crate::plan::MAX_UNITS {
+            return Err(format!("queue must be 1 to {}", crate::plan::MAX_UNITS));
+        }
+        let p = self
+            .plan
+            .productions
+            .iter_mut()
+            .find(|p| p.name == production)
+            .ok_or_else(|| format!("no production {production}"))?;
+        let Kind::Agent(a) = &mut p.kind else {
+            return Err(format!("{production} is a service; it has no queue"));
+        };
+        let was = a.queue;
+        a.queue = queue;
+        Ok(format!("{production}: queue {was} -> {queue}"))
+    }
+
     /// Anything still running or still to run.
     pub fn active(&self) -> bool {
         self.services.list.iter().any(|s| s.state != State::Failed) || !self.units.finished()
