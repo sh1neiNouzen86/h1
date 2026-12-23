@@ -61,6 +61,8 @@ pub struct Unit {
     #[serde(skip)]
     checked: bool,
     #[serde(skip)]
+    redo: bool,
+    #[serde(skip)]
     probing: bool,
     /// The check was run once more after the process left.
     #[serde(skip)]
@@ -237,6 +239,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         compacted: false,
         done: false,
         checked,
+        redo: false,
         probing: false,
         last_look: false,
         next_done: now,
@@ -1172,7 +1175,7 @@ impl Units {
         u.house_deaths += u32::from(house_fault);
         let Some(a) = agent(plan, u.at) else { return };
         // It may have finished just before it died: look before replacing it.
-        u.checked = u.decision || a.done.is_none();
+        u.checked = u.decision || u.redo || a.done.is_none();
         let own_deaths = u.attempt.saturating_sub(u.house_deaths);
         if let Some(endpoint) = &self.endpoint {
             endpoint.drop_unit(&u.name);
@@ -1537,9 +1540,10 @@ impl Units {
                     {
                         u.state = State::Waiting;
                         u.done = false;
-                        u.checked = false;
+                        u.checked = true;
+                        u.redo = true;
                         u.attempt = 0;
-                        u.next_done = Instant::now();
+                        u.next_done = Instant::now() + Duration::from_secs(86400);
                     }
                     mux.event("objection", "observer", text);
                 } else {
@@ -1551,6 +1555,7 @@ impl Units {
                         u.state = State::Failed;
                         u.note = format!("plan not validated: {text}");
                     }
+                    self.asking.clear();
                     self.watching = false;
                     self.validated = true;
                     self.met = Some(false);

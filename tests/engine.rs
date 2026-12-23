@@ -659,6 +659,7 @@ fn observer_validates_before_dependents() {
           observer-validate-1-1) echo missing tests > units/$H1_UNIT.answer ;;
           observer-validate-1-2) echo no > units/$H1_UNIT.answer ;;
           observer-ask-1) echo yes > units/$H1_UNIT.answer ;;
+          a-1) echo run >> a-runs; echo ok > out-$H1_UNIT ;;
           *) echo ok > out-$H1_UNIT ;;
         esac"#;
     std::fs::write(dir.join("agent.sh"), agent).unwrap();
@@ -735,6 +736,8 @@ fn observer_validates_before_dependents() {
             .expect("validate unit");
         assert_eq!(v.state, State::Done);
     }
+    let a_runs = std::fs::read_to_string(dir.join("a-runs")).unwrap();
+    assert_eq!(a_runs.lines().count(), 2);
     mux.kill_all();
 }
 
