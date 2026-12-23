@@ -22,6 +22,8 @@ const HOUSE_DEATHS: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
+    /// Beyond the production's queue cap; admitted as slots free.
+    Queued,
     Waiting,
     Running,
     Done,
@@ -207,7 +209,11 @@ impl Units {
                     name: format!("{}-{index}", p.name),
                     production: p.name.clone(),
                     index,
-                    state: State::Waiting,
+                    state: if index <= a.queue {
+                        State::Waiting
+                    } else {
+                        State::Queued
+                    },
                     house: String::new(),
                     attempt: 0,
                     pane: None,
@@ -1157,10 +1163,36 @@ impl Units {
         }
     }
 
+    /// Promote queued units while a production has queue room. A unit
+    /// that loses goes back to Waiting and keeps its slot; only Done or
+    /// Failed frees one.
+    fn admit(&mut self, plan: &Plan) {
+        for at in 0..plan.productions.len() {
+            let Some(a) = agent(plan, at) else { continue };
+            let mut active = self
+                .list
+                .iter()
+                .filter(|u| u.at == at && matches!(u.state, State::Waiting | State::Running))
+                .count();
+            for u in self
+                .list
+                .iter_mut()
+                .filter(|u| u.at == at && u.state == State::Queued)
+            {
+                if active >= a.queue as usize {
+                    break;
+                }
+                u.state = State::Waiting;
+                active += 1;
+            }
+        }
+    }
+
     pub fn tick(&mut self, plan: &Plan, mux: &mut Mux, services: &Services, jobs: &mut Vec<Job>) {
         if let Some(a) = &mut self.agents {
             a.tick(mux);
         }
+        self.admit(plan);
         let now = Instant::now();
         self.probe_houses(plan, now, jobs);
         for i in 0..self.list.len() {
@@ -1208,7 +1240,7 @@ impl Units {
                     self.spawn(plan, mux, i, house);
                 }
                 State::Running => self.watch(plan, mux, i, jobs, now),
-                State::Done | State::Failed => {}
+                State::Queued | State::Done | State::Failed => {}
             }
         }
         if !self.complete && !self.list.is_empty() && self.finished() {

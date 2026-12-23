@@ -98,6 +98,15 @@ fn builds_services_first_in_dependency_order() {
     assert_eq!(memory.calls, 8);
     assert_eq!(memory.idle_ms, 600_000);
     assert_eq!(memory.deny, ["delete_*"]);
+    let queued = built(
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] brief = \"job\" queue = 2 }",
+        &[],
+    )
+    .unwrap();
+    let Kind::Agent(a) = &queued.productions[0].kind else {
+        panic!("not agents")
+    };
+    assert_eq!(a.queue, 2);
     let unknown = built(
         r#"
         house "h" { run = ["cat"] }
@@ -121,7 +130,7 @@ fn a_broken_plan_reports_everything_and_builds_nothing() {
         house "c" { run = ["sh", "-c", "claude"] }
         production "a" { run = ["sleep"] after = ["b"] }
         production "b" { run = ["no-such-h1-program"] after = ["a"] retsart = 2 }
-        production "u" { houses = ["ghost"] units = 0 }
+        production "u" { houses = ["ghost"] units = 0 queue = 0 }
         production "x" { brief = "neither" }
         "#,
         &[],
@@ -136,6 +145,7 @@ fn a_broken_plan_reports_everything_and_builds_nothing() {
         "no house \"ghost\"",
         "need a `brief`",
         "`units` must be",
+        "`queue` must be",
         "not both",
     ] {
         assert!(problems.contains(want), "missing {want:?} in:\n{problems}");

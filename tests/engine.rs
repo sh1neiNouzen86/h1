@@ -184,6 +184,7 @@ fn units_are_replaced_until_the_objective_is_met() {
         production "u" {
           houses = ["dead", "good"]
           units = 3
+          queue = 2
           brief = "write out-${unit}"
           done = "file:out-${unit}"
           stall = "3s"
@@ -212,6 +213,8 @@ fn units_are_replaced_until_the_objective_is_met() {
             let _ = tx.lock().unwrap().send(Msg::Probe(p));
         }),
     );
+    let states: Vec<State> = run.units.list.iter().map(|u| u.state).collect();
+    assert_eq!(states, [State::Waiting, State::Waiting, State::Queued]);
     let mut killed_by_hand = false;
     let end = Instant::now() + secs(40);
     while !run.units.finished() {

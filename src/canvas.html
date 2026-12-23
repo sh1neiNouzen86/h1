@@ -571,7 +571,7 @@ function bar(s) {
     const ok = s.run.services.filter(x => x.state === "healthy").length;
     const n = st => s.run.units.filter(u => u.state === st).length;
     text = `services ${ok}/${s.run.services.length} healthy · units ${n("running")} running, ` +
-      `${n("waiting")} waiting, ${n("done")} done, ${n("failed")} failed · ` + text;
+      `${n("waiting")} waiting, ${n("queued")} queued, ${n("done")} done, ${n("failed")} failed · ` + text;
     $("houses").innerHTML = s.run.houses.map(h =>
       `${esc(h.name)} <b>${h.busy}/${h.slots}</b>${h.down ? ' <span style="color:#ff8080">down</span>' : ""}`).join(" · ");
   }

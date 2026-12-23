@@ -850,6 +850,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 let units = f
                     .take("units", "a number", &mut problems, number)
                     .unwrap_or(1);
+                let queue = f.take("queue", "a number", &mut problems, number);
                 let brief = f
                     .take("brief", "a string", &mut problems, string)
                     .unwrap_or_default();
@@ -870,6 +871,9 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 }
                 if units == 0 || units > MAX_UNITS {
                     problems.push(format!("{what}: `units` must be 1 to {MAX_UNITS}"));
+                }
+                if queue.is_some_and(|q| q == 0 || q > MAX_UNITS) {
+                    problems.push(format!("{what}: `queue` must be 1 to {MAX_UNITS}"));
                 }
                 if ladder.is_empty() {
                     problems.push(format!("{what}: `houses` is empty"));
@@ -895,7 +899,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 Kind::Agent(Agent {
                     houses: ladder,
                     units,
-                    queue: default_queue(),
+                    queue: queue.unwrap_or_else(default_queue),
                     brief,
                     done,
                     stall_s: stall.map_or(600, |ms| ms / 1000),
