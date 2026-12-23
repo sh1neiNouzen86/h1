@@ -649,7 +649,6 @@ impl View {
             match k.key.as_str() {
                 "1" => self.tab = Tab::Canvas,
                 "2" => self.tab = Tab::Focus,
-                "3" => self.tab = Tab::Modules,
                 "b" => self.sidebar = !self.sidebar,
                 "i" => self.details = !self.details,
                 "," => self.settings = !self.settings,
@@ -660,7 +659,7 @@ impl View {
                 }
                 _ => {}
             }
-            if matches!(k.key.as_str(), "1" | "2" | "3" | "b" | "i" | "," | "v") {
+            if matches!(k.key.as_str(), "1" | "2" | "b" | "i" | "," | "v") {
                 cx.notify();
                 return;
             }
@@ -740,8 +739,7 @@ impl View {
     fn side(&self, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (Tab::Canvas, "Canvas", "tab-canvas"),
-            (Tab::Focus, "Chat", "tab-focus"),
-            (Tab::Modules, "Modules", "tab-modules"),
+            (Tab::Focus, "Focus", "tab-focus"),
         ];
         let tabs = tabs.map(|(tab, name, id)| {
             button(id, name, self.tab == tab)
