@@ -1169,21 +1169,19 @@ impl Units {
     fn admit(&mut self, plan: &Plan) {
         for at in 0..plan.productions.len() {
             let Some(a) = agent(plan, at) else { continue };
-            let mut active = self
+            let active = self
                 .list
                 .iter()
                 .filter(|u| u.at == at && matches!(u.state, State::Waiting | State::Running))
                 .count();
+            let room = (a.queue as usize).saturating_sub(active);
             for u in self
                 .list
                 .iter_mut()
                 .filter(|u| u.at == at && u.state == State::Queued)
+                .take(room)
             {
-                if active >= a.queue as usize {
-                    break;
-                }
                 u.state = State::Waiting;
-                active += 1;
             }
         }
     }
