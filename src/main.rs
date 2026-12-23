@@ -3,7 +3,7 @@ use h1::client::Client;
 use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
-use h1::{daemon, logs, scope};
+use h1::{bunker, daemon, logs, scope};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -113,8 +113,29 @@ enum Cmd {
         #[command(subcommand)]
         command: Option<LogsCmd>,
     },
+    /// Run a command walled off from the rest of this machine
+    Bunker {
+        /// `check`: try each attack, inside and out
+        #[arg(value_parser = ["check"], conflicts_with = "command")]
+        action: Option<String>,
+        /// The command, after `--`
+        #[arg(last = true, required_unless_present = "action")]
+        command: Vec<String>,
+    },
     #[command(hide = true)]
     Daemon,
+    #[command(name = "__bunker", hide = true)]
+    Launch {
+        policy: String,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    #[command(name = "__bunker-probe", hide = true)]
+    Probe {
+        how: String,
+        #[arg(allow_hyphen_values = true)]
+        target: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -726,6 +747,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             None => println!("nothing is running in {}", scope.display()),
         },
         Cmd::Daemon => daemon::serve(scope)?,
+        Cmd::Bunker {
+            action: Some(_), ..
+        } => return bunker::check(&scope::home()),
+        Cmd::Bunker { command, .. } => {
+            return bunker::launch(&bunker::Policy::for_workdir(&here())?, &command);
+        }
+        Cmd::Launch { policy, command } => {
+            let policy = serde_json::from_str(&policy).map_err(|e| format!("bunker: {e}"))?;
+            return bunker::launch(&policy, &command);
+        }
+        Cmd::Probe { how, target } => println!("{}", bunker::probe(&how, &target)?),
     }
     Ok(ExitCode::SUCCESS)
 }

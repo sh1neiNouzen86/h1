@@ -33,6 +33,9 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 canvas                  # every terminal, live; click one to type into it
     h1 down                    # stop everything in this scope
 
+    h1 bunker -- CMD...        # run a command walled off from the machine
+    h1 bunker check            # try each attack, inside and out
+
 Inside a unit, `h1 done` reports the objective complete.
 
 ## The battle plan
@@ -98,6 +101,26 @@ allowed; any other needs `<server>_<tool>` in `allow`.
 
 Terminal units of pi, Codex, OpenCode (`opencode run`) and Claude Code are given
 the plan's MCP servers too.
+
+## Bunker
+
+`h1 bunker -- CMD...` runs a command that can write only the folder you are in
+and its own empty `/tmp`, on Linux with Landlock 6 or later, without root:
+
+- it reads `/usr`, `/etc`, `/opt`, the folders on `PATH` and git's settings;
+  the rest of your home, keyrings and H1's token are closed to it
+- it sees only its own processes, and all of them end with it
+- it cannot write `.git/hooks`, `.git/config` or `h1.bp`, or move `.git`
+- it cannot reach the session bus, abstract sockets or input devices, and from
+  Landlock 9 any other named socket outside its folders
+- it cannot make namespaces, mount, trace, load BPF or raise privileges
+
+It will not start where it can't do all of this, or in your home folder.
+
+Limits: the network is the machine's own, so any host and local service answers.
+The command keeps your environment, secrets included. A folder with no `.git` or
+`h1.bp` can be given one, and submodule hooks are not pinned. Plans do not use
+the bunker yet.
 
 ## What happens to a unit
 
