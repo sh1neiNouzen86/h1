@@ -716,6 +716,191 @@ fn apply_keep() -> R<()> {
     Ok(())
 }
 
+fn ensure_private(dir: &Path) -> R<()> {
+    io(fs::create_dir_all(dir))?;
+    io(fs::set_permissions(dir, fs::Permissions::from_mode(0o700)))
+}
+
+fn mask_file(path: &Path, secrets: &[String], at: usize) -> R<()> {
+    let data = io(fs::read(path))?;
+    let masked = redact(&data, secrets);
+    if masked == data {
+        return Ok(());
+    }
+    let mode = io(fs::metadata(path))?.mode() & 0o7777;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "log file has no folder".to_string())?;
+    let mut created = None;
+    for n in 0..100 {
+        let cand = parent.join(format!(".mask-{}-{at}-{n}", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&cand)
+        {
+            Ok(handle) => {
+                created = Some((cand, handle));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let (temp, mut handle) = created.ok_or_else(|| "cannot create temporary file".to_string())?;
+    let result = io(handle.write_all(&masked))
+        .and_then(|()| io(handle.set_permissions(fs::Permissions::from_mode(mode))))
+        .and_then(|()| io(handle.sync_all()));
+    drop(handle);
+    let result = result.and_then(|()| io(fs::rename(&temp, path)));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Mask a finished run's files where they sit, then move the folder to
+/// pending, where pack_pending picks it up. A pending folder is always
+/// already masked.
+pub fn retire(units_dir: &Path, scope_name: &str, secrets: &[String]) -> R<()> {
+    if scope_name.is_empty() || scope_name == "." || scope_name == ".." || scope_name.contains('/')
+    {
+        return Err(format!("bad scope name: {scope_name}"));
+    }
+    match fs::read_dir(units_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+        Ok(mut entries) => {
+            if entries.next().is_none() {
+                return Ok(());
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(units_dir, units_dir, &mut files)?;
+    for (at, (_, path)) in files.iter().enumerate() {
+        mask_file(path, secrets, at)?;
+    }
+    let pending = store().join("pending");
+    ensure_private(&store())?;
+    ensure_private(&pending)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for n in 0.. {
+        let name = if n == 0 {
+            format!("{scope_name}-{secs}")
+        } else {
+            format!("{scope_name}-{secs}-{n}")
+        };
+        let target = pending.join(name);
+        if fs::symlink_metadata(&target).is_err() {
+            return io(fs::rename(units_dir, &target));
+        }
+    }
+    unreachable!()
+}
+
+fn stale_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix('.')?;
+    let (_, tail) = rest.rsplit_once(".h1log.zst.tmp-")?;
+    let mut parts = tail.split('-');
+    let pid = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(pid)
+}
+
+/// Pack every pending run into the store. Runs on the caller's thread,
+/// never the daemon core loop; a second caller returns at once.
+pub fn pack_pending() {
+    let pending = store().join("pending");
+    if let Err(e) = ensure_private(&store()).and_then(|()| ensure_private(&pending)) {
+        eprintln!("h1 logs: {e}");
+        return;
+    }
+    let lock = match OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(pending.join(".lock"))
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("h1 logs: {e}");
+            return;
+        }
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return,
+        Err(e) => {
+            eprintln!("h1 logs: {e}");
+            return;
+        }
+    }
+    if let Ok(entries) = fs::read_dir(store()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(stale_pid) else {
+                continue;
+            };
+            if !Path::new(&format!("/proc/{pid}")).exists()
+                && let Err(e) = fs::remove_file(entry.path())
+            {
+                eprintln!("h1 logs: removing {}: {e}", entry.path().display());
+            }
+        }
+    }
+    let mut runs: Vec<(String, PathBuf)> = match fs::read_dir(&pending) {
+        Ok(entries) => entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                Some((name, entry.path()))
+            })
+            .collect(),
+        Err(e) => {
+            eprintln!("h1 logs: {e}");
+            return;
+        }
+    };
+    runs.sort();
+    for (run, folder) in runs {
+        let out = match check_run(&run) {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("h1 logs: {e}");
+                continue;
+            }
+        };
+        if out.is_file() && verify(&out).is_ok() {
+            if let Err(e) = fs::remove_dir_all(&folder) {
+                eprintln!("h1 logs: removing {}: {e}", folder.display());
+            }
+            continue;
+        }
+        match pack(&folder, &out, &[]) {
+            Ok(_) => {
+                if let Err(e) = fs::remove_dir_all(&folder) {
+                    eprintln!("h1 logs: removing {}: {e}", folder.display());
+                }
+                if let Err(e) = apply_keep() {
+                    eprintln!("h1 logs: {e}");
+                }
+            }
+            Err(e) => eprintln!("h1 logs: packing {run}: {e}"),
+        }
+    }
+    drop(lock);
+}
+
 pub fn import(dir: &Path) -> R<String> {
     if !io(fs::metadata(dir))?.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));

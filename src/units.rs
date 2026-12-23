@@ -651,8 +651,57 @@ impl Units {
         }
     }
 
+    fn write_attempt(&self, unit: &Unit, file: &str, text: &str) {
+        let dir = self.dir.join(format!("{}.{}", unit.name, unit.attempt));
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(dir.join(file), text);
+        }
+    }
+
+    /// Keep the last screen and the ending in the attempt folder, so a
+    /// finished run's logs say how each unit ended.
+    fn capture_end(&self, mux: &mut Mux, i: usize, state: &str, why: &str) {
+        let unit = &self.list[i];
+        if let Some(id) = unit.pane
+            && let Some(pane) = mux.get_mut(id)
+        {
+            let text = pane.text();
+            self.write_attempt(unit, "screen.txt", &text);
+        }
+        self.write_attempt(unit, "end.txt", &format!("{state}: {why}\n"));
+    }
+
+    /// Save the screen of every unit still running, before a stop.
+    pub fn save_screens(&self, mux: &mut Mux) {
+        for unit in &self.list {
+            if unit.state != State::Running {
+                continue;
+            }
+            if let Some(id) = unit.pane
+                && let Some(pane) = mux.get_mut(id)
+            {
+                let text = pane.text();
+                self.write_attempt(unit, "screen.txt", &text);
+            }
+        }
+    }
+
     /// Take a running unit off the field and line up its replacement.
     fn lose(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, house_fault: bool) {
+        // The state this attempt ends in, decided again below.
+        let ending = match agent(plan, self.list[i].at) {
+            Some(a) => {
+                let house_deaths = self.list[i].house_deaths + u32::from(house_fault);
+                let own_deaths = self.list[i].attempt.saturating_sub(house_deaths);
+                if own_deaths > a.respawn || house_deaths > HOUSE_DEATHS {
+                    "failed"
+                } else {
+                    "waiting"
+                }
+            }
+            None => "kia",
+        };
+        self.capture_end(mux, i, ending, why);
         let u = &mut self.list[i];
         if let Some(id) = u.pane.take() {
             let note = format!("KIA: {why}");
@@ -687,6 +736,7 @@ impl Units {
     }
 
     fn win(&mut self, mux: &mut Mux, i: usize, why: &str) {
+        self.capture_end(mux, i, "done", why);
         let u = &mut self.list[i];
         if let Some(id) = u.pane {
             let note = format!("done: {why}");

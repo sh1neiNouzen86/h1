@@ -47,6 +47,7 @@ struct Daemon {
     endpoint: Arc<crate::endpoint::Endpoint>,
     stopping: Option<Instant>,
     remembered: String,
+    stop_secrets: Vec<String>,
     outbox: Sender<crate::outbox::Msg>,
     acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
 }
@@ -161,9 +162,12 @@ impl Daemon {
                         run.plan.file.display()
                     ));
                 }
+                let mut secrets = self.secrets();
+                secrets.extend(plan.secrets.iter().cloned());
+                retire_units(&self.scope, &secrets)?;
                 self.mux
                     .event("plan", "", format!("up {}", plan.file.display()));
-                let _ = std::fs::remove_dir_all(scope::state_dir(&self.scope).join("units"));
+                std::thread::spawn(crate::logs::pack_pending);
                 self.start(plan);
                 Ok(json!({}))
             }
@@ -443,6 +447,10 @@ impl Daemon {
             if let Ok(text) = serde_json::to_string(&empty) {
                 let _ = self.outbox.send(crate::outbox::Msg::State(text));
             }
+            if let Some(run) = &self.run {
+                run.units.save_screens(&mut self.mux);
+            }
+            self.stop_secrets = self.secrets();
             // Drop the run first, or it would restart what is being killed.
             self.run = None;
             self.endpoint.set(None);
@@ -451,7 +459,7 @@ impl Daemon {
         }
     }
 
-    fn run(mut self, queue: Receiver<Msg>) {
+    fn run(mut self, queue: Receiver<Msg>) -> (PathBuf, Vec<String>) {
         let mut next = Instant::now();
         loop {
             match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -486,7 +494,7 @@ impl Daemon {
                 if let Some(deadline) = self.stopping
                     && (Instant::now() > deadline || self.mux.panes.iter().all(|p| !p.alive()))
                 {
-                    return;
+                    return (self.scope.clone(), std::mem::take(&mut self.stop_secrets));
                 }
             }
         }
@@ -742,6 +750,16 @@ fn answer(
     respond_json(req, status, body);
 }
 
+/// Move a finished run's unit folders to the log store's pending folder.
+fn retire_units(scope: &std::path::Path, secrets: &[String]) -> Result<(), String> {
+    let state = scope::state_dir(scope);
+    let name = state
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scope".into());
+    crate::logs::retire(&state.join("units"), &name, secrets)
+}
+
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -761,9 +779,15 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     let state = scope::state_dir(&scope);
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let lock = std::fs::File::create(state.join("daemon.lock")).map_err(|e| e.to_string())?;
-    if lock.try_lock().is_err() {
-        return Err("a daemon already serves this scope".into());
+    // A daemon that was just told to stop holds this until its run is put away.
+    let waited = Instant::now() + Duration::from_secs(8);
+    while lock.try_lock().is_err() {
+        if Instant::now() > waited {
+            return Err("a daemon already serves this scope".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    std::thread::spawn(crate::logs::pack_pending);
     #[cfg(unix)]
     unsafe {
         let handler = on_signal as *const () as libc::sighandler_t;
@@ -813,6 +837,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         endpoint: endpoint.clone(),
         stopping: None,
         remembered: recovered.state.clone().unwrap_or_default(),
+        stop_secrets: Vec::new(),
         outbox: outbox.sender(),
         acp,
     };
@@ -856,8 +881,13 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     let file = info_file(&state);
     let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
     write_private(&file, &body).map_err(|e| e.to_string())?;
-    daemon.run(inbox);
+    let (scope, secrets) = daemon.run(inbox);
     outbox.close();
+    if let Err(e) = retire_units(&scope, &secrets) {
+        eprintln!("h1 logs: {e}");
+    }
     let _ = std::fs::remove_file(file);
+    drop(lock);
+    crate::logs::pack_pending();
     Ok(())
 }
