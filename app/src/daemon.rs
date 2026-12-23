@@ -87,7 +87,7 @@ pub struct State {
     pub scope: String,
     pub panes: Vec<Pane>,
     pub plan: Option<Plan>,
-    pub modules: Option<crate::modules::Modules>,
+    pub modules: Option<String>,
 }
 
 fn word(v: &Value) -> String {

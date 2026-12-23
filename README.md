@@ -236,8 +236,8 @@ the file.
 
 `app/` is a native (GPUI) client of the daemon: the canvas, a chat-like view of
 one agent with a box to write to it, a details panel and settings. Pinch zooms the
-canvas. The Modules view draws `h1.modules.json` from the scope (rows of blocks with
-`name`, `percent`, `line` and the terminals in `jobs`) and follows it as it changes. It builds on
+canvas. The Modules view draws `h1.modules.svg` from the scope and follows it as it
+changes; `{{working:a,b}}` in the drawing turns on while terminal `a` or `b` is writing. It builds on
 its own, so the runtime needs no desktop libraries.
 
     cargo build --release --manifest-path app/Cargo.toml

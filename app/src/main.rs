@@ -1283,11 +1283,18 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = match self.tab {
             Tab::Canvas => self.board(cx),
             Tab::Focus => self.chat(),
-            Tab::Modules => modules::view(self.state.modules.as_ref(), &self.state.panes),
+            Tab::Modules => {
+                // Less the bars and panels around it.
+                let mut space = window.viewport_size();
+                space.height -= px(46.0);
+                space.width -= px(if self.sidebar { 248.0 } else { 0.0 });
+                space.width -= px(if self.details { 280.0 } else { 0.0 });
+                modules::view(self.state.modules.as_deref(), &self.state.panes, space)
+            }
         };
         div()
             .size_full()

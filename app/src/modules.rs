@@ -1,180 +1,99 @@
-//! How done each module is, as a picture that follows the work. The blocks come
-//! from `h1.modules.json` in the scope; what is being worked on right now comes
-//! from the daemon's terminals.
+//! How done each part is, as a figure that follows the work. The drawing is
+//! `h1.modules.svg` in the scope, read again on every poll; `{{working:a,b}}`
+//! in it turns on while terminal `a` or `b` is writing.
 
 use crate::daemon::Pane;
-use gpui::{AnyElement, Div, FontWeight, div, prelude::*, px, relative, rgb};
-use serde_json::Value;
+use gpui::{AnyElement, Image, ImageFormat, Pixels, Size, div, img, prelude::*, px};
 use std::path::Path;
+use std::sync::Arc;
 
-/// Every check passed.
-const DONE: u32 = 0x2f6feb;
-/// As much as is done of a part that is not finished.
-const PART: u32 = 0x454545;
-const EDGE: u32 = 0x3d3d3d;
-const TEXT: u32 = 0xececec;
-const SOFT: u32 = 0xc4c4c4;
-
-#[derive(Clone)]
-pub struct Block {
-    pub name: String,
-    /// None: not scored yet.
-    pub percent: Option<u64>,
-    pub line: String,
-    /// Names of the terminals working on it.
-    pub jobs: Vec<String>,
-    /// Whether it counts in "N of M done".
-    pub counted: bool,
-}
-
-#[derive(Clone, Default)]
-pub struct Modules {
-    pub note: String,
-    pub rows: Vec<Vec<Block>>,
-}
-
-fn parse(v: &Value) -> Modules {
-    let word = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-    let block = |b: &Value| Block {
-        name: word(&b["name"]),
-        percent: b["percent"].as_u64().map(|p| p.min(100)),
-        line: word(&b["line"]),
-        jobs: b["jobs"]
-            .as_array()
-            .map(|j| j.iter().map(&word).collect())
-            .unwrap_or_default(),
-        counted: b["counted"].as_bool().unwrap_or(true),
-    };
-    let row = |r: &Value| {
-        r.as_array()
-            .map(|r| r.iter().map(block).collect())
-            .unwrap_or_default()
-    };
-    Modules {
-        note: word(&v["note"]),
-        rows: v["rows"]
-            .as_array()
-            .map(|r| r.iter().map(row).collect())
-            .unwrap_or_default(),
-    }
-}
-
-pub fn read(scope: &Path) -> Option<Modules> {
-    let file = scope.join("h1.modules.json");
-    if std::fs::metadata(&file).ok()?.len() > 256 * 1024 {
+pub fn read(scope: &Path) -> Option<String> {
+    let file = scope.join("h1.modules.svg");
+    if std::fs::metadata(&file).ok()?.len() > 512 * 1024 {
         return None;
     }
-    Some(parse(
-        &serde_json::from_slice(&std::fs::read(file).ok()?).ok()?,
-    ))
+    std::fs::read_to_string(file).ok()
 }
 
-/// What is being done on a block right now, if anything.
-fn live(block: &Block, panes: &[Pane]) -> Option<String> {
-    let working: Vec<String> = block
-        .jobs
-        .iter()
-        .filter_map(|job| panes.iter().find(|p| &p.name == job && p.exit.is_none()))
-        .map(|p| match p.quiet {
-            0..=60 => p.name.clone(),
-            q => format!("{} (quiet {}m)", p.name, q / 60),
+/// The drawing with each working mark set on or off.
+fn marked(figure: &str, panes: &[Pane]) -> String {
+    let busy = |names: &str| {
+        names.split(',').any(|n| {
+            panes
+                .iter()
+                .any(|p| p.name == n && p.exit.is_none() && p.quiet <= 90)
         })
-        .collect();
-    (!working.is_empty()).then(|| format!("● working now: {}", working.join(", ")))
+    };
+    let mut out = String::with_capacity(figure.len());
+    let mut rest = figure;
+    while let Some((before, after)) = rest.split_once("{{working:") {
+        let Some((names, tail)) = after.split_once("}}") else {
+            break;
+        };
+        out.push_str(before);
+        out.push(if busy(names) { '1' } else { '0' });
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
 }
 
-fn card(block: &Block, panes: &[Pane]) -> Div {
-    let done = block.percent == Some(100);
-    let now = live(block, panes);
-    let share = block.percent.unwrap_or(0) as f32 / 100.0;
-    div()
-        .flex_1()
-        .min_w_0()
-        .relative()
-        .overflow_hidden()
-        .rounded_lg()
-        .border_2()
-        .border_color(rgb(if now.is_some() { SOFT } else { EDGE }))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_full()
-                .w(relative(share))
-                .bg(rgb(if done { DONE } else { PART })),
-        )
-        .child(
-            div()
-                .relative()
-                .p_3()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .gap_2()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(div().min_w_0().truncate().child(block.name.clone()))
-                        .child(block.percent.map_or("new".to_owned(), |p| format!("{p}%"))),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(rgb(if done { TEXT } else { SOFT }))
-                        .child(block.line.clone()),
-                )
-                .child(
-                    div()
-                        .min_h(px(17.0))
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(rgb(TEXT))
-                        .child(now.unwrap_or_default()),
-                ),
-        )
+fn attribute<'a>(figure: &'a str, name: &str) -> Option<&'a str> {
+    let (_, after) = figure.split_once(&format!("{name}='"))?;
+    after.split_once('\'').map(|(value, _)| value)
 }
 
-pub fn view(modules: Option<&Modules>, panes: &[Pane]) -> AnyElement {
-    let Some(modules) = modules else {
+/// The parts the drawing is folded into, as (top, height), and its width.
+fn panels(figure: &str) -> Option<(f32, Vec<(f32, f32)>)> {
+    let width = attribute(figure, "data-width")?.parse().ok()?;
+    let parts = attribute(figure, "data-panels")?
+        .split(';')
+        .map(|p| {
+            let (top, high) = p.split_once(',')?;
+            Some((top.parse().ok()?, high.parse().ok()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((width, parts))
+}
+
+/// The panels side by side, as large as the space allows.
+pub fn view(figure: Option<&str>, panes: &[Pane], space: Size<Pixels>) -> AnyElement {
+    let Some((figure, (width, parts))) = figure.and_then(|f| Some((f, panels(f)?))) else {
         return div()
             .flex_1()
             .p_6()
-            .child("No h1.modules.json in this folder.")
+            .child("No h1.modules.svg in this folder.")
             .into_any_element();
     };
-    let counted = || modules.rows.iter().flatten().filter(|b| b.counted);
-    let done = counted().filter(|b| b.percent == Some(100)).count();
+    let figure = marked(figure, panes);
+    let tallest = parts.iter().map(|p| p.1).fold(1.0f32, f32::max);
+    let wide = width * parts.len() as f32;
+    let z = ((f32::from(space.height) - 24.0) / tallest)
+        .min((f32::from(space.width) - 72.0) / wide)
+        .max(0.2);
     div()
-        .id("modules")
         .flex_1()
         .min_w_0()
         .h_full()
-        .overflow_y_scroll()
-        .p_6()
+        .overflow_hidden()
         .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .text_size(px(26.0))
-                .font_weight(FontWeight::BOLD)
-                .child(format!("{done} of {} modules are done", counted().count())),
-        )
-        .child(
-            div()
-                .pb_2()
-                .text_size(px(13.0))
-                .text_color(rgb(SOFT))
-                .child(modules.note.clone()),
-        )
-        .children(modules.rows.iter().map(|row| {
-            div()
-                .flex()
-                .items_stretch()
-                .gap_3()
-                .children(row.iter().map(|b| card(b, panes)))
+        .justify_center()
+        .items_start()
+        .gap_6()
+        .p_3()
+        .children(parts.into_iter().map(|(top, high)| {
+            let (w, h) = ((width * z).round(), (high * z).round());
+            let svg = figure
+                .replace("{{view}}", &format!("0 {top} {width} {high}"))
+                .replace("{{width}}", &w.to_string())
+                .replace("{{height}}", &h.to_string());
+            img(Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                svg.into_bytes(),
+            )))
+            .flex_none()
+            .w(px(w))
+            .h(px(h))
         }))
         .into_any_element()
 }
@@ -182,17 +101,13 @@ pub fn view(modules: Option<&Modules>, panes: &[Pane]) -> AnyElement {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_block_keeps_its_share_and_counts() {
-        let v = serde_json::json!({ "rows": [[
-            { "name": "a", "percent": 100 },
-            { "name": "b", "percent": 250, "counted": false },
-            { "name": "c" },
-        ]]});
-        let m = super::parse(&v);
-        let shares: Vec<_> = m.rows[0].iter().map(|b| (b.percent, b.counted)).collect();
+    fn a_figure_says_how_it_folds_and_who_is_busy() {
+        let f =
+            "<svg data-width='440' data-panels='0,694;694,870'><g opacity='{{working:x}}'/></svg>";
         assert_eq!(
-            shares,
-            [(Some(100), true), (Some(100), false), (None, true)]
+            super::panels(f),
+            Some((440.0, vec![(0.0, 694.0), (694.0, 870.0)]))
         );
+        assert!(super::marked(f, &[]).contains("opacity='0'"));
     }
 }
