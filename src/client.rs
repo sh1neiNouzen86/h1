@@ -34,14 +34,44 @@ fn read_some(s: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<usize> {
 
 pub struct Client {
     pub info: Info,
+    unit_token: Option<String>,
 }
 
 impl Client {
+    fn unit(scope: &Path) -> Option<Client> {
+        let token = std::env::var("H1_UNIT_TOKEN").ok()?;
+        let url = std::env::var("H1_UNIT_URL").ok()?;
+        let unit_scope = std::env::var("H1_SCOPE").ok()?;
+        if Path::new(&unit_scope) != scope {
+            return None;
+        }
+        let port = url
+            .strip_prefix("http://")
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|host| host.rsplit(':').next())
+            .and_then(|port| port.parse().ok())
+            .unwrap_or(0);
+        Some(Client {
+            info: Info {
+                port,
+                token: String::new(),
+                pid: 0,
+                scope: scope.to_path_buf(),
+            },
+            unit_token: Some(token),
+        })
+    }
+
     /// The running daemon of this scope, if there is one.
     pub fn find(scope: &Path) -> Option<Client> {
+        if let Some(client) = Client::unit(scope) {
+            client.call("ping", json!({})).ok()?;
+            return Some(client);
+        }
         let text = std::fs::read_to_string(info_file(&scope::state_dir(scope))).ok()?;
         let client = Client {
             info: serde_json::from_str(&text).ok()?,
+            unit_token: None,
         };
         client.call("ping", json!({})).ok()?;
         Some(client)
@@ -62,6 +92,10 @@ impl Client {
 
     /// The running daemon, started first if needed.
     pub fn start(scope: &Path) -> Result<Client, String> {
+        if let Some(c) = Client::unit(scope) {
+            c.call("ping", json!({}))?;
+            return Ok(c);
+        }
         if let Some(c) = Client::find(scope) {
             if c.call("ping", json!({}))?["stopping"] != true {
                 return Ok(c);
@@ -114,11 +148,14 @@ impl Client {
         s.set_read_timeout(Some(Duration::from_secs(30)))
             .map_err(io)?;
         let body = body.to_string();
+        let auth = match &self.unit_token {
+            Some(token) => format!("Authorization: Bearer {token}"),
+            None => format!("x-h1-token: {}", self.info.token),
+        };
         write!(
             s,
-            "POST /v1/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-h1-token: {}\r\n\
+            "POST /v1/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.info.token,
             body.len()
         )
         .map_err(io)?;

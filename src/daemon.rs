@@ -688,9 +688,19 @@ fn answer(
         follow(req, queue, bus, events, n.parse().unwrap_or(0));
         return;
     }
+    let unit = if authorised {
+        None
+    } else {
+        req.headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"))
+            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
+            .and_then(|t| endpoint.unit(t))
+    };
     let result = match url.strip_prefix("/v1/") {
-        _ if !authorised => Err((403, "bad token".to_owned())),
-        Some(path) if *req.method() == Method::Post => {
+        Some("ping") if unit.is_some() && *req.method() == Method::Post => Ok(json!({})),
+        _ if !authorised && unit.is_none() => Err((403, "bad token".to_owned())),
+        Some(path) if *req.method() == Method::Post && (authorised || path == "done") => {
             let mut raw = String::new();
             let read = std::io::Read::read_to_string(
                 &mut std::io::Read::take(req.as_reader(), MAX_BODY),
@@ -698,9 +708,16 @@ fn answer(
             );
             match read
                 .map_err(|e| e.to_string())
-                .and_then(|_| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+                .and_then(|_| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string()))
             {
-                Ok(body) => {
+                Ok(mut body) => {
+                    if let Some(unit) = &unit {
+                        if let Some(object) = body.as_object_mut() {
+                            object.insert("unit".into(), json!(unit));
+                        } else {
+                            body = json!({ "unit": unit });
+                        }
+                    }
                     let (reply, answer) = channel();
                     let path = path.to_owned();
                     let _ = queue.send(Msg::Api { path, body, reply });
@@ -712,6 +729,10 @@ fn answer(
                 Err(e) => Err((400, e)),
             }
         }
+        Some(_) if unit.is_some() && *req.method() == Method::Post => {
+            Err((403, "not allowed from a unit".to_owned()))
+        }
+        _ if !authorised => Err((403, "bad token".to_owned())),
         _ => Err((404, "not found".to_owned())),
     };
     let (status, body) = match result {
