@@ -4,7 +4,6 @@
 mod chat;
 mod daemon;
 mod modules;
-#[allow(dead_code)]
 mod plan_view;
 
 use daemon::{Daemon, Pane, Plan, State};
@@ -16,6 +15,7 @@ use gpui::{
     fill, font, point, prelude::*, px, quad, rgb, size,
 };
 use gpui_platform::application;
+use plan_view::{PlanFile, Style};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -93,6 +93,8 @@ struct View {
     drag: Option<Drag>,
     canvas_at: Rc<Cell<Bounds<Pixels>>>,
     plan_size: Rc<Cell<(f32, f32)>>,
+    /// The newest `.bp` file in the scope, shown instead of the plan card.
+    plan_file: Option<PlanFile>,
     /// Keys leave in order, on their own thread.
     keys: mpsc::Sender<(String, String, bool)>,
 }
@@ -375,6 +377,7 @@ impl View {
             drag: None,
             canvas_at: Rc::default(),
             plan_size: Rc::default(),
+            plan_file: None,
             keys,
         }
     }
@@ -394,6 +397,7 @@ impl View {
             }
             Err(e) => self.error = Some(e),
         }
+        self.plan_file = PlanFile::refresh(&self.daemon.scope, self.plan_file.take());
         self.arrange();
         if !self.touched {
             self.fit();
@@ -414,6 +418,12 @@ impl View {
     }
 
     fn plan_box(&self) -> (f32, f32) {
+        if let Some(file) = &self.plan_file {
+            return (
+                file.display_cols() as f32 * self.cell * self.font_size + 2.0 * PAD,
+                HEAD + file.lines.len().max(1) as f32 * self.font_size * 1.35 + PAD,
+            );
+        }
         let sections = self
             .state
             .plan
@@ -429,11 +439,8 @@ impl View {
 
     /// Every box with its size, the plan first.
     fn items(&self) -> Vec<(String, (f32, f32))> {
-        let plan = self
-            .state
-            .plan
-            .as_ref()
-            .map(|_| (PLAN.to_owned(), self.plan_box()));
+        let plan = (self.plan_file.is_some() || self.state.plan.is_some())
+            .then(|| (PLAN.to_owned(), self.plan_box()));
         plan.into_iter()
             .chain(
                 self.state
@@ -899,6 +906,97 @@ impl View {
             .into_any_element()
     }
 
+    /// The plan file itself, read-only, where the plan card would be.
+    fn plan_card(&self, file: &PlanFile) -> Option<AnyElement> {
+        let &(x, y) = self.places.get(PLAN)?;
+        let (z, offset, font_size, cell) = (self.zoom, self.offset, self.font_size, self.cell);
+        let (w, h) = self.plan_box();
+        let file = file.clone();
+        Some(
+            div()
+                .absolute()
+                .left(px(offset.0 + x * z))
+                .top(px(offset.1 + y * z))
+                .w(px(w * z))
+                .h(px(h * z))
+                .rounded(px(12.0 * z))
+                .bg(rgb(SIDE))
+                .border_1()
+                .border_color(rgb(LINE))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |b, _, window, cx| {
+                            let (ox, oy) = x_y(b.origin);
+                            window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                                let mono = font(MONO);
+                                let mut bold = mono.clone();
+                                bold.weight = FontWeight::BOLD;
+                                if 13.0 * z >= 5.0 {
+                                    let title = format!("{} · read-only", file.name);
+                                    line(
+                                        window,
+                                        cx,
+                                        point(px(ox + PAD * z), px(oy + 6.0 * z)),
+                                        title.clone(),
+                                        13.0 * z,
+                                        plain(&title, bold.clone(), TEXT),
+                                        None,
+                                    );
+                                }
+                                let size_px = font_size * z;
+                                if size_px < 4.0 {
+                                    return;
+                                }
+                                let digits = file.lines.len().max(1).to_string().len();
+                                for (i, ln) in file.lines.iter().enumerate() {
+                                    let prefix = format!("{:>digits$}  ", i + 1);
+                                    let text = format!("{prefix}{}", ln.text());
+                                    let mut runs = plain(&prefix, mono.clone(), 0x6f6f6f);
+                                    for run in &ln.runs {
+                                        if run.text.is_empty() {
+                                            continue;
+                                        }
+                                        runs.push(TextRun {
+                                            len: run.text.len(),
+                                            font: if run.style == Style::Header {
+                                                bold.clone()
+                                            } else {
+                                                mono.clone()
+                                            },
+                                            color: rgb(match run.style {
+                                                Style::Normal => INK,
+                                                Style::Comment => MUTED,
+                                                Style::Header => TEXT,
+                                            })
+                                            .into(),
+                                            background_color: None,
+                                            underline: None,
+                                            strikethrough: None,
+                                        });
+                                    }
+                                    line(
+                                        window,
+                                        cx,
+                                        point(
+                                            px(ox + PAD * z),
+                                            px(oy + (HEAD + i as f32 * font_size * 1.35) * z),
+                                        ),
+                                        text,
+                                        size_px,
+                                        runs,
+                                        Some(cell * size_px),
+                                    );
+                                }
+                            });
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The battle plan as a card on the canvas: a column for each section, and
     /// in it the agents that work it, one after another.
     fn card(&self, plan: &Plan) -> Option<AnyElement> {
@@ -1092,7 +1190,12 @@ impl View {
             .on_mouse_move(cx.listener(Self::pull))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .child(terminals)
-            .children(self.state.plan.as_ref().and_then(|p| self.card(p)))
+            .children(
+                self.plan_file
+                    .as_ref()
+                    .and_then(|f| self.plan_card(f))
+                    .or_else(|| self.state.plan.as_ref().and_then(|p| self.card(p))),
+            )
             .child(controls)
             .into_any_element()
     }
