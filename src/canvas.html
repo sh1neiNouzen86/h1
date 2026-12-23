@@ -6,51 +6,49 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #d6d9de;
     font: 13px system-ui, sans-serif; }
-  #field { position: absolute; inset: 0; cursor: grab;
-    background-image: radial-gradient(#1c2129 1px, transparent 1px); background-size: 28px 28px; }
-  #world { position: absolute; transform-origin: 0 0; }
-  .label { position: absolute; font-size: 22px; font-weight: 600; color: #8f98a6; white-space: nowrap; }
-  .tile { position: absolute; background: #101317; border: 2px solid #2b323d; border-radius: 6px; overflow: hidden; }
-  .tile header { display: flex; gap: 10px; padding: 4px 8px; background: #181d24; cursor: move;
-    font-weight: 600; white-space: nowrap; }
-  .tile header span:last-child { margin-left: auto; }
-  .tile pre { margin: 0; padding: 4px 6px; overflow: hidden; color: #c9cdd3;
-    font: 11px/13px "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; }
-  .tile.running, .tile.healthy { border-color: #2f9e5b; }
-  .tile.starting, .tile.unhealthy { border-color: #c99a2e; }
-  .tile.done { border-color: #3b82c4; }
-  .tile.kia, .tile.failed { border-color: #d64545; }
-  .tile.kia pre, .tile.failed pre, .tile.exited pre { opacity: .35; }
-  .tile.focus { box-shadow: 0 0 0 3px #e8e8e8; }
-  .banner { position: absolute; left: 0; right: 0; top: 45%; text-align: center; font-size: 26px;
-    font-weight: 700; padding: 6px; background: #d64545e0; color: #fff; }
-  .tile.done .banner { background: #2563a8e0; }
-  #bar { position: fixed; left: 0; right: 0; top: 0; display: flex; gap: 22px; padding: 8px 14px;
-    background: #11151bee; border-bottom: 1px solid #252b35; align-items: center; }
+  #field { position: fixed; left: 0; right: 0; top: 34px; bottom: 0; }
+  canvas { display: block; width: 100%; height: 100%; cursor: default; touch-action: none; }
+  #bar { position: fixed; left: 0; right: 0; top: 0; height: 34px; box-sizing: border-box; display: flex;
+    gap: 22px; padding: 0 14px; background: #11151b; border-bottom: 1px solid #252b35; align-items: center;
+    white-space: nowrap; overflow: hidden; }
   #bar b { color: #fff; }
-  #bar button { margin-left: auto; background: #222936; color: #d6d9de; border: 1px solid #39424f;
-    border-radius: 4px; padding: 3px 14px; cursor: pointer; }
+  #latest { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #8f98a6;
+    font: 12px monospace; }
+  #bar button { background: #222936; color: #d6d9de; border: 1px solid #39424f; border-radius: 4px;
+    padding: 2px 14px; cursor: pointer; }
   #log { position: fixed; left: 10px; bottom: 10px; max-width: 640px; padding: 8px 12px; background: #11151bee;
     border: 1px solid #252b35; border-radius: 6px; font: 12px/17px monospace; }
+  #log[hidden] { display: none; }
   #log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #log .killed, #log .kia { color: #ff8080; }
   #log .done, #log .healthy { color: #7fd69c; }
 </style>
 </head>
 <body>
-<div id="field"><div id="world"></div></div>
 <div id="bar"><b>h1</b><span id="scope"></span><span id="counts"></span><span id="houses"></span>
-  <button id="fit">fit (F)</button></div>
-<div id="log"></div>
+  <span id="latest"></span><button id="events">events</button><button id="fit">all (F)</button></div>
+<div id="field"><canvas id="screen"></canvas></div>
+<div id="log" hidden></div>
 <script>
 "use strict";
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || sessionStorage.getItem("h1t") || "";
 sessionStorage.setItem("h1t", token);
 const $ = id => document.getElementById(id);
-const field = $("field"), world = $("world");
-const CW = 6.62, LH = 13, HEAD = 26, GAP = 26;
-const tiles = new Map(), known = {}, labels = new Map(), events = [];
-let view = { x: 20, y: 60, z: 1 }, touched = false, focus = null, since = 0, lastCount = 0;
+const canvas = $("screen"), ctx = canvas.getContext("2d", { alpha: false });
+const FONT = '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace';
+const LH = 13, PAD = 4;
+ctx.font = "11px " + FONT;
+const CW = ctx.measureText("M".repeat(20)).width / 20;
+/* Below these heights of a line on screen: coloured bars, then a plain block. */
+const TEXT_AT = 5.5, BARS_AT = 1.4;
+const COLOURS = { running: "#2f9e5b", healthy: "#2f9e5b", starting: "#c99a2e", unhealthy: "#c99a2e",
+  done: "#3b82c4", kia: "#d64545", failed: "#d64545", exited: "#2b323d" };
+
+const tiles = new Map(), known = {}, events = [];
+let order = [], vw = 1, vh = 1, dpr = 1;
+/* The camera: world (the whole grid, the size of the view) to screen. */
+let cam = { z: 1, x: 0, y: 0 }, solo = null, focus = null, since = 0;
+let queued = false, settle = null, moving = false;
 
 async function api(path, body) {
   const r = await fetch("/v1/" + path, { method: "POST", body: JSON.stringify(body),
@@ -60,130 +58,275 @@ async function api(path, body) {
   return j;
 }
 const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-const apply = () => world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.z})`;
 
-function screenHtml(rows) {
-  return rows.map(runs => runs.map(r => {
-    let css = "";
-    if (r.f) css += `color:${r.f};`;
-    if (r.b) css += `background:${r.b};`;
-    if (r.bold) css += "font-weight:700;";
-    return css ? `<span style="${css}">${esc(r.t)}</span>` : esc(r.t);
-  }).join("")).join("\n");
+/* Rows of a grid, each stretched to the full width. All the way out the grid
+   covers 85% of the view for one terminal and nears 100% as more are spawned. */
+function layout() {
+  const n = order.length;
+  if (!n) return;
+  const cover = 1 - 0.15 / Math.sqrt(n);
+  let W = vw * Math.sqrt(cover), H = vh * Math.sqrt(cover);
+  const gap = n === 1 || n > 300 ? 0 : n > 16 ? 1 : 3;
+  const first = tiles.get(order[0]).p;
+  const tw = first.cols * CW, th = first.rows * LH + 18;
+  let best = 1, score = 0;
+  for (let rows = 1; rows <= n; rows++) {
+    const wide = Math.ceil(n / rows);
+    const s = Math.min((W - gap * (wide - 1)) / wide / tw, (H - gap * (rows - 1)) / rows / th);
+    if (s > score) { score = s; best = rows; }
+  }
+  // The gaps come out of the margin, so the tiles themselves keep the cover.
+  W = Math.min(vw, W + gap * (Math.ceil(n / best) - 1));
+  H = Math.min(vh, H + gap * (best - 1));
+  const h = (H - gap * (best - 1)) / best;
+  let at = 0;
+  for (let row = 0; row < best; row++) {
+    const count = Math.floor(n / best) + (row < n % best ? 1 : 0);
+    const w = (W - gap * (count - 1)) / count;
+    for (let col = 0; col < count; col++, at++) {
+      tiles.get(order[at]).rect = { x: (vw - W) / 2 + col * (w + gap), y: (vh - H) / 2 + row * (h + gap), w, h };
+    }
+  }
 }
 
-function makeTile(p) {
-  const el = document.createElement("div");
-  el.className = "tile";
-  el.innerHTML = "<header><span></span><span></span><span></span></header><pre></pre>";
-  world.appendChild(el);
-  const t = { el, moved: null, p };
-  el.addEventListener("pointerdown", e => {
-    e.stopPropagation();
-    focus = p.id;
-    for (const o of tiles.values()) o.el.classList.toggle("focus", o === t);
-    if (!e.target.closest("header")) return;
-    const sx = e.clientX, sy = e.clientY, ox = el.offsetLeft, oy = el.offsetTop;
-    const move = m => {
-      t.moved = [ox + (m.clientX - sx) / view.z, oy + (m.clientY - sy) / view.z];
-      el.style.left = t.moved[0] + "px"; el.style.top = t.moved[1] + "px";
-    };
-    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
-    addEventListener("pointermove", move); addEventListener("pointerup", up);
+/* Where a tile is on screen now. Alone, it is the whole view. */
+function placed(id) {
+  if (solo !== null) return solo === id ? { x: 0, y: 0, w: vw, h: vh } : null;
+  const r = tiles.get(id).rect;
+  const at = { x: r.x * cam.z + cam.x, y: r.y * cam.z + cam.y, w: r.w * cam.z, h: r.h * cam.z };
+  return at.x < vw && at.y < vh && at.x + at.w > 0 && at.y + at.h > 0 ? at : null;
+}
+
+/* The header, the terminal's own box inside the tile, and the detail to draw. */
+function plan(t, at) {
+  const head = Math.min(20, Math.max(0, at.h * 0.14));
+  const s = Math.max(0, Math.min((at.w - 2 * PAD) / (t.p.cols * CW), (at.h - head - PAD) / (t.p.rows * LH)));
+  const lod = LH * s >= TEXT_AT ? "text" : LH * s >= BARS_AT ? "bars" : "block";
+  return { head, s, lod, x: at.x + PAD, y: at.y + head + 2, w: t.p.cols * CW * s, h: t.p.rows * LH * s };
+}
+
+/* Draw one terminal into its own bitmap, to be copied from until it changes. */
+function paint(t, look) {
+  const k = Math.min(1, 4096 / (look.w * dpr), 4096 / (look.h * dpr)) * dpr;
+  const bmp = t.bmp || document.createElement("canvas");
+  bmp.width = Math.max(1, Math.round(look.w * k));
+  bmp.height = Math.max(1, Math.round(look.h * k));
+  const c = bmp.getContext("2d");
+  const s = bmp.width / (t.p.cols * CW);
+  c.setTransform(s, 0, 0, s, 0, 0);
+  c.font = "11px " + FONT;
+  c.textBaseline = "top";
+  t.screen.forEach((runs, row) => {
+    let col = 0;
+    for (const r of runs) {
+      const length = [...r.t].length;
+      if (r.b) { c.fillStyle = r.b; c.fillRect(col * CW, row * LH, length * CW, LH); }
+      c.fillStyle = r.f || "#c9cdd3";
+      if (look.lod === "text") {
+        if (r.bold) c.font = "bold 11px " + FONT;
+        c.fillText(r.t, col * CW, row * LH + 1);
+        if (r.bold) c.font = "11px " + FONT;
+      } else {
+        for (const word of r.t.matchAll(/\S+/g)) {
+          c.fillRect((col + word.index) * CW, row * LH + 3, word[0].length * CW, 7);
+        }
+      }
+      col += length;
+    }
   });
-  tiles.set(p.id, t);
-  return t;
+  t.bmp = bmp;
+  t.painted = key(t, look);
+}
+const key = (t, look) => `${t.rev} ${look.lod} ${Math.round(look.w * dpr)}`;
+const snap = v => Math.round(v * dpr) / dpr;
+
+function redraw() {
+  if (!queued) { queued = true; requestAnimationFrame(draw); }
 }
 
-/* What a tile shows: the plan's view of it first, then the process's. */
-function status(p, run) {
-  const svc = run && run.services.find(s => s.pane === p.id);
-  if (p.note.startsWith("KIA")) return ["kia", p.note];
-  if (p.note.startsWith("done")) return ["done", "done"];
-  if (svc) return [svc.state, svc.state];
-  if (p.exit === null) return ["running", "running"];
-  return [p.exit === 0 ? "exited" : "failed", `exit ${p.exit}`];
-}
-
-/* One column per production, one row per unit, later generations to the right. */
-function layout(panes, run) {
-  const order = run ? run.order : [];
-  const groups = new Map();
-  for (const p of panes) {
-    const g = p.tag.production || "shells";
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(p);
+function draw() {
+  queued = false;
+  const started = performance.now();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#0b0d10";
+  ctx.fillRect(0, 0, vw, vh);
+  const seen = [];
+  for (const id of order) {
+    const t = tiles.get(id), at = placed(id);
+    if (!at) { t.bmp = null; t.painted = ""; continue; }
+    seen.push({ t, at, look: plan(t, at) });
   }
-  const names = [...groups.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-  let x = 0, serviceY = 0, serviceX = null;
-  // Services share one column, as wide as the longest line of generations.
-  const serviceWidth = Math.max(0, ...[...groups.values()].filter(l => l[0].tag.kind === "service")
-    .map(l => l.length * (Math.max(...l.map(p => p.cols * CW + 16)) + 8)));
-  for (const name of names) {
-    const list = groups.get(name);
-    const isService = list[0].tag.kind === "service";
-    const w = Math.max(...list.map(p => p.cols * CW + 16)), h = Math.max(...list.map(p => p.rows * LH + HEAD + 10));
-    const gens = new Map();
-    let cx = x, cy = 0;
-    if (isService) { if (serviceX === null) { serviceX = x; x += serviceWidth + GAP * 2; } cx = serviceX; cy = serviceY; }
-    let label = labels.get(name);
-    if (!label) { label = document.createElement("div"); label.className = "label"; world.appendChild(label); labels.set(name, label); }
-    label.textContent = name; label.style.left = cx + "px"; label.style.top = cy + "px";
-    const rows = [...new Set(list.map(p => p.tag.index || (p.tag.kind === "shell" ? p.id : 0)))].sort((a, b) => a - b);
-    // A unit's generations sit side by side; many units wrap into a grid.
-    const per = new Map();
-    for (const p of list) {
-      const key = p.tag.index || (p.tag.kind === "shell" ? p.id : 0);
-      per.set(key, (per.get(key) || 0) + 1);
+  // The middle of the view first, and only as many as fit in this frame;
+  // the rest are drawn in the frames that follow. Nothing while zooming.
+  const far = o => Math.hypot(o.at.x + o.at.w / 2 - vw / 2, o.at.y + o.at.h / 2 - vh / 2);
+  const due = seen
+    .filter(o => o.look.lod !== "block" && o.t.screen && o.t.painted !== key(o.t, o.look) && !(moving && o.t.bmp))
+    .sort((a, b) => far(a) - far(b));
+  let done = 0;
+  while (done < due.length && (done === 0 || performance.now() - started < 8)) {
+    paint(due[done].t, due[done].look);
+    done++;
+  }
+  if (done < due.length) redraw();
+  for (const { t, at, look } of seen) {
+    const colour = COLOURS[t.cls] || "#2b323d";
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(at.x, at.y, at.w, at.h);
+    ctx.clip();
+    ctx.fillStyle = "#101317";
+    ctx.fillRect(at.x, at.y, at.w, at.h);
+    if (look.lod !== "block" && t.bmp) {
+      ctx.globalAlpha = t.cls === "kia" || t.cls === "failed" || t.cls === "exited" ? 0.4 : 1;
+      ctx.drawImage(t.bmp, snap(look.x), snap(look.y), look.w, look.h);
+      ctx.globalAlpha = 1;
     }
-    const laneW = Math.max(...per.values()) * (w + 8) + (rows.length > 4 ? GAP : 0);
-    const lanes = rows.length > 4 && !isService
-      ? Math.max(1, Math.round(Math.sqrt(rows.length * (h + GAP) / laneW * innerWidth / innerHeight))) : 1;
-    let tallest = 0;
-    for (const p of list) {
-      const row = rows.indexOf(p.tag.index || (p.tag.kind === "shell" ? p.id : 0));
-      const col = gens.get(row) || 0;
-      gens.set(row, col + 1);
-      const down = Math.floor(row / lanes);
-      tallest = Math.max(tallest, down + 1);
-      const t = tiles.get(p.id);
-      const [tx, ty] = t.moved ||
-        [cx + (row % lanes) * laneW + col * (w + 8), cy + 36 + down * (h + GAP)];
-      t.el.style.left = tx + "px"; t.el.style.top = ty + "px";
-      t.el.style.width = w + "px"; t.el.style.height = h + "px";
+    if (look.lod === "block") {
+      ctx.fillStyle = colour + "55";
+      ctx.fillRect(at.x, at.y, at.w, at.h);
     }
-    if (isService) serviceY += 36 + tallest * (h + GAP) + GAP;
-    else x += lanes * laneW + GAP * 2;
+    const size = Math.min(13, Math.max(8, look.head * 0.65));
+    if (look.head >= 9 || (look.lod === "block" && at.w > 34 && at.h > 11)) {
+      ctx.fillStyle = "#181d24";
+      if (look.head >= 9) ctx.fillRect(at.x, at.y, at.w, look.head);
+      ctx.fillStyle = "#d6d9de";
+      ctx.font = `600 ${size}px system-ui, sans-serif`;
+      ctx.textBaseline = "middle";
+      const y = at.y + Math.max(look.head, size + 2) / 2;
+      ctx.fillText(`${t.p.name}  ${t.house}`, at.x + 6, y);
+      const room = at.w - ctx.measureText(`${t.p.name}  ${t.house}`).width - 24;
+      if (room > 40) {
+        ctx.textAlign = "right";
+        ctx.fillText(t.label, at.x + at.w - 6, y, room);
+        ctx.textAlign = "left";
+      }
+    }
+    if (t.cls === "kia" || t.cls === "done") {
+      const high = Math.min(34, at.h / 4);
+      ctx.fillStyle = t.cls === "done" ? "#2563a8d0" : "#d64545d0";
+      ctx.fillRect(at.x, at.y + at.h / 2 - high / 2, at.w, high);
+      if (high >= 9) {
+        ctx.fillStyle = "#fff";
+        ctx.font = `700 ${high * 0.65}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(t.cls === "done" ? "done" : t.p.note, at.x + at.w / 2, at.y + at.h / 2, at.w - 8);
+        ctx.textAlign = "left";
+      }
+    }
+    ctx.restore();
+    const edge = Math.min(2, at.w / 40);
+    ctx.lineWidth = focus === t.p.id ? edge + 1 : edge;
+    ctx.strokeStyle = focus === t.p.id ? "#e8e8e8" : colour;
+    ctx.strokeRect(at.x + ctx.lineWidth / 2, at.y + ctx.lineWidth / 2, at.w - ctx.lineWidth, at.h - ctx.lineWidth);
   }
-  for (const [name, l] of labels) if (!groups.has(name)) { l.remove(); labels.delete(name); }
+  window.h1view.last = { ms: performance.now() - started, shown: seen.length, painted: done };
 }
 
-function fit() {
-  if (!tiles.size) return;
-  let w = 1, h = 1;
-  for (const { el } of tiles.values()) {
-    w = Math.max(w, el.offsetLeft + el.offsetWidth);
-    h = Math.max(h, el.offsetTop + el.offsetHeight);
-  }
-  view.z = Math.min(1.2, (innerWidth - 40) / w, (innerHeight - 90) / h);
-  view.x = 20; view.y = 60; apply();
+function resize() {
+  dpr = devicePixelRatio || 1;
+  vw = canvas.clientWidth; vh = canvas.clientHeight;
+  canvas.width = Math.round(vw * dpr); canvas.height = Math.round(vh * dpr);
+  layout();
+  hold();  // whoever is zoomed in stays there
+  moved();
 }
 
-function bar(s) {
-  $("scope").textContent = s.scope + (s.run ? "  ·  " + s.run.file.split("/").pop() : "");
-  const live = s.panes.filter(p => p.exit === null).length;
-  const kia = s.run ? s.run.kia : s.panes.filter(p => p.note.startsWith("KIA")).length;
-  let text = `<b>${live}</b> live terminals · <b>${kia}</b> KIA`;
-  if (s.run) {
-    const ok = s.run.services.filter(x => x.state === "healthy").length;
-    const n = st => s.run.units.filter(u => u.state === st).length;
-    text = `services <b>${ok}/${s.run.services.length}</b> healthy · units <b>${n("running")}</b> running, ` +
-      `<b>${n("waiting")}</b> waiting, <b>${n("done")}</b> done, <b>${n("failed")}</b> failed · ` + text;
-    $("houses").innerHTML = s.run.houses.map(h =>
-      `${esc(h.name)} <b>${h.busy}/${h.slots}</b>${h.down ? ' <span style="color:#ff8080">down</span>' : ""}`).join(" · ");
-  }
-  $("counts").innerHTML = text;
+/* While the camera moves, old bitmaps are stretched; they are drawn sharp
+   again, and newly seen screens asked for, once it rests. */
+function moved() {
+  moving = true;
+  clearTimeout(settle);
+  settle = setTimeout(() => { moving = false; redraw(); refresh(); }, 120);
+  redraw();
 }
+
+function overview() { solo = null; cam = { z: 1, x: 0, y: 0 }; moved(); }
+function alone(id) { solo = id; focus = id; moved(); }
+/* The zoom at which this tile fills the view; the next step shows it alone. */
+const fill = id => Math.max(1, Math.min(vw / tiles.get(id).rect.w, vh / tiles.get(id).rect.h));
+
+/* The view's middle never leaves the grid, and all the way out it is centred. */
+function hold() {
+  if (cam.z <= 1) { cam = { z: 1, x: 0, y: 0 }; return; }
+  cam.x = Math.min(vw / 2, Math.max(vw / 2 - vw * cam.z, cam.x));
+  cam.y = Math.min(vh / 2, Math.max(vh / 2 - vh * cam.z, cam.y));
+}
+
+/* The tile under a point, or the nearest one. */
+function tileAt(x, y) {
+  if (solo !== null) return solo;
+  let best = null, near = Infinity;
+  for (const id of order) {
+    const r = tiles.get(id).rect;
+    const wx = (x - cam.x) / cam.z, wy = (y - cam.y) / cam.z;
+    const d = Math.hypot(Math.max(r.x - wx, 0, wx - r.x - r.w), Math.max(r.y - wy, 0, wy - r.y - r.h));
+    if (d < near) { near = d; best = id; }
+  }
+  return best;
+}
+
+function zoom(x, y, by) {
+  if (!order.length) return;
+  const id = tileAt(x, y);
+  if (solo !== null) {
+    if (by >= 1) return;
+    cam.z = fill(solo);
+    const r = tiles.get(solo).rect;
+    cam.x = vw / 2 - (r.x + r.w / 2) * cam.z; cam.y = vh / 2 - (r.y + r.h / 2) * cam.z;
+    solo = null;
+  }
+  const max = fill(id);
+  if (by > 1 && cam.z >= max * 0.999) { alone(id); return; }
+  const z = Math.min(max, Math.max(1, cam.z * by));
+  cam.x = x - (x - cam.x) * z / cam.z; cam.y = y - (y - cam.y) * z / cam.z;
+  cam.z = z;
+  hold();
+  moved();
+}
+
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  // A trackpad pinch arrives as a wheel with Ctrl held, in much smaller steps.
+  zoom(e.offsetX, e.offsetY, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : e.ctrlKey ? 0.01 : 0.0015)));
+}, { passive: false });
+
+canvas.addEventListener("pointerdown", e => {
+  const x = e.offsetX, y = e.offsetY, id = tileAt(x, y);
+  const at = id === null ? null : placed(id);
+  focus = at && x >= at.x && x <= at.x + at.w && y >= at.y && y <= at.y + at.h ? id : null;
+  redraw();
+  const sx = e.clientX - cam.x, sy = e.clientY - cam.y;
+  const move = m => { if (solo !== null) return; cam.x = m.clientX - sx; cam.y = m.clientY - sy; hold(); moved(); };
+  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+});
+
+canvas.addEventListener("dblclick", () => {
+  if (solo !== null) overview();
+  else if (focus !== null) alone(focus);
+});
+
+$("fit").onclick = () => { focus = null; overview(); };
+$("events").onclick = () => { $("log").hidden = !$("log").hidden; };
+addEventListener("resize", resize);
+
+/* Keys go to the focused terminal. */
+addEventListener("keydown", e => {
+  if (focus === null) {
+    if (e.key === "f" || e.key === "Escape") overview();
+    return;
+  }
+  if (e.metaKey) return;
+  const named = { Enter: "\r", Tab: "\t", Escape: "\x1b", Backspace: "\x7f", ArrowUp: "\x1b[A",
+    ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D" };
+  let data = named[e.key];
+  if (!data && e.key.length === 1) data = e.ctrlKey ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31) : e.key;
+  const t = tiles.get(focus);
+  if (!data || !t) return;
+  e.preventDefault();
+  type(focus, t.p.name, data);
+});
 
 /* Keys leave one request at a time: parallel requests overtake each other and
    scramble what was typed. Whatever queued up meanwhile goes together. */
@@ -204,14 +347,58 @@ async function type(id, name, data) {
   sending = false;
 }
 
+function take(t, p) {
+  if (p.screen && !(known[p.id] > p.rev)) {
+    t.screen = p.screen;
+    t.rev = known[p.id] = p.rev;
+  }
+}
+
 /* Show what a key did without waiting for the next full look. */
 async function echo(id) {
   for (const wait of [10, 40, 100]) {
     await new Promise(r => setTimeout(r, wait));
     const s = await api("state", { known, screens: true, since, only: id });
     const t = tiles.get(id), p = s.panes[0];
-    if (t && p && p.screen && !(known[id] > p.rev)) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[id] = p.rev; }
+    if (t && p) { take(t, p); redraw(); }
   }
+}
+
+/* What a tile shows: the plan's view of it first, then the process's. */
+function status(p, run) {
+  const svc = run && run.services.find(s => s.pane === p.id);
+  if (p.note.startsWith("KIA")) return "kia";
+  if (p.note.startsWith("done")) return "done";
+  if (svc) return svc.state;
+  if (p.exit === null) return "running";
+  return p.exit === 0 ? "exited" : "failed";
+}
+
+/* Services first, then units in the plan's order, each post's generations together. */
+function arrange(panes, run) {
+  const rank = run ? run.order : [];
+  const of = p => [p.tag.kind === "service" ? 0 : 1, rank.indexOf(p.tag.production), p.tag.index || 0, p.id];
+  return [...panes].sort((a, b) => {
+    const x = of(a), y = of(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return 0;
+  }).map(p => p.id);
+}
+
+function bar(s) {
+  $("scope").textContent = s.scope + (s.run ? "  ·  " + s.run.file.split("/").pop() : "");
+  const live = s.panes.filter(p => p.exit === null).length;
+  const kia = s.run ? s.run.kia : s.panes.filter(p => p.note.startsWith("KIA")).length;
+  let text = `<b>${live}</b> live terminals · <b>${kia}</b> KIA`;
+  if (s.run) {
+    const ok = s.run.services.filter(x => x.state === "healthy").length;
+    const n = st => s.run.units.filter(u => u.state === st).length;
+    text = `services <b>${ok}/${s.run.services.length}</b> healthy · units <b>${n("running")}</b> running, ` +
+      `<b>${n("waiting")}</b> waiting, <b>${n("done")}</b> done, <b>${n("failed")}</b> failed · ` + text;
+    $("houses").innerHTML = s.run.houses.map(h =>
+      `${esc(h.name)} <b>${h.busy}/${h.slots}</b>${h.down ? ' <span style="color:#ff8080">down</span>' : ""}`).join(" · ");
+  }
+  $("counts").innerHTML = text;
 }
 
 async function follow() {
@@ -221,8 +408,10 @@ async function follow() {
     events.push(...p.events.filter(e => e.kind !== "tokens"));
     since = p.last;
     events.splice(0, events.length - 12);
-    $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">` +
-      `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ${esc(e.detail.slice(0, 90))}</div>`).join("");
+    const line = e => `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ` +
+      esc(e.detail.slice(0, 90));
+    $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">${line(e)}</div>`).join("");
+    $("latest").innerHTML = events.length ? line(events[events.length - 1]) : "";
     if (p.events.length) refresh();
     setTimeout(follow, 0);
   } catch (e) {
@@ -230,7 +419,8 @@ async function follow() {
   }
 }
 
-// The tiles are read every half second, and at once when an event arrives.
+/* The tiles are read every half second, and at once when an event arrives.
+   Screens are asked for only where they can be seen. */
 let nextPoll = null, stale = false;
 function refresh() {
   if (nextPoll === null) { stale = true; return; }
@@ -238,77 +428,76 @@ function refresh() {
   poll();
 }
 
+let round = 0;
+function wanted() {
+  round++;
+  return order.filter(id => {
+    const t = tiles.get(id), at = placed(id);
+    const lod = at ? plan(t, at).lod : "off";
+    // Changes in a far tile are too small to follow: a quarter of them a time.
+    return lod === "text" || lod === "bars" && (!t.screen || (round + id) % 4 === 0);
+  });
+}
+
 async function poll() {
   nextPoll = null;
   stale = false;
+  // Another screen's scale can arrive without a resize.
+  if ((devicePixelRatio || 1) !== dpr) resize();
   try {
-    const s = await api("state", { known, screens: true, since });
-    const seen = new Set();
+    const want = wanted();
+    const s = await api("state", { known, screens: true, since, want });
+    let changed = false;
     for (const p of s.panes) {
-      seen.add(p.id);
-      const t = tiles.get(p.id) || makeTile(p);
-      t.p = p;
-      const [cls, label] = status(p, s.run);
+      let t = tiles.get(p.id);
+      if (!t) {
+        t = { p, rect: { x: 0, y: 0, w: 1, h: 1 }, screen: null, rev: 0, bmp: null, painted: "" };
+        tiles.set(p.id, t);
+      }
       const unit = s.run && s.run.units ? s.run.units.find(u => u.pane === p.id) : null;
       const doing = unit && typeof unit.doing === "string" ? unit.doing : "";
+      let cls = status(p, s.run);
       const running = p.exit === null && cls === "running";
-      const trouble = doing.startsWith("trouble") || doing.includes("reply failed");
-      t.el.className = "tile " + cls + (running && trouble ? " failed" : "") +
-        (focus === p.id ? " focus" : "");
-      const [a, b, c] = t.el.querySelectorAll("header span");
-      a.textContent = p.name; b.textContent = p.tag.house || (p.command || "").split("/").pop();
-      c.textContent = running && doing
+      if (running && (doing.startsWith("trouble") || doing.includes("reply failed"))) cls = "failed";
+      const label = running && doing
         ? doing.slice(0, 40) + (unit.tokens != null ? ` · ${Math.round(unit.tokens / 1000)}k` : "")
         : running ? `running · quiet ${p.quiet}s` : cls;
-      if (p.screen && !(known[p.id] > p.rev)) { t.el.querySelector("pre").innerHTML = screenHtml(p.screen); known[p.id] = p.rev; }
-      let banner = t.el.querySelector(".banner");
-      if (cls === "kia" || cls === "done" || (cls === "failed" && p.exit !== null)) {
-        if (!banner) { banner = document.createElement("div"); banner.className = "banner"; t.el.appendChild(banner); }
-        banner.textContent = label;
-      } else if (banner) banner.remove();
+      const house = p.tag.house || (p.command || "").split("/").pop();
+      changed ||= t.label !== label || t.cls !== cls || p.screen !== undefined;
+      Object.assign(t, { p, cls, label, house });
+      take(t, p);
     }
-    for (const [id, t] of tiles) if (!seen.has(id)) { t.el.remove(); tiles.delete(id); delete known[id]; }
-    layout(s.panes, s.run);
+    const next = arrange(s.panes, s.run);
+    if (next.join() !== order.join()) {
+      for (const id of tiles.keys()) if (!next.includes(id)) { tiles.delete(id); delete known[id]; }
+      order = next;
+      if (focus !== null && !tiles.has(focus)) focus = null;
+      if (solo !== null && !tiles.has(solo)) solo = null;
+      layout();
+      changed = true;
+      // The new tiles' screens are not known to be visible until now.
+      stale = true;
+    }
     bar(s);
-    if (!touched && tiles.size !== lastCount) { lastCount = tiles.size; fit(); }
+    if (changed) redraw();
   } catch (e) {
     $("counts").textContent = "daemon not reachable: " + e.message;
   }
   nextPoll = setTimeout(poll, stale ? 0 : 500);
 }
 
-field.addEventListener("pointerdown", e => {
-  focus = null;
-  for (const o of tiles.values()) o.el.classList.remove("focus");
-  const sx = e.clientX - view.x, sy = e.clientY - view.y;
-  const move = m => { touched = true; view.x = m.clientX - sx; view.y = m.clientY - sy; apply(); };
-  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
-  addEventListener("pointermove", move); addEventListener("pointerup", up);
-});
-field.addEventListener("wheel", e => {
-  e.preventDefault(); touched = true;
-  const z = Math.min(3, Math.max(.05, view.z * Math.exp(-e.deltaY * .0012)));
-  view.x = e.clientX - (e.clientX - view.x) * z / view.z;
-  view.y = e.clientY - (e.clientY - view.y) * z / view.z;
-  view.z = z; apply();
-}, { passive: false });
-$("fit").onclick = () => { touched = false; for (const t of tiles.values()) t.moved = null; lastCount = 0; };
-addEventListener("resize", () => { if (!touched) fit(); });
+/* For looking at the view from the console or a test. */
+window.h1view = {
+  last: null,
+  state: () => ({ z: cam.z, solo, focus, size: [vw, vh],
+    cover: order.reduce((sum, id) => sum + (at => at ? Math.max(0, Math.min(vw, at.x + at.w) - Math.max(0, at.x)) *
+      Math.max(0, Math.min(vh, at.y + at.h) - Math.max(0, at.y)) : 0)(placed(id)), 0) / (vw * vh),
+    shown: order.filter(id => placed(id)).length, total: order.length,
+    withScreen: order.filter(id => tiles.get(id).screen).length,
+    lods: order.map(id => { const at = placed(id); return at ? plan(tiles.get(id), at).lod : "off"; }) }),
+};
 
-/* Keys go to the focused terminal. */
-addEventListener("keydown", e => {
-  if (focus === null) { if (e.key === "f") $("fit").onclick(); return; }
-  if (e.metaKey) return;
-  const named = { Enter: "\r", Tab: "\t", Escape: "\x1b", Backspace: "\x7f", ArrowUp: "\x1b[A",
-    ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D" };
-  let data = named[e.key];
-  if (!data && e.key.length === 1) data = e.ctrlKey ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31) : e.key;
-  const t = tiles.get(focus);
-  if (!data || !t) return;
-  e.preventDefault();
-  type(focus, t.p.name, data);
-});
-apply();
+resize();
 poll();
 follow();
 </script>

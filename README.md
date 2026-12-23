@@ -32,7 +32,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 up FILE.bp              # run it
     h1 status | wait | mem
     h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
-    h1 canvas                  # every terminal, live; click one to type into it
+    h1 canvas                  # every terminal in one view: scroll from all to one, click to type
     h1 down                    # stop everything in this scope
 
     h1 bunker -- CMD...        # run a command walled off from the machine

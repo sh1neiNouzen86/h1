@@ -8,7 +8,7 @@ use crate::plan::{self, Plan};
 use crate::run::{Probed, Run};
 use crate::scope;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -253,6 +253,10 @@ impl Daemon {
         let since = body["since"].as_u64().unwrap_or(0);
         // A viewer that just typed asks for that one terminal alone.
         let only = body["only"].as_u64();
+        // A viewer names the terminals it can see: only those send a screen.
+        let want: Option<HashSet<u64>> = body["want"]
+            .as_array()
+            .map(|ids| ids.iter().filter_map(Value::as_u64).collect());
         let panes: Vec<Value> = self
             .mux
             .panes
@@ -265,7 +269,10 @@ impl Daemon {
                     "quiet": p.quiet().as_secs(), "age": p.started.elapsed().as_secs(),
                     "command": p.argv.first(), "tag": p.tag,
                 });
-                if screens && known.get(&p.id) != Some(&p.rev) {
+                if screens
+                    && want.as_ref().is_none_or(|w| w.contains(&p.id))
+                    && known.get(&p.id) != Some(&p.rev)
+                {
                     out["screen"] = json!(p.styled());
                 }
                 out
