@@ -16,6 +16,7 @@ pub struct Daemon {
     pub scope: PathBuf,
     /// `host:port` and token, asked of `h1 canvas --print`.
     address: Option<(String, String)>,
+    chat: crate::chat::Chat,
 }
 
 #[derive(Clone)]
@@ -88,6 +89,7 @@ pub struct State {
     pub panes: Vec<Pane>,
     pub plan: Option<Plan>,
     pub modules: Option<String>,
+    pub chat: crate::chat::Chat,
 }
 
 fn word(v: &Value) -> String {
@@ -175,6 +177,7 @@ impl Daemon {
             h1,
             scope,
             address: None,
+            chat: Default::default(),
         }
     }
 
@@ -294,6 +297,10 @@ impl Daemon {
             panes,
             plan: plan(&v["fronts"]),
             modules: crate::modules::read(&self.scope),
+            chat: {
+                self.chat.read(&self.scope);
+                self.chat.clone()
+            },
         })
     }
 }

@@ -1,6 +1,7 @@
 //! The H1 desktop app: the canvas and a chat-like view of the agents, with
 //! docked and floating panels. Native (GPUI); a client of the daemon.
 
+mod chat;
 mod daemon;
 mod modules;
 
@@ -8,9 +9,9 @@ use daemon::{Daemon, Pane, Plan, State};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, ElementId, FocusHandle, Font,
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PinchEvent, Pixels, Point, ScrollEvent, SharedString, Stateful, TextAlign, TextRun,
-    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div, fill,
-    font, point, prelude::*, px, quad, rgb, size,
+    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, TextAlign,
+    TextRun, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div,
+    fill, font, point, prelude::*, px, quad, rgb, size,
 };
 use gpui_platform::application;
 use std::cell::Cell;
@@ -82,6 +83,11 @@ struct View {
     /// Width of one cell per point of font size.
     cell: f32,
     draft: String,
+    /// Whose part of the conversation shows; empty is everyone's.
+    members: Vec<String>,
+    /// One member's terminal instead of the words.
+    terminal: bool,
+    talk: ScrollHandle,
     drag: Option<Drag>,
     canvas_at: Rc<Cell<Bounds<Pixels>>>,
     plan_size: Rc<Cell<(f32, f32)>>,
@@ -342,6 +348,7 @@ impl View {
                 panes: Vec::new(),
                 plan: None,
                 modules: None,
+                chat: Default::default(),
             },
             error: None,
             tab,
@@ -360,6 +367,9 @@ impl View {
             font_size: 12.0,
             cell,
             draft: String::new(),
+            members: Vec::new(),
+            terminal: false,
+            talk: ScrollHandle::new(),
             drag: None,
             canvas_at: Rc::default(),
             plan_size: Rc::default(),
@@ -370,6 +380,13 @@ impl View {
     fn apply(&mut self, result: Result<State, String>) {
         match result {
             Ok(state) => {
+                let behind = self.talk.offset().y + self.talk.max_offset().y;
+                let more = state.chat.entries.len() != self.state.chat.entries.len()
+                    || state.chat.entries.last().map(|e| e.at)
+                        != self.state.chat.entries.last().map(|e| e.at);
+                if more && behind <= px(40.0) {
+                    self.talk.scroll_to_bottom();
+                }
                 self.state = state;
                 self.error = None;
             }
@@ -651,9 +668,15 @@ impl View {
         if self.tab == Tab::Focus {
             match k.key.as_str() {
                 "enter" => {
-                    if let Some(name) = self.current().map(|p| p.name.clone()) {
-                        let draft = std::mem::take(&mut self.draft);
-                        self.send(&name, &draft, true);
+                    let known: Vec<String> =
+                        self.state.panes.iter().map(|p| p.name.clone()).collect();
+                    let (to, text) = chat::addressed(&self.draft, &self.members, &known);
+                    if !to.is_empty() {
+                        for name in to {
+                            self.send(&name, &text, true);
+                        }
+                        self.draft.clear();
+                        self.talk.scroll_to_bottom();
                     }
                 }
                 "backspace" => {
@@ -699,6 +722,11 @@ impl View {
             Selected::Nothing => None,
         };
         self.typing = key.clone().filter(|k| k != PLAN);
+        if let (Tab::Focus, Selected::Agent(name)) = (self.tab, &self.selected) {
+            self.members = vec![name.clone()];
+            self.terminal = false;
+            self.talk.scroll_to_bottom();
+        }
         if let (Tab::Canvas, Some(rect)) = (self.tab, key.and_then(|k| self.rect_of(&k))) {
             self.touched = true;
             self.show_rect(rect, 1.4);
@@ -712,7 +740,7 @@ impl View {
     fn side(&self, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (Tab::Canvas, "Canvas", "tab-canvas"),
-            (Tab::Focus, "Focus", "tab-focus"),
+            (Tab::Focus, "Chat", "tab-focus"),
             (Tab::Modules, "Modules", "tab-modules"),
         ];
         let tabs = tabs.map(|(tab, name, id)| {
@@ -808,15 +836,16 @@ impl View {
 
     fn top(&self, cx: &mut Context<Self>) -> AnyElement {
         let title = match (&self.selected, &self.state.plan) {
-            (Selected::Agent(name), _) => name.clone(),
+            (Selected::Agent(name), _) if self.tab == Tab::Canvas => name.clone(),
             (Selected::Section(i), Some(plan)) if *i < plan.sections.len() => {
                 plan.sections[*i].name.clone()
             }
             _ if self.tab == Tab::Modules => "Modules".to_owned(),
             (_, Some(plan)) if self.tab == Tab::Canvas => plan.name.clone(),
-            _ if self.tab == Tab::Focus => {
-                self.current().map_or_else(String::new, |p| p.name.clone())
+            _ if self.tab == Tab::Focus && self.members.is_empty() => {
+                "Conversation: everyone".to_owned()
             }
+            _ if self.tab == Tab::Focus => format!("Conversation: {}", self.members.join(", ")),
             _ => "Canvas".to_owned(),
         };
         let running = self.state.panes.iter().filter(|p| p.exit.is_none()).count();
@@ -1068,69 +1097,6 @@ impl View {
             .into_any_element()
     }
 
-    /// One agent, large, with a box to write to it: the chat apps' layout.
-    fn chat(&self) -> AnyElement {
-        let (font_size, cell) = (self.font_size, self.cell);
-        let shown = self
-            .current()
-            .map(|p| (p.clone(), self.shown(p), self.box_size(p)));
-        let name = self
-            .current()
-            .map_or("an agent".to_owned(), |p| p.name.clone());
-        let screen = canvas(
-            |_, _, _| {},
-            move |b, _, window, cx| {
-                let Some((pane, shown, (bw, bh))) = &shown else {
-                    return;
-                };
-                let (x, y) = x_y(b.origin);
-                let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                let z = ((w - 48.0) / bw).min((h - 24.0) / bh).clamp(0.1, 1.5);
-                let place = Bounds::new(
-                    point(px(x + (w - bw * z) / 2.0), px(y + h - bh * z - 8.0)),
-                    size(px(bw * z), px(bh * z)),
-                );
-                paint_terminal(window, cx, place, z, pane, *shown, false, font_size, cell);
-            },
-        )
-        .size_full();
-        let empty = self.draft.is_empty();
-        let composer = div()
-            .w_full()
-            .max_w(px(820.0))
-            .p_3()
-            .rounded_xl()
-            .bg(rgb(SURFACE))
-            .border_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .min_h(px(22.0))
-                    .text_color(rgb(if empty { MUTED } else { TEXT }))
-                    .child(if empty {
-                        format!("Message {name}")
-                    } else {
-                        format!("{}▏", self.draft)
-                    }),
-            )
-            .child(
-                div()
-                    .pt_2()
-                    .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
-                    .child("Enter sends it to the agent"),
-            );
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(screen))
-            .child(div().p_3().flex().justify_center().child(composer))
-            .into_any_element()
-    }
-
     fn panel(&self) -> AnyElement {
         let mut rows: Vec<(String, String)> = Vec::new();
         let mut title = "Details".to_owned();
@@ -1286,7 +1252,7 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = match self.tab {
             Tab::Canvas => self.board(cx),
-            Tab::Focus => self.chat(),
+            Tab::Focus => self.chat(cx),
             Tab::Modules => {
                 // Less the bars and panels around it.
                 let mut space = window.viewport_size();
@@ -1336,11 +1302,11 @@ fn main() {
         match (arg.as_str(), args.next()) {
             ("--scope", Some(dir)) => scope = PathBuf::from(dir),
             ("--h1", Some(path)) => h1 = path,
-            ("--view", Some(view)) if view == "focus" => tab = Tab::Focus,
+            ("--view", Some(view)) if view == "chat" || view == "focus" => tab = Tab::Focus,
             ("--view", Some(view)) if view == "modules" => tab = Tab::Modules,
             ("--view", Some(_)) => {}
             _ => {
-                eprintln!("usage: h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus|modules]");
+                eprintln!("usage: h1-app [--scope DIR] [--h1 PATH] [--view canvas|chat|modules]");
                 std::process::exit(2);
             }
         }

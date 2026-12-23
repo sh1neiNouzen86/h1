@@ -236,7 +236,9 @@ the file.
 
 `app/` is a native (GPUI) client of the daemon: the canvas, a chat-like view of
 one agent with a box to write to it, a details panel and settings. Pinch zooms the
-canvas. The Modules view draws `h1.modules.svg` from the scope and follows it as it
+canvas. Chat is one group conversation of the agents whose session folders `h1.chat.json`
+lists (`members`: `name`, `sessions`), shown unmasked; write to one with `@name` or pick
+several. The Modules view draws `h1.modules.svg` from the scope and follows it as it
 changes; `{{working:a,b}}` in the drawing turns on while terminal `a` or `b` is writing. It builds on
 its own, so the runtime needs no desktop libraries.
 
