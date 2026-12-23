@@ -290,6 +290,24 @@ Every unit is told the scope's plain variables, the names (never the values) of
 the secrets it was given, the forge account from `anchors` and the host's tool
 versions. pi units keep that and their brief in the system prompt.
 
+## Versions
+
+H1 snapshots the scope into a private git repository in its state folder,
+separate from any repository of yours. A version is taken when a pi unit
+finishes a turn, and again when a unit ends, done or lost. If nothing
+changed since the last version, no commit is made. Snapshots run on one
+writer thread, never on the daemon's loop, and `h1 down` waits for the
+queue to drain. A file holding a known secret value is left out.
+
+When a unit ends, its last screen is kept as a transcript under
+`refs/h1-transcripts/<unit>/<attempt>` in that repository, with known
+secret values masked. A replacement unit's brief carries what its
+predecessor changed, as a diff capped at 4000 characters.
+
+`h1 log [UNIT]` lists versions newest first, `h1 diff A B` shows what
+changed between two, `h1 restore` brings paths back, and `h1 fork` writes
+a version into a new folder as an alternative (`h1 forks` lists them).
+
 ## Secrets
 
 A plan's processes get no secret variable unless their block asks for it with
