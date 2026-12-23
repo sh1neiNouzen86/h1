@@ -4,6 +4,7 @@ use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
+use h1::versions::{GitVersions, VersionId, Versions, Who};
 use h1::{bunker, daemon, logs, scope, sessions, signin, tracker};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -194,6 +195,23 @@ enum Cmd {
         #[command(subcommand)]
         command: EditorCmd,
     },
+    /// Versions snapshotted from this scope, newest first
+    Log {
+        /// Only this unit, as NAME or NAME/ATTEMPT
+        unit: Option<String>,
+    },
+    /// What changed between two versions
+    Diff { a: String, b: String },
+    /// Bring paths back from a version (no paths: the whole scope)
+    Restore {
+        id: String,
+        #[arg(last = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Write a version into a new empty folder, as an alternative
+    Fork { id: String, dir: PathBuf },
+    /// The alternatives forked from this scope
+    Forks,
     #[command(hide = true)]
     Daemon,
     #[command(name = "__bunker", hide = true)]
@@ -750,6 +768,37 @@ fn install_nvim(dir: Option<PathBuf>, force: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn version_store(scope: &Path) -> Result<GitVersions, String> {
+    let spec = env::Spec::for_scope(scope)?;
+    let resolved = env::resolve(env::Request {
+        scope,
+        process: &process_vars(),
+        spec: &spec,
+        probe: false,
+    });
+    GitVersions::open_for(scope, resolved.secret_values())
+}
+
+fn version_time(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z",
+        tod / 3600,
+        tod % 3600 / 60,
+        tod % 60
+    )
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let scope = scope::find(&here());
     match cli.command {
@@ -843,6 +892,71 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 return Err("the secret store is not for units".into());
             }
             secret_command(command)?;
+        }
+        Cmd::Log { unit } => {
+            let filter = match unit.as_deref() {
+                None => Who::new("", 0),
+                Some(unit) => match unit.rsplit_once('/') {
+                    Some((name, attempt)) if attempt.parse::<u32>().is_ok() => {
+                        Who::new(name, attempt.parse().unwrap())
+                    }
+                    _ => Who::new(unit, 0),
+                },
+            };
+            let versions = version_store(&scope)?.log(&filter)?;
+            if versions.is_empty() {
+                println!("no versions yet");
+            }
+            for version in versions {
+                println!(
+                    "{}  {}  {}/{}  {}",
+                    version.id,
+                    version_time(version.time),
+                    version.who.unit,
+                    version.who.attempt,
+                    version.why
+                );
+            }
+        }
+        Cmd::Diff { a, b } => {
+            let diff = version_store(&scope)?.diff(&VersionId(a), &VersionId(b))?;
+            if diff.is_empty() {
+                println!("no difference");
+            } else {
+                print!("{diff}");
+            }
+        }
+        Cmd::Restore { id, paths } => {
+            if std::env::var_os("H1_UNIT").is_some() {
+                return Err("restore is not allowed from a unit".into());
+            }
+            let paths: Vec<PathBuf> = paths
+                .iter()
+                .map(|path| std::path::absolute(path).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?;
+            version_store(&scope)?.restore(&VersionId(id.clone()), &paths)?;
+            println!("restored from {id}");
+        }
+        Cmd::Fork { id, dir } => {
+            if std::env::var_os("H1_UNIT").is_some() {
+                return Err("fork is not allowed from a unit".into());
+            }
+            let fork = version_store(&scope)?.fork(&VersionId(id), &dir)?;
+            println!("forked {} into {}", fork.origin, fork.dir.display());
+        }
+        Cmd::Forks => {
+            let forks = version_store(&scope)?.forks();
+            if forks.is_empty() {
+                println!("no forks yet");
+            }
+            for fork in forks {
+                println!(
+                    "{}  from {}  latest {}",
+                    fork.dir.display(),
+                    fork.origin,
+                    fork.latest
+                );
+            }
         }
         Cmd::Up { file, vars } => {
             let mut plan = build(&scope, &file, vars)?;
