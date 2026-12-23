@@ -235,11 +235,13 @@ the file.
 ## The desktop app
 
 `app/` is a native (GPUI) client of the daemon: the canvas, a chat-like view of
-one agent with a box to write to it, a details panel and settings. It builds on
+one agent with a box to write to it, a details panel and settings. Pinch zooms the
+canvas. The Modules view draws `h1.modules.json` from the scope (rows of blocks with
+`name`, `percent`, `line` and the terminals in `jobs`) and follows it as it changes. It builds on
 its own, so the runtime needs no desktop libraries.
 
     cargo build --release --manifest-path app/Cargo.toml
-    h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus]
+    h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus|modules]
 
 ## What happens to a unit
 

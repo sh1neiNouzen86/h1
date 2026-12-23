@@ -87,6 +87,7 @@ pub struct State {
     pub scope: String,
     pub panes: Vec<Pane>,
     pub plan: Option<Plan>,
+    pub modules: Option<crate::modules::Modules>,
 }
 
 fn word(v: &Value) -> String {
@@ -292,6 +293,7 @@ impl Daemon {
             scope: word(&v["scope"]),
             panes,
             plan: plan(&v["fronts"]),
+            modules: crate::modules::read(&self.scope),
         })
     }
 }

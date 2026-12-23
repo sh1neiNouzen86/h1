@@ -2,14 +2,15 @@
 //! docked and floating panels. Native (GPUI); a client of the daemon.
 
 mod daemon;
+mod modules;
 
 use daemon::{Daemon, Pane, Plan, State};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, ElementId, FocusHandle, Font,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, SharedString, Stateful, TextAlign, TextRun, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowOptions, canvas, div, fill, font, point, prelude::*, px,
-    quad, rgb, size,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, Pixels, Point, ScrollEvent, SharedString, Stateful, TextAlign, TextRun,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div, fill,
+    font, point, prelude::*, px, quad, rgb, size,
 };
 use gpui_platform::application;
 use std::cell::Cell;
@@ -42,6 +43,7 @@ const PLAN: &str = "\0plan";
 enum Tab {
     Canvas,
     Focus,
+    Modules,
 }
 
 #[derive(Clone, PartialEq)]
@@ -339,6 +341,7 @@ impl View {
                 scope: String::new(),
                 panes: Vec::new(),
                 plan: None,
+                modules: None,
             },
             error: None,
             tab,
@@ -349,7 +352,8 @@ impl View {
             moved: HashSet::new(),
             selected: Selected::Nothing,
             typing: None,
-            sidebar: true,
+            // The diagram gets the whole window when it is opened on its own.
+            sidebar: tab != Tab::Modules,
             details: false,
             settings: false,
             dots: true,
@@ -540,6 +544,13 @@ impl View {
         cx.notify();
     }
 
+    /// Two fingers on the trackpad: zoom about the point between them.
+    fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.local(e.position);
+        self.zoom_at(at, (1.0 + e.delta).max(0.5));
+        cx.notify();
+    }
+
     fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.settings = false;
@@ -621,6 +632,7 @@ impl View {
             match k.key.as_str() {
                 "1" => self.tab = Tab::Canvas,
                 "2" => self.tab = Tab::Focus,
+                "3" => self.tab = Tab::Modules,
                 "b" => self.sidebar = !self.sidebar,
                 "i" => self.details = !self.details,
                 "," => self.settings = !self.settings,
@@ -631,7 +643,7 @@ impl View {
                 }
                 _ => {}
             }
-            if matches!(k.key.as_str(), "1" | "2" | "b" | "i" | "," | "v") {
+            if matches!(k.key.as_str(), "1" | "2" | "3" | "b" | "i" | "," | "v") {
                 cx.notify();
                 return;
             }
@@ -701,6 +713,7 @@ impl View {
         let tabs = [
             (Tab::Canvas, "Canvas", "tab-canvas"),
             (Tab::Focus, "Focus", "tab-focus"),
+            (Tab::Modules, "Modules", "tab-modules"),
         ];
         let tabs = tabs.map(|(tab, name, id)| {
             button(id, name, self.tab == tab)
@@ -799,6 +812,7 @@ impl View {
             (Selected::Section(i), Some(plan)) if *i < plan.sections.len() => {
                 plan.sections[*i].name.clone()
             }
+            _ if self.tab == Tab::Modules => "Modules".to_owned(),
             (_, Some(plan)) if self.tab == Tab::Canvas => plan.name.clone(),
             _ if self.tab == Tab::Focus => {
                 self.current().map_or_else(String::new, |p| p.name.clone())
@@ -1016,36 +1030,22 @@ impl View {
             },
         )
         .size_full();
-        let zoom_button = |id: &'static str, label: String| button(id, label, false);
+        // Pinching zooms; these only say how far and go back to seeing it all.
         let controls = div()
             .absolute()
             .left_3()
             .bottom_3()
             .flex()
+            .items_center()
             .gap_1()
             .p_1()
             .rounded_lg()
             .bg(rgb(SIDE))
             .border_1()
             .border_color(rgb(LINE))
+            .child(div().px_2().child(format!("{}%", (z * 100.0).round())))
             .child(
-                zoom_button("zoom-out", "−".into()).on_click(cx.listener(|v, _, _, cx| {
-                    v.zoom_at((400.0, 300.0), 1.0 / 1.2);
-                    cx.notify();
-                })),
-            )
-            .child(zoom_button(
-                "zoom-level",
-                format!("{}%", (z * 100.0).round()),
-            ))
-            .child(
-                zoom_button("zoom-in", "+".into()).on_click(cx.listener(|v, _, _, cx| {
-                    v.zoom_at((400.0, 300.0), 1.2);
-                    cx.notify();
-                })),
-            )
-            .child(
-                zoom_button("zoom-fit", "Fit".into()).on_click(cx.listener(|v, _, _, cx| {
+                button("zoom-fit", "Fit", false).on_click(cx.listener(|v, _, _, cx| {
                     v.touched = false;
                     v.fit();
                     cx.notify();
@@ -1058,6 +1058,7 @@ impl View {
             .relative()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::wheel))
+            .on_pinch(cx.listener(Self::pinch))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::pull))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
@@ -1286,6 +1287,7 @@ impl Render for View {
         let main = match self.tab {
             Tab::Canvas => self.board(cx),
             Tab::Focus => self.chat(),
+            Tab::Modules => modules::view(self.state.modules.as_ref(), &self.state.panes),
         };
         div()
             .size_full()
@@ -1328,9 +1330,10 @@ fn main() {
             ("--scope", Some(dir)) => scope = PathBuf::from(dir),
             ("--h1", Some(path)) => h1 = path,
             ("--view", Some(view)) if view == "focus" => tab = Tab::Focus,
+            ("--view", Some(view)) if view == "modules" => tab = Tab::Modules,
             ("--view", Some(_)) => {}
             _ => {
-                eprintln!("usage: h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus]");
+                eprintln!("usage: h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus|modules]");
                 std::process::exit(2);
             }
         }
