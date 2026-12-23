@@ -76,7 +76,8 @@ impl Store {
     }
 
     /// The store's folders, closed to other users, and the agent's settings:
-    /// no offer to save the passphrase in a keyring, and a short memory.
+    /// no offer to save the passphrase in a keyring, a short memory, and ten
+    /// minutes to type it (pinentry's own limit is one).
     fn prepare(&self) -> Result<(), String> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let failed = |e: std::io::Error| format!("{}: {e}", self.dir.display());
@@ -91,7 +92,7 @@ impl Store {
         }
         write_private(
             &self.keys().join("gpg-agent.conf"),
-            b"no-allow-external-cache\ndefault-cache-ttl 30\nmax-cache-ttl 60\n",
+            b"no-allow-external-cache\ndefault-cache-ttl 30\nmax-cache-ttl 60\npinentry-timeout 600\n",
         )
         .map_err(failed)
     }
@@ -119,7 +120,7 @@ impl Store {
             .map_err(missing)?;
         self.lock();
         if !status.success() || !self.ready() {
-            return Err("gpg made no key".into());
+            return Err("gpg made no key; run `h1 secret init` again".into());
         }
         Ok(())
     }

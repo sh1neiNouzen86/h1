@@ -248,7 +248,8 @@ are readable on disk.
 A plan gets a stored secret the same way as any other: `secrets = ["NAME"]`.
 `h1 up` then asks for the passphrase, reads only the names the plan lists, and
 ends the store's gpg-agent, so nothing that starts afterwards can use what you
-typed. gpg is told never to save the passphrase in a keyring. `h1 env` and `h1
+typed. gpg is told never to save the passphrase in a keyring, and its dialog
+waits ten minutes, not pinentry's usual one. `h1 env` and `h1
 plan` show stored names without opening the store, and `h1 run` hands out none.
 A variable already set in the environment wins over the store.
 
