@@ -102,6 +102,7 @@ pub struct Finished {
 }
 
 pub struct Units {
+    pub versions: Option<crate::versions::Writer>,
     pub list: Vec<Unit>,
     pub finished: Vec<Finished>,
     pub endpoint: Option<std::sync::Arc<crate::endpoint::Endpoint>>,
@@ -256,6 +257,7 @@ impl Units {
             house_probes: Vec::new(),
             next_spawn: now,
             complete: false,
+            versions: None,
         }
     }
 
@@ -310,6 +312,7 @@ impl Units {
                 String::new(),
             ),
             "idle" => {
+                if let Some(w) = &self.versions { w.snapshot(crate::versions::Who::new(&u.name, u.attempt), crate::versions::Paths::All, "turn"); }
                 let doing = if text.is_empty() {
                     kind.into()
                 } else {
@@ -895,6 +898,7 @@ impl Units {
     fn finish(&mut self, i: usize) {
         let u = &mut self.list[i];
         let label = format!("{}.{}", u.name, u.attempt);
+        if let Some(w) = &self.versions { w.snapshot(crate::versions::Who::new(&u.name, u.attempt), crate::versions::Paths::All, "end"); }
         // Replaced, finished or failed: the copied sign-in goes now.
         let _ = std::fs::remove_dir_all(signin_root(&self.dir).join(&label));
         u.signin_keys.clear();
