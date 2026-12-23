@@ -17,3 +17,24 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: terraform/h1-host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.5
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+      # The boot script must render and be valid shell.
+      - run: |
+          echo 'templatefile("user-data.sh.tftpl", {git_ref = "main", h1_user = "ec2-user"})' |
+            terraform console | sed '1d;$d' > /tmp/user-data.sh
+          grep -q 'cargo build' /tmp/user-data.sh
+          bash -n /tmp/user-data.sh
