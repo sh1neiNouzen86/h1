@@ -269,6 +269,90 @@ fn units_are_replaced_until_the_objective_is_met() {
     mux.kill_all();
 }
 
+/// A stalled unit whose terminal ignores SIGTERM/SIGHUP: the replacement
+/// waits for the old pane to actually die instead of being refused as a
+/// duplicate name (which counted a try and a house death, forever).
+#[test]
+fn replacement_waits_for_a_stubborn_terminal_to_die() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-stubborn");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent = "trap '' TERM HUP\nif [ ! -e tried ]; then touch tried; echo thinking; sleep 60; fi\necho ok > out; echo wrote; sleep 60\n";
+    std::fs::write(dir.join("agent.sh"), agent).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "stubborn" { run = ["sh", "agent.sh"] }
+        production "u" {
+          houses = ["stubborn"]
+          units = 1
+          brief = "write out"
+          done = "file:out"
+          stall = "3s"
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    let end = Instant::now() + secs(30);
+    while !run.units.finished() {
+        assert!(
+            Instant::now() < end,
+            "not finished: {:#?}",
+            mux.bus.since(0).events
+        );
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    let log: Vec<String> = mux
+        .bus
+        .since(0)
+        .events
+        .iter()
+        .map(|e| format!("{} {} {}", e.kind, e.pane, e.detail))
+        .collect();
+    assert_eq!(run.units.list[0].state, State::Done, "{log:#?}");
+    assert_eq!(run.units.list[0].attempt, 2, "{log:#?}");
+    assert!(
+        !log.iter().any(|l| l.contains("already running")),
+        "{log:#?}"
+    );
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("kia u-1")).count(),
+        1,
+        "{log:#?}"
+    );
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("spawned u-1")).count(),
+        2,
+        "{log:#?}"
+    );
+    mux.kill_all();
+}
+
 #[test]
 fn usage_records_keep_the_unknown_and_drop_the_expired() {
     use h1::tracker::{parse_agy, parse_report, seconds};

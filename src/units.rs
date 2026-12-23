@@ -1161,6 +1161,17 @@ impl Units {
                         }
                         continue;
                     }
+                    // The old terminal may still be dying (it ignored the
+                    // polite signal; mux forces it after the grace). Wait
+                    // for it: spawning now would be refused as a duplicate
+                    // name and wrongly count a try and a house death.
+                    if mux
+                        .panes
+                        .iter()
+                        .any(|p| p.name == self.list[i].name && p.alive())
+                    {
+                        continue;
+                    }
                     if now < self.next_spawn {
                         continue;
                     }
