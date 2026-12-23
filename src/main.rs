@@ -458,6 +458,14 @@ fn print_env(r: &Resolved, declared: bool) {
     }
 }
 
+/// Pack finished runs still waiting, then hand `command` back.
+fn packed<T>(command: T) -> T {
+    if std::env::var_os("H1_UNIT").is_none() {
+        logs::pack_pending();
+    }
+    command
+}
+
 fn client(scope: &Path) -> Result<Client, String> {
     if let Some(c) = Client::find(scope) {
         return Ok(c);
@@ -663,7 +671,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             println!("{:<16} {:>12.1}", "TOTAL", mib(&m["total_kib"]));
         }
-        Cmd::Logs { command } => match command {
+        // A daemon that stopped by itself leaves its last run to be packed.
+        Cmd::Logs { command } => match packed(command) {
             None => {
                 for run in logs::list()? {
                     println!(

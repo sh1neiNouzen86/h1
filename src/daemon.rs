@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server};
@@ -53,7 +53,15 @@ struct Daemon {
     acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
     recall: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::recall::Recall>>>>,
     indexer: Option<std::sync::mpsc::Sender<crate::units::Finished>>,
+    /// Finished units handed to the indexer and not yet dealt with.
+    indexing: Arc<AtomicUsize>,
+    /// When something last ran or somebody last asked.
+    quiet: Instant,
 }
+
+/// Requests being answered now, and whether any came since the last look.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static ASKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -316,6 +324,7 @@ impl Daemon {
             let recall = self.recall.clone();
             let queue = self.queue.clone();
             let dir = scope::state_dir(&self.scope).join("recall");
+            let pending = self.indexing.clone();
             std::thread::spawn(move || {
                 // An earlier plan's indexer may hold the store until its last unit is in.
                 let mut opened = crate::recall::Recall::open(&dir, embedder.clone());
@@ -342,10 +351,14 @@ impl Daemon {
                                 let outcome = opened.index(&unit.label, &text, &secrets);
                                 let _ = queue.send(Msg::Indexed(unit.label, outcome));
                             }
+                            pending.fetch_sub(1, Ordering::SeqCst);
                         }
                     }
                     Err(e) => {
                         let _ = queue.send(Msg::Indexed(String::new(), Err(e)));
+                        for _ in finished {
+                            pending.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
                 }
             });
@@ -523,6 +536,15 @@ impl Daemon {
         }
     }
 
+    /// Something of H1 is running or still to run, or someone is looking.
+    fn busy(&self) -> bool {
+        ASKED.swap(false, Ordering::SeqCst)
+            || OPEN.load(Ordering::SeqCst) > 0
+            || self.indexing.load(Ordering::SeqCst) > 0
+            || self.run.as_ref().is_some_and(Run::active)
+            || self.mux.panes.iter().any(|p| p.alive())
+    }
+
     fn run(mut self, queue: Receiver<Msg>) -> (PathBuf, Vec<String>) {
         let mut next = Instant::now();
         loop {
@@ -557,13 +579,24 @@ impl Daemon {
                     let finished = std::mem::take(&mut run.units.finished);
                     if let Some(indexer) = &self.indexer {
                         for unit in finished {
-                            let _ = indexer.send(unit);
+                            self.indexing.fetch_add(1, Ordering::SeqCst);
+                            if indexer.send(unit).is_err() {
+                                self.indexing.fetch_sub(1, Ordering::SeqCst);
+                            }
                         }
                     }
                 }
                 self.mux.tick();
                 if self.stopping.is_none() {
                     self.remember();
+                    if let Some(limit) = crate::scope::idle_limit() {
+                        if self.busy() {
+                            self.quiet = Instant::now();
+                        } else if self.quiet.elapsed() >= limit {
+                            self.mux.event("idle_stop", "", "nothing is running");
+                            self.stop();
+                        }
+                    }
                 }
                 if let Some(deadline) = self.stopping
                     && (Instant::now() > deadline || self.mux.panes.iter().all(|p| !p.alive()))
@@ -949,6 +982,8 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         acp,
         recall: Arc::new(std::sync::Mutex::new(None)),
         indexer: None,
+        indexing: Arc::default(),
+        quiet: Instant::now(),
     };
     daemon.mux.bus.hide(daemon.secrets());
     daemon.recover(recovered.state);
@@ -980,7 +1015,10 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
                     recall.clone(),
                 );
                 std::thread::spawn(move || {
-                    answer(req, &token, &queue, &bus, &endpoint, &events, &recall)
+                    OPEN.fetch_add(1, Ordering::SeqCst);
+                    ASKED.store(true, Ordering::SeqCst);
+                    answer(req, &token, &queue, &bus, &endpoint, &events, &recall);
+                    OPEN.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });

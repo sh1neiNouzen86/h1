@@ -1,6 +1,7 @@
 //! Which scope a command belongs to, and where that scope keeps its state.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// `H1_SCOPE`, then the parent agent's scope, then the git top level, then the
 /// current folder.
@@ -28,6 +29,16 @@ pub fn home() -> PathBuf {
         .or_else(|| var("HOME").map(|p| p.join(".local/state/h1")))
         // A caller with no HOME still gets the same folder as everyone else.
         .unwrap_or_else(|| PathBuf::from(crate::env::account().0).join(".local/state/h1"))
+}
+
+/// How long H1's own background processes stay with nothing running before
+/// they stop: `H1_IDLE` in seconds, a minute unless set, 0 to stay for good.
+pub fn idle_limit() -> Option<Duration> {
+    let seconds = std::env::var("H1_IDLE")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(60);
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 /// FNV-1a: a short name that stays the same from one build to the next.

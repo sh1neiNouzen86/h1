@@ -173,6 +173,27 @@ the old count is dropped.
 
 These commands are refused inside a unit. Plans do not act on the numbers yet.
 
+## When H1 runs in the background
+
+H1 starts its processes when a command needs them and stops them when there is
+nothing left to do. Nothing starts at login.
+
+The daemon of a folder stays while any of these holds:
+
+- a `h1 run` command is still running
+- a plan has a service up, or a unit working or still to come
+- finished work is still being indexed for `h1 find`
+- someone is looking: an open canvas, `h1 events -f`, `h1 wait`, or any command
+
+After a minute with none of these it stops by itself, as `h1 down` would, and
+records `idle_stop`. `h1 status` then says nothing is running; `h1 logs` still
+has the run. The usage tracker stops after a minute without a request, and the
+next `h1 usage` starts it with the same numbers.
+
+`H1_IDLE` changes the minute (in seconds); `H1_IDLE=0` keeps them until `h1
+down` and `h1 tracker stop`. A daemon that crashes is different: the next command
+starts it again and resumes its plan.
+
 ## What happens to a unit
 
 | Seen | Then |

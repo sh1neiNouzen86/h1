@@ -208,6 +208,8 @@ struct Tracker {
     asking: Mutex<()>,
     saved: PathBuf,
     socket: PathBuf,
+    /// Requests being answered now, and when the last one ended.
+    seen: Mutex<(usize, Instant)>,
 }
 
 impl Tracker {
@@ -318,8 +320,8 @@ fn lock_file(home: &Path) -> Result<File, String> {
 /// Serve this home's numbers until told to stop. Returns at once if another
 /// tracker already does.
 pub fn serve(home: &Path) -> Result<(), String> {
-    let lock = lock_file(home)?;
-    if lock.try_lock().is_err() {
+    let held = lock_file(home)?;
+    if held.try_lock().is_err() {
         return Ok(());
     }
     let socket = home.join("tracker.sock");
@@ -342,10 +344,30 @@ pub fn serve(home: &Path) -> Result<(), String> {
         asking: Mutex::new(()),
         saved,
         socket: socket.clone(),
+        seen: Mutex::new((0, Instant::now())),
     });
-    for stream in listener.incoming().flatten() {
+    if let Some(limit) = crate::scope::idle_limit() {
         let tracker = tracker.clone();
-        std::thread::spawn(move || tracker.answer(stream));
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let seen = lock(&tracker.seen);
+                if seen.0 == 0 && seen.1.elapsed() >= limit {
+                    // Gone from the path first: the next command starts another.
+                    let _ = fs::remove_file(&tracker.socket);
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+    for stream in listener.incoming().flatten() {
+        lock(&tracker.seen).0 += 1;
+        let tracker = tracker.clone();
+        std::thread::spawn(move || {
+            tracker.answer(stream);
+            let mut seen = lock(&tracker.seen);
+            *seen = (seen.0 - 1, Instant::now());
+        });
     }
     Ok(())
 }
@@ -407,7 +429,11 @@ pub fn ask(home: &Path, request: &Value) -> Result<Value, String> {
     let mut started: Option<Instant> = None;
     loop {
         match UnixStream::connect(&socket) {
-            Ok(stream) => return exchange(stream, request),
+            Ok(stream) => match exchange(stream, request) {
+                // It went idle just as we arrived: the next one answers.
+                Err(_) if !socket.exists() && Instant::now() <= end => {}
+                done => return done,
+            },
             Err(e) if Instant::now() > end => {
                 return Err(format!("tracker: {}: {e}", socket.display()));
             }
