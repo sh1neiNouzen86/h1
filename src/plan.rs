@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const MAX_UNITS: u32 = 200;
+pub(crate) const MAX_UNITS: u32 = 200;
 
 fn default_spin() -> u32 {
     8
@@ -42,6 +42,12 @@ pub struct Service {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Decide {
+    pub house: String,
+    pub question: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Agent {
     /// The ladder: first choice first.
     pub houses: Vec<String>,
@@ -61,6 +67,9 @@ pub struct Agent {
     /// Tokens one unit may use before it is replaced.
     pub budget: Option<u64>,
     pub respawn: u32,
+    /// Ask a model in this house whether to spawn one more unit.
+    #[serde(default)]
+    pub decide: Option<Decide>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -847,9 +856,31 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 let ladder = f
                     .take("houses", "a list of strings", &mut problems, strings)
                     .unwrap_or_default();
+                let has_units = f.left.contains_key("units");
                 let units = f
                     .take("units", "a number", &mut problems, number)
                     .unwrap_or(1);
+                let decide_map = f.take(
+                    "decide",
+                    "a map with house and question",
+                    &mut problems,
+                    pairs,
+                );
+                let decide = decide_map.map(|m| Decide {
+                    house: m.get("house").cloned().unwrap_or_default(),
+                    question: m
+                        .get("question")
+                        .cloned()
+                        .unwrap_or_else(|| "Spawn more?".into()),
+                });
+                if let Some(d) = &decide {
+                    if has_units {
+                        problems.push(format!("{what}: give it `units` or `decide`, not both"));
+                    }
+                    if d.house.is_empty() || !houses.iter().any(|x| x.name == d.house) {
+                        problems.push(format!("{what}: decide: no house \"{}\"", d.house));
+                    }
+                }
                 let queue = f.take("queue", "a number", &mut problems, number);
                 let brief = f
                     .take("brief", "a string", &mut problems, string)
@@ -898,7 +929,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 let checked = done.is_some();
                 Kind::Agent(Agent {
                     houses: ladder,
-                    units,
+                    units: if decide.is_some() { 1 } else { units },
                     queue: queue.unwrap_or_else(default_queue),
                     brief,
                     done,
@@ -908,6 +939,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     budget,
                     // With a check, units keep coming until it passes, up to a safety cap.
                     respawn: respawn.unwrap_or(if checked { 20 } else { 2 }),
+                    decide,
                 })
             }
             _ => {
