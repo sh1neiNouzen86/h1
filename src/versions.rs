@@ -757,6 +757,7 @@ fn refuse_unit() -> Result<(), String> {
 /// One writer thread: snapshots never run on the daemon's loop.
 pub struct Writer {
     tx: mpsc::Sender<Job>,
+    store: Arc<GitVersions>,
 }
 
 enum Job {
@@ -772,6 +773,7 @@ enum Job {
 
 impl Writer {
     pub fn start(store: Arc<GitVersions>) -> Writer {
+        let kept = Arc::clone(&store);
         let (tx, rx) = mpsc::channel::<Job>();
         std::thread::spawn(move || {
             while let Ok(job) = rx.recv() {
@@ -791,7 +793,7 @@ impl Writer {
                 }
             }
         });
-        Writer { tx }
+        Writer { tx, store: kept }
     }
 
     pub fn snapshot(&self, who: Who, paths: Paths, why: &str) {
@@ -811,6 +813,34 @@ impl Writer {
 
     pub fn transcript(&self, who: Who, text: String) {
         let _ = self.tx.send(Job::Transcript(who, text));
+    }
+
+    /// What the previous attempt at this post changed, capped for a brief.
+    pub fn predecessor_diff(&self, name: &str, attempt: u32) -> Option<String> {
+        if attempt <= 1 {
+            return None;
+        }
+        self.flush();
+        let versions = self.store.log(&Who::new(name, attempt - 1)).ok()?;
+        let newest = versions.first()?;
+        let oldest = versions.last()?;
+        // No parent: the predecessor made the first version, diff from empty.
+        let from = oldest.parent.clone().unwrap_or_else(|| {
+            VersionId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into())
+        });
+        let diff = self.store.diff(&from, &newest.id).ok()?;
+        if diff.trim().is_empty() {
+            return None;
+        }
+        const CAP: usize = 4000;
+        if diff.len() <= CAP {
+            return Some(diff);
+        }
+        let mut cut = CAP;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        Some(format!("{}\n[diff truncated]", &diff[..cut]))
     }
 
     /// Wait until everything queued so far is written.

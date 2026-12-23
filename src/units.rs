@@ -481,6 +481,13 @@ impl Units {
                  folder before you redo anything.",
                 u.note
             ));
+            if let Some(diff) = self
+                .versions
+                .as_ref()
+                .and_then(|w| w.predecessor_diff(&u.name, u.attempt))
+            {
+                text.push_str(&format!("\nWhat that unit changed:\n{diff}"));
+            }
         }
         if !u.unsure.is_empty() {
             text.push_str(&format!(
@@ -898,7 +905,16 @@ impl Units {
     fn finish(&mut self, i: usize) {
         let u = &mut self.list[i];
         let label = format!("{}.{}", u.name, u.attempt);
-        if let Some(w) = &self.versions { w.snapshot(crate::versions::Who::new(&u.name, u.attempt), crate::versions::Paths::All, "end"); }
+        if let Some(w) = &self.versions {
+            let who = crate::versions::Who::new(&u.name, u.attempt);
+            w.snapshot(who.clone(), crate::versions::Paths::All, "end");
+            let screen = self.dir.join(&label).join("screen.txt");
+            if let Ok(text) = std::fs::read_to_string(&screen)
+                && !text.trim().is_empty()
+            {
+                w.transcript(who, text);
+            }
+        }
         // Replaced, finished or failed: the copied sign-in goes now.
         let _ = std::fs::remove_dir_all(signin_root(&self.dir).join(&label));
         u.signin_keys.clear();
