@@ -33,6 +33,19 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Read a project and print an h1.bp with tools and required variables
+    Init {
+        /// Target directory (default: current)
+        dir: Option<PathBuf>,
+        /// Write to DIR/h1.bp only if it does not exist
+        #[arg(long)]
+        write: bool,
+    },
+    /// Check what is missing for this scope: tools, variables, git, landlock, user namespaces
+    Doctor {
+        /// Target directory (default: current)
+        dir: Option<PathBuf>,
+    },
     /// Check a battle plan and show the production build, without starting it
     Plan {
         file: PathBuf,
@@ -502,6 +515,17 @@ fn open_browser(url: &str) -> Result<(), String> {
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let scope = scope::find(&here());
     match cli.command {
+        Cmd::Init { dir, write } => {
+            let dir = dir.unwrap_or_else(here);
+            let out = h1::init::cmd_init(&dir, write)?;
+            println!("{out}");
+        }
+        Cmd::Doctor { dir } => {
+            let dir = dir.unwrap_or_else(here);
+            if !h1::init::cmd_doctor(&dir)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::Env {
             command: None,
             declared,

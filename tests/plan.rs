@@ -272,3 +272,26 @@ fn a_secret_reaches_only_what_lists_it() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn init_names_cargo_and_required_variable_without_values() {
+    let dir = std::env::temp_dir().join(format!("h1-init-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nrust-version = \"1.92\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(".env.example"),
+        "EXAMPLE_TOKEN=do-not-print-this\n",
+    )
+    .unwrap();
+    let plan = h1::init::cmd_init(&dir, false).unwrap();
+    bp::parse(&plan).unwrap();
+    assert!(plan.contains("cargo>=1.92"), "{plan}");
+    assert!(plan.contains("EXAMPLE_TOKEN"), "{plan}");
+    assert!(!plan.contains("do-not-print-this"), "{plan}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
