@@ -35,6 +35,10 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
     h1 canvas                  # every terminal on one free canvas: see below
     h1 down                    # stop everything in this scope
+    h1 log [UNIT]              # versions snapshotted from this scope
+    h1 diff A B                # what changed between two versions
+    h1 restore ID [-- PATH...]  # bring paths back from a version
+    h1 fork ID DIR | forks     # write a version out as an alternative
 
     h1 secret init             # make the store; gpg asks you for a passphrase
     h1 secret set NAME         # type the value (hidden), or pipe it in
