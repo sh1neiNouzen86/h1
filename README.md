@@ -43,6 +43,8 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 bunker -- CMD...        # run a command walled off from the machine
     h1 bunker check            # try each attack, inside and out
 
+    h1 editor nvim             # install Neovim .bp syntax, ftdetect and ftplugin
+
     h1 note "done X; next Y"   # from inside a unit: for whoever continues the job
     h1 usage                   # what is left of each service's limits
     h1 usage --json
@@ -337,6 +339,16 @@ posts `{model, input}` and expects `data` items with `index` and
 `embedding`, each vector exactly `dim` long. Only plain `http://` is
 supported and no auth header is sent, so keep the embedder local or on a
 trusted network.
+
+## Editors
+
+`h1 editor nvim [--dir DIR] [--force]` installs filetype detection, syntax
+highlighting and `commentstring` for `.bp` files under `DIR` (default
+`${XDG_CONFIG_HOME:-$HOME/.config}/nvim`), creating missing folders and
+printing each path as `written`, `unchanged` or `kept`. Existing files that
+differ are kept unless `--force` is given. Only `.bp` files whose first
+non-blank, non-comment line starts with `battleplan ` take the `battleplan`
+filetype; Android Blueprint files stay `bp`. Refused inside a unit.
 
 ## Limits
 

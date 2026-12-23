@@ -173,6 +173,11 @@ enum Cmd {
         #[arg(last = true, required_unless_present = "action")]
         command: Vec<String>,
     },
+    /// Install editor support for .bp battle plans
+    Editor {
+        #[command(subcommand)]
+        command: EditorCmd,
+    },
     #[command(hide = true)]
     Daemon,
     #[command(name = "__bunker", hide = true)]
@@ -252,6 +257,19 @@ enum EnvCmd {
     Check,
     /// Compare a snapshot with another one, or with the environment now
     Diff { old: PathBuf, new: Option<PathBuf> },
+}
+
+#[derive(Subcommand)]
+enum EditorCmd {
+    /// Install Neovim filetype detection, syntax highlighting and ftplugin
+    Nvim {
+        /// Target Neovim config folder (default: ${XDG_CONFIG_HOME:-$HOME/.config}/nvim)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Overwrite existing files that differ
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -660,6 +678,62 @@ fn open_browser(url: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot open a browser ({e}); use: {url}"))
 }
 
+const NVIM_FILES: &[(&str, &str)] = &[
+    (
+        "ftdetect/bp.lua",
+        include_str!("../editors/nvim/ftdetect/bp.lua"),
+    ),
+    (
+        "syntax/battleplan.vim",
+        include_str!("../editors/nvim/syntax/battleplan.vim"),
+    ),
+    (
+        "ftplugin/battleplan.vim",
+        include_str!("../editors/nvim/ftplugin/battleplan.vim"),
+    ),
+];
+
+fn default_nvim_dir() -> Result<PathBuf, String> {
+    let var = |n: &str| {
+        std::env::var_os(n)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("XDG_CONFIG_HOME")
+        .or_else(|| var("HOME").map(|h| h.join(".config")))
+        .map(|d| d.join("nvim"))
+        .ok_or_else(|| "set --dir, XDG_CONFIG_HOME or HOME".to_string())
+}
+
+fn install_nvim(dir: Option<PathBuf>, force: bool) -> Result<(), String> {
+    let dir = match dir {
+        Some(d) => d,
+        None => default_nvim_dir()?,
+    };
+    for (rel, content) in NVIM_FILES {
+        let path = dir.join(rel);
+        let status = match std::fs::read(&path) {
+            Ok(existing) if existing == content.as_bytes() => "unchanged",
+            Ok(_) if !force => "kept",
+            Ok(_) => {
+                std::fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+                "written"
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("{}: {e}", parent.display()))?;
+                }
+                std::fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+                "written"
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        println!("{status:<9}  {}", path.display());
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let scope = scope::find(&here());
     match cli.command {
@@ -1043,6 +1117,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Cmd::Bunker { command, .. } => {
             return bunker::launch(&bunker::Policy::for_workdir(&here())?, &command);
         }
+        Cmd::Editor { .. } if std::env::var_os("H1_UNIT").is_some() => {
+            return Err("editor setup is not for units".into());
+        }
+        Cmd::Editor {
+            command: EditorCmd::Nvim { dir, force },
+        } => install_nvim(dir, force)?,
         Cmd::Launch { policy, command } => {
             let policy = serde_json::from_str(&policy).map_err(|e| format!("bunker: {e}"))?;
             return bunker::launch(&policy, &command);

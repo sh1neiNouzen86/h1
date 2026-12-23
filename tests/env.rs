@@ -610,3 +610,111 @@ fn every_command_on_path_can_be_found() {
     );
     assert!(search("no-such-word-h1", &env).is_empty());
 }
+
+#[test]
+fn editor_nvim_writes_keeps_and_overwrites_on_force() {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("editor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("nvim");
+    let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_h1"));
+        cmd.args(args).env_clear();
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+
+    // First install creates folders and writes all three files.
+    let dir_str = dir.to_str().unwrap();
+    let out = run(&["editor", "nvim", "--dir", dir_str], &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let files = [
+        (
+            "ftdetect/bp.lua",
+            include_str!("../editors/nvim/ftdetect/bp.lua"),
+        ),
+        (
+            "syntax/battleplan.vim",
+            include_str!("../editors/nvim/syntax/battleplan.vim"),
+        ),
+        (
+            "ftplugin/battleplan.vim",
+            include_str!("../editors/nvim/ftplugin/battleplan.vim"),
+        ),
+    ];
+    for (rel, want) in files {
+        let path = dir.join(rel);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
+        assert!(
+            stdout.contains(&format!("written    {}", path.display())),
+            "{stdout}"
+        );
+    }
+
+    // Second install reports every file unchanged.
+    let out = run(&["editor", "nvim", "--dir", dir_str], &[]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for (rel, _) in files {
+        let path = dir.join(rel);
+        assert!(
+            stdout.contains(&format!("unchanged  {}", path.display())),
+            "{stdout}"
+        );
+    }
+
+    // A modified file is kept unless --force is given.
+    let syntax = dir.join("syntax/battleplan.vim");
+    std::fs::write(&syntax, "\" local edit\n").unwrap();
+    let out = run(&["editor", "nvim", "--dir", dir_str], &[]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("kept       {}", syntax.display())),
+        "{stdout}"
+    );
+    assert_eq!(std::fs::read_to_string(&syntax).unwrap(), "\" local edit\n");
+
+    let out = run(&["editor", "nvim", "--dir", dir_str, "--force"], &[]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("written    {}", syntax.display())),
+        "{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&syntax).unwrap(),
+        include_str!("../editors/nvim/syntax/battleplan.vim")
+    );
+
+    // Default target honours XDG_CONFIG_HOME.
+    let xdg = root.join("xdg");
+    let out = run(
+        &["editor", "nvim"],
+        &[("XDG_CONFIG_HOME", xdg.to_str().unwrap())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(xdg.join("nvim/ftdetect/bp.lua").is_file());
+
+    // Refused inside a unit.
+    let unit_dir = root.join("unit-nvim");
+    let out = run(
+        &["editor", "nvim", "--dir", unit_dir.to_str().unwrap()],
+        &[("H1_UNIT", "worker-1")],
+    );
+    assert!(!out.status.success());
+    assert!(!unit_dir.exists());
+
+    std::fs::remove_dir_all(&root).unwrap();
+}
