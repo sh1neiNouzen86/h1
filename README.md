@@ -360,6 +360,18 @@ differ are kept unless `--force` is given. Only `.bp` files whose first
 non-blank, non-comment line starts with `battleplan ` take the `battleplan`
 filetype; Android Blueprint files stay `bp`. Refused inside a unit.
 
+## Sessions
+
+Past agent sessions packed in the log store (runs named `sessions-...`) can
+be listed and reopened. `h1 sessions [WORD] [--agent NAME]` prints one line
+per session: agent, id, size and folder, newest run last. `h1 resume ID`
+restores that session's files into its agent's folder (`~/.claude/projects`,
+`~/.codex`, `~/.pi/agent/sessions`, `~/.grok/sessions` or `~/.gemini`) and
+runs the agent on it in the folder the session ran in; ID may be a unique
+prefix of 8 or more characters. A file already there with different bytes
+is left alone and reported. `h1 resume ID --print` restores, then prints
+the folder and command instead of running it.
+
 ## Limits
 
 - A `file:` check only proves the file exists. Agents are told the condition, so

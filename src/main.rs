@@ -4,7 +4,7 @@ use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
-use h1::{bunker, daemon, logs, scope, signin, tracker};
+use h1::{bunker, daemon, logs, scope, sessions, signin, tracker};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -147,6 +147,22 @@ enum Cmd {
     Logs {
         #[command(subcommand)]
         command: Option<LogsCmd>,
+    },
+    /// Past agent sessions in the log store
+    Sessions {
+        /// Only sessions whose agent, id or folder contains this
+        word: Option<String>,
+        /// Only this agent, such as claude-code or pi
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Restore a past session and reopen it in its agent
+    Resume {
+        /// The session id, or a unique prefix of 8 or more characters
+        id: String,
+        /// Restore, then print the folder and command instead of running it
+        #[arg(long)]
+        print: bool,
     },
     /// What is left of each service's limits
     #[command(args_conflicts_with_subcommands = true)]
@@ -965,6 +981,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Some(LogsCmd::Keep { value }) => println!("{}", logs::keep(&value)?),
             Some(LogsCmd::Import { dir }) => println!("{}", logs::import(&dir)?),
         },
+        Cmd::Sessions { word, agent } => {
+            for line in sessions::list(word.as_deref(), agent.as_deref())? {
+                println!("{line}");
+            }
+        }
+        Cmd::Resume { id, print } => {
+            if let Some(out) = sessions::resume(&id, print)? {
+                println!("{out}");
+            }
+        }
         Cmd::Run { name, cwd, command } => {
             let spec = env::Spec::for_scope(&scope)?;
             let env = env::resolve(env::Request {

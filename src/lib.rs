@@ -26,6 +26,7 @@ pub mod run;
 pub mod scope;
 pub mod secrets;
 pub mod services;
+pub mod sessions;
 pub mod signin;
 pub mod tracker;
 pub mod units;

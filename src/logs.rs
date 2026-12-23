@@ -1130,6 +1130,93 @@ pub fn restore(run: &str, log: Option<&str>, to: &Path) -> R<Vec<String>> {
     Ok(out)
 }
 
+/// Indexes of the runs `want` accepts, oldest first. Nothing unpacked.
+pub fn indexes(want: impl Fn(&str) -> bool) -> R<Vec<(String, Index)>> {
+    refuse_unit()?;
+    let mut out = Vec::new();
+    for (run, path, _) in run_files()? {
+        if !want(&run) {
+            continue;
+        }
+        let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+        out.push((run, index));
+    }
+    Ok(out)
+}
+
+/// The first bytes of one log in a run, decoding only the frames needed.
+pub fn head_run(run: &str, name: &str, limit: usize) -> R<Vec<u8>> {
+    refuse_unit()?;
+    let path = existing_run(run)?;
+    let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+    let entry = find(&index, name)?;
+    let mut f = io(File::open(&path))?;
+    let mut data = Vec::new();
+    for i in 0..entry.frames.len() {
+        if data.len() >= limit {
+            break;
+        }
+        data.extend_from_slice(&decode_frame(&mut f, entry, i)?);
+    }
+    data.truncate(limit);
+    Ok(data)
+}
+
+pub enum Restored {
+    Written,
+    Same,
+    Different,
+}
+
+/// Restore one exact log under `to`. A file already there with the same
+/// bytes counts as restored; a different one is left alone.
+pub fn restore_one(run: &str, name: &str, to: &Path) -> R<Restored> {
+    refuse_unit()?;
+    let path = existing_run(run)?;
+    let index = index(&path).map_err(|e| format!("{run}: {e}"))?;
+    let entry = find(&index, name)?;
+    let rel = Path::new(&entry.name);
+    let safe = !rel.as_os_str().is_empty()
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !safe {
+        return Err(format!("refusing unsafe name: {}", entry.name));
+    }
+    io(fs::create_dir_all(to))?;
+    let root = io(fs::canonicalize(to))?;
+    let dest = to.join(rel);
+    let parent = dest.parent().unwrap_or(to);
+    io(fs::create_dir_all(parent))?;
+    if !io(fs::canonicalize(parent))?.starts_with(&root) {
+        return Err(format!("refusing unsafe name: {}", entry.name));
+    }
+    let data = read_entry(&path, entry)?;
+    if fs::symlink_metadata(&dest).is_ok() {
+        let same = fs::metadata(&dest).is_ok_and(|m| m.is_file()) && io(fs::read(&dest))? == data;
+        return Ok(if same {
+            Restored::Same
+        } else {
+            Restored::Different
+        });
+    }
+    let mode = entry.mode & 0o777;
+    let mut file = io(OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&dest))?;
+    io(file.write_all(&data))?;
+    io(file.set_permissions(fs::Permissions::from_mode(mode)))?;
+    let when = if entry.mtime >= 0 {
+        UNIX_EPOCH + std::time::Duration::from_secs(entry.mtime as u64)
+    } else {
+        UNIX_EPOCH - std::time::Duration::from_secs(entry.mtime.unsigned_abs())
+    };
+    io(file.set_times(fs::FileTimes::new().set_modified(when)))?;
+    Ok(Restored::Written)
+}
+
 pub fn verify_runs(run: Option<&str>) -> R<Vec<String>> {
     let mut out = Vec::new();
     for (run, path) in chosen(run)? {
