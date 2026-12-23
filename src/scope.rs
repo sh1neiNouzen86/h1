@@ -18,17 +18,22 @@ pub fn find(cwd: &Path) -> PathBuf {
 }
 
 pub fn home() -> PathBuf {
-    let var = |n: &str| {
-        std::env::var_os(n)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
+    home_by(|n| std::env::var_os(n).map(PathBuf::from))
+        // A caller with no HOME still gets the same folder as everyone else.
+        .unwrap_or_else(|| PathBuf::from(crate::env::account().0).join(".local/state/h1"))
+}
+
+/// The H1 folder that `vars` names, if they name one.
+pub fn home_in(vars: &crate::env::Vars) -> Option<PathBuf> {
+    home_by(|n| vars.get(n).map(PathBuf::from))
+}
+
+fn home_by(get: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let var = |n: &str| get(n).filter(|v| !v.as_os_str().is_empty());
     var("H1_HOME")
         .or_else(|| var("XDG_STATE_HOME").map(|p| p.join("h1")))
         .or_else(|| var("LOCALAPPDATA").map(|p| p.join("h1")))
         .or_else(|| var("HOME").map(|p| p.join(".local/state/h1")))
-        // A caller with no HOME still gets the same folder as everyone else.
-        .unwrap_or_else(|| PathBuf::from(crate::env::account().0).join(".local/state/h1"))
 }
 
 /// How long H1's own background processes stay with nothing running before

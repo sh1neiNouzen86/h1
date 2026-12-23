@@ -1,6 +1,8 @@
 //! Suite 1: resolve, check and diff the environment per scope.
 
 use h1::env::{Request, Spec, Vars, diff, resolve};
+use h1::plan::{Input, build};
+use h1::secrets::Store;
 use std::path::{Path, PathBuf};
 
 fn scope(name: &str, bp: &str) -> PathBuf {
@@ -351,4 +353,144 @@ fn logs_pack_read_and_verify_every_byte() {
         assert!(h1::logs::verify(&scratch).is_err(), "cut at {pos}");
     }
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Every file under `dir`, so a test can look for a value left in the clear.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().map(Result::unwrap) {
+            match entry.file_type().unwrap() {
+                t if t.is_dir() => left.push(entry.path()),
+                t if t.is_file() => found.push(entry.path()),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// gpg in the store's own folder, given the passphrase the owner would type.
+fn typed_gpg(home: &Path, args: &[&str]) {
+    let status = std::process::Command::new("gpg")
+        .arg("--homedir")
+        .arg(home.join("secrets/gpg"))
+        .args(["--batch", "--quiet", "--pinentry-mode", "loopback"])
+        .args(["--passphrase", "made-up-passphrase"])
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("the secret store needs gpg");
+    assert!(status.success(), "gpg {args:?}");
+}
+
+#[test]
+fn stored_secrets_stay_locked_until_a_plan_that_lists_them() {
+    // Short: gpg's agent socket may have to live under it.
+    let home = std::env::temp_dir().join(format!("h1s-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let store = Store::at(&home);
+    assert!(store.set("API_KEY", "too-early").is_err(), "no key yet");
+    std::fs::create_dir_all(home.join("secrets/gpg")).unwrap();
+    std::fs::set_permissions(
+        home.join("secrets/gpg"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    typed_gpg(
+        &home,
+        &[
+            "--quick-generate-key",
+            "h1 secret store",
+            "future-default",
+            "default",
+            "never",
+        ],
+    );
+    store.lock();
+    assert!(store.ready());
+
+    // Storing needs no passphrase.
+    store.set("API_KEY", "made-up-value-one").unwrap();
+    store.set("OTHER_KEY", "made-up-value-two").unwrap();
+    assert!(store.set("../escape", "x").is_err());
+    assert_eq!(store.names(), ["API_KEY", "OTHER_KEY"]);
+    for file in files(&home) {
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(
+            !bytes.windows(13).any(|w| w == b"made-up-value"),
+            "plain value in {}",
+            file.display()
+        );
+    }
+
+    // Reading does, and the passphrase is gone right after.
+    let wanted = ["API_KEY".to_owned()];
+    assert!(store.open(&wanted, false).is_err(), "locked");
+    let file = home.join("secrets/API_KEY.gpg");
+    typed_gpg(&home, &["--decrypt", file.to_str().unwrap()]);
+    let values = store.open(&wanted, false).unwrap();
+    assert_eq!(values["API_KEY"], "made-up-value-one");
+    assert!(store.open(&wanted, false).is_err(), "forgotten");
+
+    // A scope sees the names, and nothing it starts sees a value.
+    let dir = scope(
+        "store",
+        r#"env { require = ["API_KEY"] set = { COPY = "${env.OTHER_KEY}" } }"#,
+    );
+    let process = vars(&[("H1_HOME", home.to_str().unwrap()), ("PATH", "/usr/bin")]);
+    let r = resolve(Request {
+        scope: &dir,
+        process: &process,
+        spec: &Spec::for_scope(&dir).unwrap(),
+        probe: false,
+    });
+    assert!(r.vars["API_KEY"].locked && r.vars["API_KEY"].source == "store");
+    assert!(!r.child_env().contains_key("API_KEY"));
+    assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+    assert!(r.problems[0].contains("in the secret store"));
+
+    // A plan grants by name: one production gets the value, the other nothing.
+    let plain = scope("store-plan", "");
+    let (mut plan, _) = build(Input {
+        file: &plain.join("t.bp"),
+        text: r#"
+            production "granted" { run = ["true"] secrets = ["API_KEY"] }
+            production "other" { run = ["true"] }
+        "#,
+        scope: &plain,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    assert_eq!(plan.locked, ["API_KEY"]);
+    assert_eq!(plan.withheld, ["OTHER_KEY"]);
+    assert!(plan.granted.is_empty(), "nothing is read to build a plan");
+    plan.unlock(values);
+    let of = |plan: &h1::plan::Plan, name: &str| {
+        let p = plan.productions.iter().find(|p| p.name == name).unwrap();
+        plan.env_for(&p.secrets)
+    };
+    assert_eq!(of(&plan, "granted")["API_KEY"], "made-up-value-one");
+    assert!(!of(&plan, "other").contains_key("API_KEY"));
+    assert!(plan.secrets.contains(&"made-up-value-one".to_owned()));
+
+    // What is already set wins over the store.
+    let mut set = process.clone();
+    set.insert("API_KEY".into(), "from-the-shell".into());
+    let r = resolve(Request {
+        scope: &dir,
+        process: &set,
+        spec: &Spec::default(),
+        probe: false,
+    });
+    assert_eq!(r.vars["API_KEY"].value, "from-the-shell");
+    assert!(!r.vars["API_KEY"].locked);
+
+    assert!(store.remove("API_KEY").unwrap());
+    assert!(!store.remove("API_KEY").unwrap());
+    store.lock();
+    std::fs::remove_dir_all(&home).unwrap();
 }

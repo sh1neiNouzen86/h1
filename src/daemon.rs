@@ -163,7 +163,8 @@ impl Daemon {
                 let name = text(&body, "name")?;
                 let pane = self.mux.named(&name);
                 let pane = pane.ok_or_else(|| format!("no pane named {name}"))?;
-                Ok(json!({ "text": pane.text(), "alive": pane.alive() }))
+                let shown = json!({ "text": pane.text(), "alive": pane.alive() });
+                Ok(self.redacted(shown))
             }
             "up" => {
                 let plan: Plan = serde_json::from_value(body).map_err(|e| e.to_string())?;
@@ -488,8 +489,18 @@ impl Daemon {
                     probe: true,
                 })
             });
+        // Nobody is here to type a passphrase, so a plan that needs the store
+        // waits for `h1 up`.
+        let built = built.and_then(|(mut plan, _)| {
+            if !plan.locked.is_empty() {
+                let store = crate::secrets::Store::at(&scope::home());
+                let values = store.open(&plan.locked, false);
+                plan.unlock(values.map_err(|e| vec![format!("{e} (run `h1 up` again)")])?);
+            }
+            Ok(plan)
+        });
         match built {
-            Ok((plan, _)) => {
+            Ok(plan) => {
                 let events = self.mux.bus.since(0).events;
                 let calls = Self::unanswered(&events);
                 self.mux.event(

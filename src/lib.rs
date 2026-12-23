@@ -24,6 +24,7 @@ pub mod probe;
 pub mod recall;
 pub mod run;
 pub mod scope;
+pub mod secrets;
 pub mod services;
 pub mod tracker;
 pub mod units;

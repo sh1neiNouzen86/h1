@@ -3,6 +3,7 @@ use h1::client::Client;
 use h1::env::{self, Resolved, Vars};
 use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
+use h1::secrets::{self, Store};
 use h1::{bunker, daemon, logs, scope, tracker};
 use serde_json::{Value, json};
 use std::io::Read;
@@ -32,6 +33,11 @@ enum Cmd {
         /// Print a snapshot as JSON (secrets left out)
         #[arg(long)]
         json: bool,
+    },
+    /// Secrets kept encrypted on this machine, handed out by name in a plan
+    Secret {
+        #[command(subcommand)]
+        command: SecretCmd,
     },
     /// Read a project and print an h1.bp with tools and required variables
     Init {
@@ -240,6 +246,69 @@ enum EnvCmd {
     Diff { old: PathBuf, new: Option<PathBuf> },
 }
 
+#[derive(Subcommand)]
+enum SecretCmd {
+    /// Make the store; gpg asks you for its passphrase
+    Init,
+    /// Store a value typed at the keyboard, or piped in
+    Set { name: String },
+    /// The stored names
+    Ls,
+    /// Delete a stored value
+    Rm { name: String },
+}
+
+fn secret_command(command: SecretCmd) -> Result<(), String> {
+    let store = Store::at(&scope::home());
+    match command {
+        SecretCmd::Init => {
+            store.init()?;
+            println!("made the secret store; add to it with: h1 secret set NAME");
+        }
+        SecretCmd::Set { name } => {
+            if !secrets::is_name(&name) {
+                return Err(format!("`{name}` is not a variable name"));
+            }
+            if !store.ready() {
+                return Err("there is no secret store yet: run `h1 secret init`".into());
+            }
+            store.set(&name, &secrets::read_value(&name)?)?;
+            println!("stored {name}; a plan gets it with secrets = [\"{name}\"]");
+        }
+        SecretCmd::Ls => {
+            for name in store.names() {
+                println!("{name}");
+            }
+        }
+        SecretCmd::Rm { name } => {
+            if !store.remove(&name)? {
+                return Err(format!("{name} is not in the secret store"));
+            }
+            println!("removed {name}");
+        }
+    }
+    Ok(())
+}
+
+/// Read what the plan lists from the store. gpg asks for the passphrase.
+fn unlock(plan: &mut Plan) -> Result<(), String> {
+    if plan.locked.is_empty() {
+        return Ok(());
+    }
+    // A unit must not be able to raise a passphrase prompt of its own.
+    if std::env::var_os("H1_UNIT").is_some() {
+        return Err("a unit cannot open the secret store".into());
+    }
+    eprintln!(
+        "h1: {} asks for {} from your secret store",
+        plan.file.display(),
+        plan.locked.join(", ")
+    );
+    let values = Store::at(&scope::home()).open(&plan.locked, true)?;
+    plan.unlock(values);
+    Ok(())
+}
+
 fn here() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -294,11 +363,11 @@ fn print_plan(plan: &Plan) {
             format!("acp {}  ({} sessions)", h.acp.join(" "), h.sessions)
         };
         println!("house      {:<12} {} slots   {}", h.name, h.slots, command);
-        print_secrets(&h.secrets);
+        print_secrets(&h.secrets, &plan.locked);
     }
     for m in &plan.mcps {
         println!("mcp        {:<12} {}", m.name, m.run.join(" "));
-        print_secrets(&m.secrets);
+        print_secrets(&m.secrets, &plan.locked);
     }
     for (step, p) in plan.productions.iter().enumerate() {
         let after = if p.after.is_empty() {
@@ -327,7 +396,7 @@ fn print_plan(plan: &Plan) {
                 a.budget.map_or(String::new(), |b| format!("  budget {b}")),
             ),
         }
-        print_secrets(&p.secrets);
+        print_secrets(&p.secrets, &plan.locked);
     }
     if !plan.withheld.is_empty() {
         println!("withheld from all: {}", plan.withheld.join(", "));
@@ -335,9 +404,16 @@ fn print_plan(plan: &Plan) {
 }
 
 /// Names only, never values.
-fn print_secrets(names: &[String]) {
+fn print_secrets(names: &[String], stored: &[String]) {
     if !names.is_empty() {
-        println!("      secrets: {}", names.join(", "));
+        let shown: Vec<String> = names
+            .iter()
+            .map(|n| match stored.contains(n) {
+                true => format!("{n} (store)"),
+                false => n.clone(),
+            })
+            .collect();
+        println!("      secrets: {}", shown.join(", "));
     }
 }
 
@@ -585,8 +661,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
         }
         Cmd::Plan { file, vars } => print_plan(&build(&scope, &file, vars)?),
+        Cmd::Secret { command } => {
+            if std::env::var_os("H1_UNIT").is_some() {
+                return Err("the secret store is not for units".into());
+            }
+            secret_command(command)?;
+        }
         Cmd::Up { file, vars } => {
-            let plan = build(&scope, &file, vars)?;
+            let mut plan = build(&scope, &file, vars)?;
+            unlock(&mut plan)?;
             let body = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
             Client::start(&scope)?.call("up", body)?;
             println!(

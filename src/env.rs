@@ -187,6 +187,10 @@ pub struct Var {
     pub value: String,
     pub source: String,
     pub secret: bool,
+    /// In the secret store: it has no value here, and only a plan that lists
+    /// it is given one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -212,7 +216,7 @@ impl Resolved {
     pub fn child_env(&self) -> Vars {
         self.vars
             .iter()
-            .filter(|(k, _)| !is_leak(k))
+            .filter(|(k, v)| !is_leak(k) && !v.locked)
             .map(|(k, v)| (k.clone(), v.value.clone()))
             .collect()
     }
@@ -272,7 +276,7 @@ pub struct Request<'a> {
     pub probe: bool,
 }
 
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -709,6 +713,7 @@ pub fn resolve(req: Request) -> Resolved {
                 value,
                 source,
                 secret,
+                locked: false,
             },
         );
     };
@@ -759,6 +764,17 @@ pub fn resolve(req: Request) -> Resolved {
         };
         put(&mut vars, k.clone(), v.clone(), from.into());
     }
+    // The store's names, not its values. What is already set wins.
+    if let Some(home) = crate::scope::home_in(req.process) {
+        for name in crate::secrets::Store::at(&home).names() {
+            vars.entry(name).or_insert_with(|| Var {
+                value: String::new(),
+                source: "store".into(),
+                secret: true,
+                locked: true,
+            });
+        }
+    }
     let scope_text = req.scope.display().to_string();
     for (k, v, from) in &spec.set {
         if !is_name(k) {
@@ -772,6 +788,13 @@ pub fn resolve(req: Request) -> Resolved {
             }
             let found = name.strip_prefix("env.").and_then(|n| vars.get(n));
             match found {
+                Some(var) if var.locked => {
+                    problems.push(format!(
+                        "{from}: {k} uses ${{{name}}}, which is in the secret store; \
+                         only a plan's `secrets` hands it out"
+                    ));
+                    None
+                }
                 Some(var) => {
                     uses_secret |= var.secret;
                     Some(var.value.clone())
@@ -798,13 +821,17 @@ pub fn resolve(req: Request) -> Resolved {
     }
 
     for name in &spec.require {
-        if vars.get(name).is_none_or(|v| v.value.is_empty()) {
+        if vars
+            .get(name)
+            .is_none_or(|v| v.value.is_empty() && !v.locked)
+        {
             problems.push(format!("required variable {name} is not set"));
         }
     }
 
     let env: Vars = vars
         .iter()
+        .filter(|(_, v)| !v.locked)
         .map(|(k, v)| (k.clone(), v.value.clone()))
         .collect();
     let path = env.get("PATH").cloned().unwrap_or_default();

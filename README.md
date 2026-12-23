@@ -35,6 +35,10 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 canvas                  # every terminal in one view: scroll from all to one, click to type
     h1 down                    # stop everything in this scope
 
+    h1 secret init             # make the store; gpg asks you for a passphrase
+    h1 secret set NAME         # type the value (hidden), or pipe it in
+    h1 secret ls | rm NAME
+
     h1 bunker -- CMD...        # run a command walled off from the machine
     h1 bunker check            # try each attack, inside and out
 
@@ -231,6 +235,26 @@ A name that is not a secret variable of the scope is a plan problem, and so is
 `${env.NAME}` of a secret. An `acp` house is one process for many units, so only
 the house may list secrets there. `h1 plan` prints who gets which names and what
 is withheld from all. `h1 run` is your own command and still gets everything.
+
+### The secret store
+
+A secret need not sit in your environment or a `.env` file. `h1 secret init`
+makes a gpg key of H1's own, in the H1 folder (`~/.local/state/h1/secrets`);
+you type its passphrase into gpg's prompt, and H1 never sees it. `h1 secret set
+NAME` needs no passphrase. Each value is one encrypted file, so only the names
+are readable on disk.
+
+A plan gets a stored secret the same way as any other: `secrets = ["NAME"]`.
+`h1 up` then asks for the passphrase, reads only the names the plan lists, and
+ends the store's gpg-agent, so nothing that starts afterwards can use what you
+typed. gpg is told never to save the passphrase in a keyring. `h1 env` and `h1
+plan` show stored names without opening the store, and `h1 run` hands out none.
+A variable already set in the environment wins over the store.
+
+These commands are refused inside a unit, and a unit cannot open the store
+through `h1 up`. A plan that needs the store is not resumed by itself after its
+daemon dies: nobody is there to type, so run `h1 up` again. Back up the H1
+folder's `secrets` if the values are not kept anywhere else.
 
 This limits what a process is handed, not what it can read: units still run as
 you, so a `.env` file or `/proc` is open to them until they are sandboxed.

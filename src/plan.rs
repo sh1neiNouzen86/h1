@@ -147,9 +147,19 @@ pub struct Plan {
     /// Secrets set here that no block lists.
     #[serde(default)]
     pub withheld: Vec<String>,
+    /// Names some block lists whose values are still in the secret store.
+    #[serde(default)]
+    pub locked: Vec<String>,
 }
 
 impl Plan {
+    /// Take the values read from the secret store.
+    pub fn unlock(&mut self, values: Vars) {
+        self.secrets
+            .extend(values.values().filter(|v| v.len() >= 6).cloned());
+        self.granted.extend(values);
+    }
+
     /// `env` plus the secrets these names ask for.
     pub fn env_for<'a>(&self, names: impl IntoIterator<Item = &'a String>) -> Vars {
         let mut env = self.env.clone();
@@ -982,17 +992,26 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         ));
     }
     let values = resolved.child_env();
-    let granted: Vars = houses
+    let listed: std::collections::BTreeSet<&String> = houses
         .iter()
         .flat_map(|h| &h.secrets)
         .chain(mcps.iter().flat_map(|m| &m.secrets))
         .chain(productions.iter().flat_map(|p| &p.secrets))
-        .filter_map(|n| values.get_key_value(n))
+        .collect();
+    let granted: Vars = listed
+        .iter()
+        .filter_map(|n| values.get_key_value(*n))
         .map(|(n, v)| (n.clone(), v.clone()))
         .collect();
-    let withheld = values
+    let locked = listed
+        .iter()
+        .filter(|n| resolved.vars.get(**n).is_some_and(|v| v.locked))
+        .map(|n| (*n).clone())
+        .collect();
+    let withheld = resolved
+        .vars
         .keys()
-        .filter(|n| secret(n) && !granted.contains_key(*n))
+        .filter(|n| secret(n) && !env::is_leak(n) && !listed.contains(n))
         .cloned()
         .collect();
     let plan = Plan {
@@ -1010,6 +1029,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         vars: input.vars.clone(),
         granted,
         withheld,
+        locked,
     };
     Ok((plan, resolved))
 }
