@@ -233,3 +233,35 @@ fn usage_records_keep_the_unknown_and_drop_the_expired() {
         ("Weekly Limit", Some(100))
     );
 }
+
+#[test]
+fn notes_stay_with_the_job_and_instructions_stay_in_the_project() {
+    let dir = std::env::temp_dir().join(format!("h1-context-{}", std::process::id()));
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::write(dir.join("outside"), "not yours").unwrap();
+    std::fs::write(project.join("AGENTS.md"), "root rule").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("outside"), project.join("sub/AGENTS.md")).unwrap();
+    let text = h1::context::instructions(&dir.join("home"), &project.join("sub"));
+    assert!(text.contains("root rule") && !text.contains("not yours"));
+
+    let notes = h1::context::Notes::of(&dir, "api-1", "report.md");
+    for step in 0..40 {
+        notes
+            .add(&format!("step {step}\n{}", "x".repeat(300)))
+            .unwrap();
+    }
+    let kept = notes.read();
+    assert!(kept.len() <= 4000 && kept.contains("step 39") && !kept.contains("step 0 "));
+    assert!(kept.lines().all(|line| line.starts_with("- step ")));
+    assert!(
+        h1::context::Notes::of(&dir, "api-1", "other.md")
+            .read()
+            .is_empty()
+    );
+    notes.close();
+    assert!(notes.read().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

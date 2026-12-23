@@ -59,6 +59,13 @@ enum Cmd {
         #[arg(long, env = "H1_UNIT")]
         unit: String,
     },
+    /// From inside a unit: keep a note for whoever continues the job
+    Note {
+        /// What is done and what is next; nothing prints the notes so far
+        text: Vec<String>,
+        #[arg(long, env = "H1_UNIT")]
+        unit: String,
+    },
     /// Memory held by the daemon and everything it hosts
     Mem,
     /// Search what finished units wrote
@@ -592,6 +599,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Cmd::Done { unit } => {
             let reply = client(&scope)?.call("done", json!({ "unit": unit }))?;
+            println!("{}", reply["text"].as_str().unwrap_or(""));
+        }
+        Cmd::Note { text, unit } => {
+            let body = json!({ "unit": unit, "text": text.join(" ") });
+            let reply = client(&scope)?.call("note", body)?;
             println!("{}", reply["text"].as_str().unwrap_or(""));
         }
         Cmd::Find { text, count } => {

@@ -89,6 +89,10 @@ impl Run {
         self.units.claim(&self.plan, unit)
     }
 
+    pub fn note(&mut self, unit: &str, text: &str) -> Result<String, String> {
+        self.units.note(&self.plan, unit, text)
+    }
+
     /// Anything still running or still to run.
     pub fn active(&self) -> bool {
         self.services.list.iter().any(|s| s.state != State::Failed) || !self.units.finished()

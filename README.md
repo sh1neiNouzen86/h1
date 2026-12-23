@@ -36,6 +36,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 bunker -- CMD...        # run a command walled off from the machine
     h1 bunker check            # try each attack, inside and out
 
+    h1 note "done X; next Y"   # from inside a unit: for whoever continues the job
     h1 usage                   # what is left of each service's limits
     h1 usage --json
     h1 usage --host NAME       # ask another machine, over ssh
@@ -128,6 +129,31 @@ The command keeps your environment, secrets included. A folder with no `.git` or
 `h1.bp` can be given one, and submodule hooks are not pinned. Plans do not use
 the bunker yet.
 
+## Bare agents and what H1 keeps
+
+A house is bare unless it says `bare = false`: its agents start with nothing of
+their own loaded, and H1 hands them what the job needs. Nothing on disk is
+touched; these are switches given at start.
+
+| Program | Switched off | What H1 hands it |
+|---|---|---|
+| `pi` | extensions, skills, prompt templates, context files, project files, its `mcp.json` | the brief, instructions, notes, and the plan's `mcp` servers |
+| `codex exec` | `config.toml` and its rules | the brief, instructions, notes, and the plan's `mcp` servers |
+| `claude` | MCP servers but the plan's | the brief, instructions, notes, and the plan's `mcp` servers |
+| anything else, and `acp` houses | nothing | the brief, instructions, notes |
+
+A provider that comes from a `pi` extension needs that extension named with
+`-e` in `run`, or `bare = false`.
+
+Instructions are `AGENTS.md` in the H1 folder (`~/.local/state/h1`), for every
+agent you run, then the project's `AGENTS.md` or `CLAUDE.md` files from the
+repository root down to the unit's folder, 8000 bytes at most.
+
+Continuing a job does not depend on an agent's own sessions or memory. Every
+unit is asked to run `h1 note` after each step (ACP units call a `note` tool),
+and whoever takes the post next, in any program, is given the notes. They are
+kept per job until it is done, through restarts and `h1 down`.
+
 ## Usage
 
 One tracker process per H1 home holds what is left of each service's limits. It
@@ -158,6 +184,10 @@ These commands are refused inside a unit. Plans do not act on the numbers yet.
 | all of `budget` | KIA, replaced |
 
 No agent spawns until every service is healthy.
+
+Tool versions are remembered in `versions.json` while the program's file is
+unchanged (a script for an hour), so `h1 env` starts few programs after the
+first time. Version switchers such as `rustup` and `mise` are always asked.
 
 Every unit is told the scope's plain variables, the names (never the values) of
 the secrets it was given, the forge account from `anchors` and the host's tool

@@ -6,6 +6,7 @@ pub mod bp;
 pub mod bunker;
 pub mod bus;
 pub mod client;
+pub mod context;
 pub mod daemon;
 pub mod endpoint;
 pub mod engine;

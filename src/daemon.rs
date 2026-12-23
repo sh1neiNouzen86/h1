@@ -179,6 +179,12 @@ impl Daemon {
                 let run = self.run.as_mut().ok_or("no plan is up")?;
                 Ok(json!({ "text": run.done(&unit)? }))
             }
+            "note" => {
+                let unit = text(&body, "unit")?;
+                let note = body.get("text").and_then(Value::as_str).unwrap_or("");
+                let run = self.run.as_mut().ok_or("no plan is up")?;
+                Ok(json!({ "text": run.note(&unit, note)? }))
+            }
             "unit" => {
                 if let Some(run) = &mut self.run {
                     run.units.report(&mut self.mux, &body);
@@ -680,11 +686,11 @@ fn answer(
     let url = req.url().to_owned();
     if let Some(name) = url.strip_prefix("/mcp/") {
         if name == "h1" {
-            endpoint.serve_own(req, |unit| {
+            endpoint.serve_own(req, |unit, tool, args| {
                 let (reply, answer) = channel();
                 let _ = queue.send(Msg::Api {
-                    path: "done".into(),
-                    body: json!({ "unit": unit }),
+                    path: tool.into(),
+                    body: json!({ "unit": unit, "text": args.get("text") }),
                     reply,
                 });
                 match answer.recv_timeout(Duration::from_secs(20)) {
@@ -806,7 +812,10 @@ fn answer(
     let result = match url.strip_prefix("/v1/") {
         Some("ping") if unit.is_some() && *req.method() == Method::Post => Ok(json!({})),
         _ if !authorised && unit.is_none() => Err((403, "bad token".to_owned())),
-        Some(path) if *req.method() == Method::Post && (authorised || path == "done") => {
+        Some(path)
+            if *req.method() == Method::Post
+                && (authorised || path == "done" || path == "note") =>
+        {
             let mut raw = String::new();
             let read = std::io::Read::read_to_string(
                 &mut std::io::Read::take(req.as_reader(), MAX_BODY),

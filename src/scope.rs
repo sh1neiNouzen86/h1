@@ -30,15 +30,16 @@ pub fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(crate::env::account().0).join(".local/state/h1"))
 }
 
+/// FNV-1a: a short name that stays the same from one build to the next.
+pub fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    })
+}
+
 /// One folder per scope, named for the scope so it can be found by eye.
 pub fn state_dir(scope: &Path) -> PathBuf {
-    let hash = scope
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .fold(0xcbf29ce484222325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
+    let hash = fnv(scope.as_os_str().as_encoded_bytes());
     let name = scope
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

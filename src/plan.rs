@@ -92,6 +92,9 @@ pub struct House {
     /// Secret variables, by name, that this block's processes get.
     #[serde(default)]
     pub secrets: Vec<String>,
+    /// Start agents with nothing of their own loaded.
+    #[serde(default)]
+    pub bare: bool,
 }
 
 /// How an MCP server is shared between units. `Auto` is not written in
@@ -596,6 +599,10 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let fail = f.take("fail", "a list of strings", &mut problems, strings);
         let compact = f.take("compact", "a string", &mut problems, string);
         let cooldown = f.take("cooldown", "a duration", &mut problems, duration_ms);
+        let bare = f.take("bare", "true or false", &mut problems, |v| match v {
+            bp::Value::Bool(b) => Some(*b),
+            _ => None,
+        });
         let probe = f.take(
             "probe",
             "tcp:PORT, http://... or cmd:...",
@@ -657,6 +664,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 .to_vec()
             }),
             compact,
+            bare: bare.unwrap_or(true),
             cooldown_s: cooldown.map_or(120, |ms| ms / 1000),
             probe,
             secrets,

@@ -2,6 +2,7 @@
 //! their production is done.
 
 use crate::bp;
+use crate::context::{self, Notes};
 use crate::engine::{self, Houses, Limits, Seen, Slot, Verdict};
 use crate::health;
 use crate::mux::{Mux, SpawnSpec, Tag};
@@ -107,10 +108,51 @@ pub struct Units {
     complete: bool,
 }
 
+/// How a unit with a shell keeps a note.
+const NOTE_HOW: &str = "run `h1 note \"what is done, what is next\"`";
+
 fn is_pi(argv: &[String]) -> bool {
     argv.first()
         .and_then(|p| Path::new(p).file_name())
         .is_some_and(|n| n == "pi")
+}
+
+/// Start the program with nothing of its own loaded: no skills, context
+/// files, extensions or tool servers but what H1 hands it. Only programs
+/// whose switches are known are changed. Nothing on disk is touched.
+fn strip(argv: &mut Vec<String>, tools: bool) {
+    let program = argv
+        .first()
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_owned();
+    let mut add = |long: &str, short: &str| {
+        if !argv.iter().any(|a| a == long || a == short) {
+            argv.push(long.into());
+        }
+    };
+    match program.as_str() {
+        "pi" => {
+            add("--no-extensions", "-ne");
+            add("--no-skills", "-ns");
+            add("--no-prompt-templates", "-np");
+            add("--no-context-files", "-nc");
+            add("--no-approve", "-na");
+            // Even with tools: h1's own extension calls the granted servers.
+            add("--no-mcp", "--no-mcp");
+        }
+        // With tools, H1 adds this itself along with their list.
+        "claude" if !tools => add("--strict-mcp-config", "--strict-mcp-config"),
+        "codex" if argv.get(1).is_some_and(|a| a == "exec") => {
+            for flag in ["--ignore-rules", "--ignore-user-config"] {
+                if !argv.iter().any(|a| a == flag) {
+                    argv.insert(2, flag.into());
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Add `permission: ask` to the config OpenCode reads from its environment,
@@ -290,6 +332,36 @@ impl Units {
         })
     }
 
+    fn notes(&self, plan: &Plan, u: &Unit) -> Notes {
+        // The done check names the job; a changed brief is still the same one.
+        let job = agent(plan, u.at).map_or_else(String::new, |a| match &a.done {
+            Some(Check::File(f)) => f.display().to_string(),
+            Some(Check::Cmd(c)) => c.clone(),
+            _ => a.brief.clone(),
+        });
+        let state = self.dir.parent().unwrap_or(&self.dir);
+        Notes::of(state, &u.name, &job)
+    }
+
+    /// `h1 note` from inside a unit: add to the job's notes, or read them.
+    pub fn note(&self, plan: &Plan, name: &str, text: &str) -> Result<String, String> {
+        let u = self
+            .list
+            .iter()
+            .find(|u| u.name == name && u.state == State::Running)
+            .ok_or_else(|| format!("no running unit {name}"))?;
+        let notes = self.notes(plan, u);
+        if text.trim().is_empty() {
+            return Ok(notes.read().trim_end().to_owned());
+        }
+        let mut text = text.to_owned();
+        for value in &plan.secrets {
+            text = text.replace(value, "<secret>");
+        }
+        notes.add(&text)?;
+        Ok("noted".into())
+    }
+
     fn brief(&self, plan: &Plan, u: &Unit, a: &Agent, cwd: &Path) -> String {
         let own = |text: &str| {
             bp::expand(text, |name| match name {
@@ -308,6 +380,8 @@ impl Units {
             "{}\n\n---\nYou are unit {} ({} of {}) in production \"{}\", hosted by h1.\n\
              Scope: {}\nWork in: {}\nDone means: {done}.\n\
              When you have finished, run this in a shell: h1 done\n\
+             After each finished step, {NOTE_HOW}. Whoever continues this job may be \
+             another program, and will know only what is in the folder and these notes.\n\
              Tools on this host: {}\n{}",
             own(&a.brief),
             u.name,
@@ -332,6 +406,15 @@ impl Units {
             text.push_str(&format!(
                 "\nSecrets set in your environment (use them by name, never print them): {}",
                 secrets.join(", ")
+            ));
+        }
+        if house.is_some_and(|h| h.bare) {
+            text.push_str(&context::instructions(&crate::scope::home(), cwd));
+        }
+        let notes = self.notes(plan, u).read();
+        if !notes.is_empty() {
+            text.push_str(&format!(
+                "\nNotes left at this post by agents before you, oldest first:\n{notes}"
             ));
         }
         if u.attempt > 1 {
@@ -388,6 +471,18 @@ impl Units {
         };
         let mut argv: Vec<String> = h.run.iter().map(|s| fill(s)).collect();
         let pi = is_pi(&argv);
+        if h.bare {
+            strip(&mut argv, !p.mcp.is_empty());
+        }
+        // Without extensions pi loses its own MCP support too, and with it
+        // the servers the plan grants.
+        if pi
+            && !h.bare
+            && !p.mcp.is_empty()
+            && argv.iter().any(|a| a == "--no-extensions" || a == "-ne")
+        {
+            argv.extend(["-e".into(), "builtin:mcp".into()]);
+        }
         if pi {
             let ext = self.dir.join("pi_unit.ts");
             let _ = std::fs::write(&ext, include_str!("pi_unit.ts"));
@@ -474,6 +569,7 @@ impl Units {
         env.insert("H1_UNIT".into(), u.name.clone());
         env.insert("H1_PRODUCTION".into(), u.production.clone());
         env.insert("H1_UNIT_DIR".into(), unit_dir.display().to_string());
+        env.insert("H1_BARE".into(), u8::from(h.bare).to_string());
         if let Some(endpoint) = &self.endpoint {
             env.insert("H1_UNIT_URL".into(), endpoint.unit_url());
             env.insert("H1_UNIT_TOKEN".into(), endpoint.token(&u.name, &p.mcp));
@@ -604,12 +700,18 @@ impl Units {
         }
         let _ = std::fs::write(unit_dir.join("brief"), &brief);
         let brief = brief.replace(
+            NOTE_HOW,
+            "call the `note` tool of the `h1` server with `text` saying what is done \
+             and what is next",
+        );
+        let brief = brief.replace(
             "run this in a shell: h1 done",
             "call the `done` tool of the `h1` server (where tools are reached through \
              `execute`, run exactly `return await tools.h1.done({})` and nothing else)",
         );
         let mut allow = h.allow.clone();
         allow.push("h1_done".into());
+        allow.push("h1_note".into());
         let mcp = match &self.endpoint {
             Some(endpoint) => {
                 let servers: Vec<&String> =
@@ -774,7 +876,8 @@ impl Units {
         }
     }
 
-    fn win(&mut self, mux: &mut Mux, i: usize, why: &str) {
+    fn win(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str) {
+        self.notes(plan, &self.list[i]).close();
         self.capture_end(mux, i, "done", why);
         self.finish(i);
         let u = &mut self.list[i];
@@ -964,7 +1067,7 @@ impl Units {
             match state {
                 State::Waiting => {
                     if self.list[i].done {
-                        self.win(mux, i, "already done: its check passes");
+                        self.win(plan, mux, i, "already done: its check passes");
                         continue;
                     }
                     // Services are healthy before any agent spawns.
@@ -1074,7 +1177,7 @@ impl Units {
         );
         match verdict {
             Verdict::Keep => {}
-            Verdict::Done => self.win(mux, i, "objective met"),
+            Verdict::Done => self.win(plan, mux, i, "objective met"),
             Verdict::Compact => {
                 let used = u.tokens.unwrap_or(0);
                 if is_pi(&house.run) {

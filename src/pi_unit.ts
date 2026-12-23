@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { buildSessionContext, estimateTokens } from "@earendil-works/pi-coding-agent";
 
-export default function (pi: any) {
+export default async function (pi: any) {
   const dir = process.env.H1_UNIT_DIR;
   if (!dir) return;
   const loadedAt = Date.now();
@@ -55,8 +55,12 @@ export default function (pi: any) {
       }
     })();
   }
-  // The scope's shared tool servers, if the plan gave this production any.
-  for (const name of (process.env.H1_MCP ?? "").split(",").filter(Boolean)) {
+  // The scope's shared tool servers, if the plan gave this production any. A
+  // bare unit runs without pi's own MCP support, which would also load the
+  // servers in your mcp.json: h1 calls the granted ones itself, further down.
+  const servers = (process.env.H1_MCP ?? "").split(",").filter(Boolean);
+  const bare = process.env.H1_BARE === "1";
+  for (const name of bare ? [] : servers) {
     pi.registerMcpServer(name, {
       url: `${process.env.H1_MCP_URL}/${name}`,
       headers: { Authorization: `Bearer ${process.env.H1_MCP_TOKEN}` },
@@ -136,4 +140,60 @@ export default function (pi: any) {
         post({ kind: "compacted", text: String(error?.message ?? error).slice(0, 120) }),
     });
   });
+  if (!bare) return;
+  let id = 0;
+  const call = async (server: string, method: string, params: any, signal?: AbortSignal) => {
+    const res = await fetch(`${process.env.H1_MCP_URL}/${server}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.H1_MCP_TOKEN}`,
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`${server}: HTTP ${res.status}`);
+    const reply = await res.json();
+    if (reply.error) throw new Error(`${server}: ${reply.error.message}`);
+    return reply.result;
+  };
+  for (const server of servers) {
+    try {
+      const soon = AbortSignal.timeout(30_000);
+      await call(
+        server,
+        "initialize",
+        { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "h1", version: "1" } },
+        soon,
+      );
+      let cursor: string | undefined;
+      for (let page = 0; page < 20; page++) {
+        const list = await call(server, "tools/list", cursor ? { cursor } : {}, soon);
+        for (const tool of list.tools ?? []) {
+          const name = `mcp__${server}__${tool.name}`;
+          pi.registerTool({
+            name,
+            label: name,
+            description: tool.description ?? tool.name,
+            parameters: tool.inputSchema ?? { type: "object", properties: {} },
+            async execute(_callId: string, args: any, signal: AbortSignal) {
+              const result = await call(server, "tools/call", { name: tool.name, arguments: args }, signal);
+              const content = (result.content ?? []).map((part: any) =>
+                part.type === "image"
+                  ? part
+                  : { type: "text", text: String(part.text ?? JSON.stringify(part)).slice(0, 50_000) },
+              );
+              if (result.isError) throw new Error(content.map((part: any) => part.text ?? "").join("\n"));
+              return { content, details: {} };
+            },
+          });
+        }
+        cursor = list.nextCursor;
+        if (!cursor) break;
+      }
+    } catch (error: any) {
+      post({ kind: "idle", text: `tools of ${server} not loaded: ${String(error?.message ?? error).slice(0, 80)}` });
+    }
+  }
 }

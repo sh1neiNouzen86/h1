@@ -506,6 +506,124 @@ fn numbers(text: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Version lines already read, so an unchanged program is not started again.
+#[derive(Default)]
+struct Seen {
+    old: BTreeMap<String, Known>,
+    new: std::sync::Mutex<BTreeMap<String, Known>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Known {
+    /// Size and both change times of the file that ran.
+    stamp: String,
+    at: u64,
+    line: String,
+}
+
+impl Seen {
+    fn file() -> PathBuf {
+        crate::scope::home().join("versions.json")
+    }
+
+    fn load() -> Seen {
+        let old = std::fs::read(Self::file())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Seen {
+            old,
+            ..Seen::default()
+        }
+    }
+
+    /// The cached line while the file is the same, else what `run` says. A
+    /// version switcher picks by folder or config, so it is asked every time.
+    /// A script may start something else, so it is trusted for an hour only.
+    fn version(&self, tool: &Path, run: impl FnOnce() -> String) -> String {
+        let Some((key, stamp, ttl)) = Self::stamp(tool) else {
+            return run();
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Some(known) = self.old.get(&key)
+            && known.stamp == stamp
+            && now.saturating_sub(known.at) < ttl
+        {
+            return known.line.clone();
+        }
+        let line = run();
+        if !line.is_empty()
+            && let Ok(mut new) = self.new.lock()
+        {
+            let known = Known {
+                stamp,
+                at: now,
+                line: line.clone(),
+            };
+            new.insert(key, known);
+        }
+        line
+    }
+
+    fn stamp(tool: &Path) -> Option<(String, String, u64)> {
+        let real = std::fs::canonicalize(tool).ok()?;
+        let switcher = matches!(
+            real.file_name()?.to_str()?,
+            "mise" | "rustup" | "asdf" | "volta-shim"
+        );
+        if switcher || tool.components().any(|c| c.as_os_str() == "shims") {
+            return None;
+        }
+        let meta = std::fs::metadata(&real).ok()?;
+        let nanos = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos())
+        };
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt as _;
+            format!("{}.{}", meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let changed = String::new();
+        let mut start = [0u8; 2];
+        let script = std::fs::File::open(&real)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start))
+            .is_ok()
+            && &start == b"#!";
+        Some((
+            // The name run matters: one file can answer to many names.
+            format!("{}\n{}", tool.display(), real.display()),
+            format!("{} {} {changed}", meta.len(), nanos(meta.modified())),
+            if script { 3600 } else { 7 * 86_400 },
+        ))
+    }
+
+    fn save(self) {
+        let Ok(new) = self.new.into_inner() else {
+            return;
+        };
+        if new.is_empty() {
+            return;
+        }
+        let mut all = self.old;
+        all.extend(new);
+        let file = Self::file();
+        let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+        // A cache: failing to keep it only costs the next run some time.
+        if let Some(dir) = file.parent()
+            && std::fs::create_dir_all(dir).is_ok()
+            && let Ok(bytes) = serde_json::to_vec(&all)
+            && std::fs::write(&temp, bytes).is_ok()
+        {
+            let _ = std::fs::rename(&temp, &file);
+        }
+    }
+}
+
 /// The first version-like word of a `--version` line.
 pub fn version(line: &str) -> Option<Vec<u64>> {
     line.split_whitespace()
@@ -694,11 +812,16 @@ pub fn resolve(req: Request) -> Resolved {
     names.extend(spec.tools.iter().map(|t| wanted(t).0));
     names.sort_unstable();
     names.dedup();
+    let seen = if req.probe {
+        Seen::load()
+    } else {
+        Seen::default()
+    };
     let tools: BTreeMap<String, Tool> = std::thread::scope(|s| {
         let jobs: Vec<_> = names
             .iter()
             .map(|&name| {
-                let (env, path) = (&env, &path);
+                let (env, path, seen) = (&env, &path, &seen);
                 let declared = spec.tools.iter().any(|t| wanted(t).0 == name);
                 s.spawn(move || {
                     let found = which(name, path);
@@ -709,9 +832,11 @@ pub fn resolve(req: Request) -> Resolved {
                             } else {
                                 "--version"
                             };
-                            capture(p, &[flag], env, Duration::from_secs(8))
-                                .and_then(|o| o.lines().next().map(|l| l.trim().to_owned()))
-                                .unwrap_or_default()
+                            seen.version(p, || {
+                                capture(p, &[flag], env, Duration::from_secs(8))
+                                    .and_then(|o| o.lines().next().map(|l| l.trim().to_owned()))
+                                    .unwrap_or_default()
+                            })
                         }
                         _ => String::new(),
                     };
@@ -726,6 +851,7 @@ pub fn resolve(req: Request) -> Resolved {
             .collect();
         jobs.into_iter().filter_map(|j| j.join().ok()).collect()
     });
+    seen.save();
     for (name, tool) in &tools {
         if tool.declared && tool.path.is_none() {
             problems.push(format!("tool {name} is not on PATH"));

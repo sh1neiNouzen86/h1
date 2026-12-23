@@ -168,7 +168,7 @@ impl Endpoint {
     pub fn serve_own(
         &self,
         mut req: tiny_http::Request,
-        done: impl FnOnce(&str) -> Result<String, String>,
+        call: impl FnOnce(&str, &str, &Value) -> Result<String, String>,
     ) {
         if req.headers().iter().any(|h| h.field.equiv("Origin")) {
             return empty(req, 403);
@@ -230,16 +230,28 @@ impl Endpoint {
                     "name": "done",
                     "description": "Report that your work is finished.",
                     "inputSchema": { "type": "object", "properties": {} },
+                }, {
+                    "name": "note",
+                    "description": "Keep a note for whoever continues this job.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "text": { "type": "string" } },
+                        "required": ["text"],
+                    },
                 }] },
             }),
             "tools/call"
-                if message
-                    .get("params")
-                    .and_then(|p| p.get("name"))
-                    .and_then(Value::as_str)
-                    == Some("done") =>
+                if matches!(
+                    message
+                        .get("params")
+                        .and_then(|p| p.get("name"))
+                        .and_then(Value::as_str),
+                    Some("done" | "note")
+                ) =>
             {
-                let (text, is_error) = match done(&unit) {
+                let params = &message["params"];
+                let tool = params["name"].as_str().unwrap_or_default();
+                let (text, is_error) = match call(&unit, tool, &params["arguments"]) {
                     Ok(text) => (text, false),
                     Err(text) => (text, true),
                 };
