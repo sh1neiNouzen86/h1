@@ -66,24 +66,545 @@ fn collect(source: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> R<()>
     Ok(())
 }
 fn redact(data: &[u8], secrets: &[String]) -> Vec<u8> {
+    let mut known: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    known.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    known.dedup();
     let mut cur = data.to_vec();
-    for needle in secrets
-        .iter()
-        .map(|s| s.as_bytes())
-        .filter(|n| !n.is_empty())
-    {
-        let mut out = Vec::with_capacity(cur.len());
-        let mut rest = &cur[..];
+    for secret in known {
+        cur = mask_known(&cur, secret);
+    }
+    mask_shapes(&cur)
+}
+/// Mask one known value, including its JSON-escaped and percent-encoded
+/// spellings and a spelling split over two lines. Short values match only
+/// exactly: blanking a common short word everywhere helps nobody.
+fn mask_known(data: &[u8], secret: &str) -> Vec<u8> {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() < 6 {
+        let needle = secret.as_bytes();
+        let mut out = Vec::with_capacity(data.len());
+        let mut rest = data;
         while let Some(pos) = rest.windows(needle.len()).position(|w| w == needle) {
             out.extend_from_slice(&rest[..pos]);
             out.extend_from_slice(b"<secret>");
             rest = &rest[pos + needle.len()..];
         }
         out.extend_from_slice(rest);
-        cur = out;
+        return out;
     }
-    cur
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let mut failed = std::collections::HashSet::new();
+        match match_secret(data, i, &chars, 0, &mut failed) {
+            Some(end) if end > i => {
+                out.extend_from_slice(b"<secret>");
+                i = end;
+            }
+            _ => {
+                out.push(data[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
+fn match_secret(
+    data: &[u8],
+    pos: usize,
+    chars: &[char],
+    at: usize,
+    failed: &mut std::collections::HashSet<(usize, usize)>,
+) -> Option<usize> {
+    if at == chars.len() {
+        return Some(pos);
+    }
+    if !failed.insert((pos, at)) {
+        return None;
+    }
+    let mut starts = vec![pos];
+    if at > 0 {
+        let mut p = pos;
+        if data.get(p) == Some(&b'\r') && data.get(p + 1) == Some(&b'\n') {
+            p += 2;
+        } else if matches!(data.get(p), Some(b'\n') | Some(b'\r')) {
+            p += 1;
+        }
+        if p > pos {
+            while matches!(data.get(p), Some(b' ') | Some(b'\t')) {
+                p += 1;
+            }
+            starts.push(p);
+        }
+    }
+    for start in starts {
+        for end in char_spellings(data, start, chars[at]) {
+            if let Some(done) = match_secret(data, end, chars, at + 1, failed) {
+                return Some(done);
+            }
+        }
+    }
+    None
+}
+fn hex_val(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0') as u32),
+        b'a'..=b'f' => Some((b - b'a' + 10) as u32),
+        b'A'..=b'F' => Some((b - b'A' + 10) as u32),
+        _ => None,
+    }
+}
+fn unicode_escape(data: &[u8], pos: usize) -> Option<(u32, usize)> {
+    if data.get(pos) != Some(&b'\\') || data.get(pos + 1) != Some(&b'u') {
+        return None;
+    }
+    let mut value = 0u32;
+    for i in 0..4 {
+        value = value * 16 + hex_val(*data.get(pos + 2 + i)?)?;
+    }
+    Some((value, pos + 6))
+}
+/// Ends of the spellings of one character at `pos`: literal, JSON escape,
+/// percent-encoded, and `+` for a space in a URL query.
+fn char_spellings(data: &[u8], pos: usize, c: char) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4];
+    let literal = c.encode_utf8(&mut buf).as_bytes();
+    if data[pos..].starts_with(literal) {
+        out.push(pos + literal.len());
+    }
+    if c == ' ' && data.get(pos) == Some(&b'+') {
+        out.push(pos + 1);
+    }
+    if data.get(pos) == Some(&b'\\') {
+        let escaped = match data.get(pos + 1) {
+            Some(b'n') => Some('\n'),
+            Some(b'r') => Some('\r'),
+            Some(b't') => Some('\t'),
+            Some(b'b') => Some(char::from(8)),
+            Some(b'f') => Some(char::from(12)),
+            Some(b'"') => Some('"'),
+            Some(b'\\') => Some('\\'),
+            Some(b'/') => Some('/'),
+            _ => None,
+        };
+        if escaped == Some(c) {
+            out.push(pos + 2);
+        }
+        if let Some((value, end)) = unicode_escape(data, pos) {
+            if value == c as u32 {
+                out.push(end);
+            } else if (0xD800..0xDC00).contains(&value) {
+                if let Some((low, end2)) = unicode_escape(data, end) {
+                    if (0xDC00..0xE000).contains(&low)
+                        && 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00) == c as u32
+                    {
+                        out.push(end2);
+                    }
+                }
+            }
+        }
+    }
+    let mut p = pos;
+    let mut percent = true;
+    for byte in literal {
+        let hi = data.get(p + 1).copied().and_then(hex_val);
+        let lo = data.get(p + 2).copied().and_then(hex_val);
+        if data.get(p) != Some(&b'%') || hi.zip(lo).map(|(h, l)| (h * 16 + l) as u8) != Some(*byte)
+        {
+            percent = false;
+            break;
+        }
+        p += 3;
+    }
+    if percent {
+        out.push(p);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+/// Mask secret shapes nobody handed us: PEM private keys, secret-named
+/// assignments, bearer/basic credentials, URL passwords, JWTs and common
+/// token prefixes. This runs when a run is saved and again when printed,
+/// so a pack made before a shape was known is still covered on screen.
+fn mask_shapes(data: &[u8]) -> Vec<u8> {
+    let out = mask_pem(data);
+    let out = mask_assignments(&out);
+    let out = mask_bearer(&out);
+    let out = mask_url_passwords(&out);
+    mask_tokens(&out)
+}
+fn find_from(data: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from > data.len() {
+        return None;
+    }
+    data[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
+}
+fn find_ci_from(data: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from > data.len() {
+        return None;
+    }
+    data[from..]
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+        .map(|p| from + p)
+}
+fn mask_pem(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let Some(start) = find_from(data, b"-----BEGIN", i) else {
+            break;
+        };
+        let head_end = find_from(data, b"-----", start + 10);
+        let private = head_end.is_some_and(|end| {
+            end - start <= 80 && find_from(&data[start..end], b"PRIVATE KEY", 0).is_some()
+        });
+        if !private {
+            out.extend_from_slice(&data[i..start + 10]);
+            i = start + 10;
+            continue;
+        }
+        out.extend_from_slice(&data[i..start]);
+        out.extend_from_slice(b"<secret>");
+        let end = find_from(data, b"-----END", start)
+            .and_then(|tail| find_from(data, b"PRIVATE KEY-----", tail).map(|p| p + 16));
+        match end {
+            Some(end) => i = end,
+            None => {
+                i = data.len();
+                break;
+            }
+        }
+    }
+    out.extend_from_slice(&data[i..]);
+    out
+}
+fn secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if [
+        "_FILE", "_PATH", "_NAME", "_COUNT", "_LENGTH", "_URL", "_TYPE", "_ENABLED", "_MODE",
+    ]
+    .iter()
+    .any(|suffix| upper.ends_with(suffix))
+    {
+        return false;
+    }
+    if crate::env::is_secret(name, "planted-value-123456") {
+        return true;
+    }
+    let squashed: String = upper
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    [
+        "APIKEY",
+        "ACCESSTOKEN",
+        "REFRESHTOKEN",
+        "CLIENTSECRET",
+        "PRIVATEKEY",
+        "SECRETKEY",
+        "AUTHTOKEN",
+        "AUTHORIZATION",
+        "PASSWORD",
+        "PASSWD",
+    ]
+    .iter()
+    .any(|part| squashed.contains(part))
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| {
+                matches!(
+                    part,
+                    "KEY" | "TOKEN" | "SECRET" | "PWD" | "AUTH" | "PAT" | "DSN"
+                )
+            })
+}
+/// `NAME=value`, `NAME: value` and JSON fields whose name says secret.
+/// Cookie and Authorization values run to the end of the line.
+fn mask_assignments(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if !(data[i].is_ascii_alphabetic() || data[i] == b'_') {
+            out.push(data[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < data.len()
+            && (data[i].is_ascii_alphanumeric() || matches!(data[i], b'_' | b'-' | b'.'))
+        {
+            i += 1;
+        }
+        let name = String::from_utf8_lossy(&data[start..i]).into_owned();
+        let mut p = i;
+        if matches!(data.get(p), Some(b'"') | Some(b'\'')) {
+            p += 1;
+        }
+        while matches!(data.get(p), Some(b' ') | Some(b'\t')) {
+            p += 1;
+        }
+        let separator = data.get(p).copied();
+        if !secret_name(&name) || !matches!(separator, Some(b'=') | Some(b':')) {
+            out.extend_from_slice(&data[start..i]);
+            continue;
+        }
+        p += 1;
+        if separator == Some(b':') && data[p..].starts_with(b"//") {
+            out.extend_from_slice(&data[start..i]);
+            continue;
+        }
+        while matches!(data.get(p), Some(b' ') | Some(b'\t')) {
+            p += 1;
+        }
+        if matches!(data.get(p), Some(b'\n') | Some(b'\r')) {
+            let mut q = p;
+            while matches!(
+                data.get(q),
+                Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
+            ) {
+                q += 1;
+            }
+            if matches!(data.get(q), Some(b'"') | Some(b'\'')) {
+                p = q;
+            }
+        }
+        let lower = name.to_ascii_lowercase();
+        let whole_line = matches!(lower.as_str(), "cookie" | "set-cookie" | "authorization");
+        let (value_start, value_end) = if whole_line {
+            let end = find_from(data, b"\n", p).unwrap_or(data.len());
+            (p, end)
+        } else if matches!(data.get(p), Some(b'"') | Some(b'\'')) {
+            let quote = data[p];
+            let mut q = p + 1;
+            while q < data.len() && data[q] != quote && data[q] != b'\n' {
+                if quote == b'"' && data[q] == b'\\' {
+                    q += 1;
+                }
+                q += 1;
+            }
+            (p + 1, q)
+        } else {
+            let mut q = p;
+            while q < data.len()
+                && !matches!(
+                    data[q],
+                    b' ' | b'\t' | b'\n' | b'\r' | b',' | b';' | b']' | b'}' | b')' | b'>'
+                )
+            {
+                q += 1;
+            }
+            (p, q)
+        };
+        if value_end == value_start {
+            out.extend_from_slice(&data[start..i]);
+            continue;
+        }
+        out.extend_from_slice(&data[start..value_start]);
+        out.extend_from_slice(b"<secret>");
+        i = value_end;
+    }
+    out
+}
+fn token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'/' | b'=')
+}
+/// `Bearer <token>` wherever it appears, wrapped onto the next line or not.
+fn mask_bearer(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let Some(start) = find_ci_from(data, b"bearer", i) else {
+            break;
+        };
+        let before_ok = start == 0 || !token_char(data[start - 1]);
+        let mut p = start + 6;
+        if data.get(p) == Some(&b':') {
+            p += 1;
+        }
+        let spaces = p;
+        while matches!(data.get(p), Some(b' ') | Some(b'\t')) {
+            p += 1;
+        }
+        let mut end = p;
+        while end < data.len() && token_char(data[end]) {
+            end += 1;
+        }
+        if !before_ok || p == spaces || end - p < 4 {
+            out.extend_from_slice(&data[i..start + 6]);
+            i = start + 6;
+            continue;
+        }
+        out.extend_from_slice(&data[i..p]);
+        out.extend_from_slice(b"<secret>");
+        i = end;
+        loop {
+            let mut q = i;
+            if data.get(q) == Some(&b'\r') && data.get(q + 1) == Some(&b'\n') {
+                q += 2;
+            } else if data.get(q) == Some(&b'\n') {
+                q += 1;
+            } else {
+                break;
+            }
+            let indent = q;
+            while matches!(data.get(q), Some(b' ') | Some(b'\t')) {
+                q += 1;
+            }
+            let mut next = q;
+            while next < data.len() && token_char(data[next]) {
+                next += 1;
+            }
+            if q == indent || next - q < 4 {
+                break;
+            }
+            out.extend_from_slice(&data[i..q]);
+            out.extend_from_slice(b"<secret>");
+            i = next;
+        }
+    }
+    out.extend_from_slice(&data[i..]);
+    out
+}
+/// The password in `scheme://user:password@host`, percent-encoded or not.
+fn mask_url_passwords(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let Some(scheme) = find_from(data, b"://", i) else {
+            break;
+        };
+        let authority = scheme + 3;
+        let mut end = authority;
+        while end < data.len()
+            && !matches!(
+                data[end],
+                b'/' | b'?' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'<' | b'>'
+            )
+        {
+            end += 1;
+        }
+        let at = data[authority..end].iter().rposition(|b| *b == b'@');
+        let colon = at.and_then(|at| {
+            data[authority..authority + at]
+                .iter()
+                .position(|b| *b == b':')
+                .map(|c| authority + c)
+        });
+        match (at, colon) {
+            (Some(at), Some(colon)) if colon + 1 < authority + at => {
+                out.extend_from_slice(&data[i..colon + 1]);
+                out.extend_from_slice(b"<secret>");
+                i = authority + at;
+            }
+            _ => {
+                out.extend_from_slice(&data[i..authority]);
+                i = authority;
+            }
+        }
+    }
+    out.extend_from_slice(&data[i..]);
+    out
+}
+fn jwt_shape(word: &[u8]) -> bool {
+    let parts: Vec<&[u8]> = word.split(|b| *b == b'.').collect();
+    parts.len() == 3
+        && parts[0].starts_with(b"eyJ")
+        && parts.iter().all(|part| {
+            part.len() >= 8
+                && part
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
+        })
+}
+fn token_prefix(word: &[u8]) -> Option<usize> {
+    const PREFIXES: &[(&[u8], usize)] = &[
+        (b"sk-", 12),
+        (b"ghp_", 16),
+        (b"gho_", 16),
+        (b"ghu_", 16),
+        (b"ghs_", 16),
+        (b"ghr_", 16),
+        (b"github_pat_", 20),
+        (b"glpat-", 16),
+        (b"xoxb-", 12),
+        (b"xoxp-", 12),
+        (b"xoxa-", 12),
+        (b"xoxr-", 12),
+        (b"xoxs-", 12),
+        (b"xapp-", 16),
+        (b"AIza", 20),
+        (b"ya29.", 20),
+        (b"npm_", 20),
+        (b"pypi-", 20),
+        (b"dop_v1_", 20),
+        (b"hf_", 20),
+        (b"shpat_", 20),
+        (b"SG.", 20),
+    ];
+    for (prefix, shortest) in PREFIXES {
+        if let Some(at) = find_from(word, prefix, 0) {
+            if word.len() - at >= *shortest {
+                return Some(at);
+            }
+        }
+    }
+    for prefix in [b"AKIA".as_slice(), b"ASIA".as_slice()] {
+        if let Some(at) = find_from(word, prefix, 0) {
+            let key = &word[at..];
+            if key.len() >= 20
+                && key[..20]
+                    .iter()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+/// JWTs and common token prefixes, wherever they appear.
+fn mask_tokens(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if !token_char(data[i]) {
+            out.push(data[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < data.len() && token_char(data[i]) {
+            i += 1;
+        }
+        let mut word = &data[start..i];
+        let mut trailing = 0;
+        while word.last() == Some(&b'.') {
+            word = &word[..word.len() - 1];
+            trailing += 1;
+        }
+        if jwt_shape(word) {
+            out.extend_from_slice(b"<secret>");
+        } else if let Some(at) = token_prefix(word) {
+            out.extend_from_slice(&word[..at]);
+            out.extend_from_slice(b"<secret>");
+        } else if !word.windows(3).any(|w| w == b"://")
+            && crate::env::is_secret("", &String::from_utf8_lossy(word))
+        {
+            out.extend_from_slice(b"<secret>");
+        } else {
+            out.extend_from_slice(word);
+        }
+        out.extend(std::iter::repeat_n(b'.', trailing));
+    }
+    out
+}
+//@@MASK@@
 fn validate(index: &Index, prefix_len: u64) -> R<()> {
     let hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     if !hex64(&index.prefix_sha256) {
