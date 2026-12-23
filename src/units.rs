@@ -6,7 +6,7 @@ use crate::context::{self, Notes};
 use crate::engine::{self, Call, Houses, Limits, Seen, Slot, Verdict};
 use crate::health;
 use crate::mux::{Mux, SpawnSpec, Tag};
-use crate::plan::{Agent, Check, Kind, Plan};
+use crate::plan::{Agent, Check, Kind, MAX_UNITS, Plan};
 use crate::services::Services;
 use crate::signin;
 use serde::Serialize;
@@ -80,6 +80,9 @@ pub struct Unit {
     /// Key values copied into this unit's private sign-in folder.
     #[serde(skip)]
     signin_keys: Vec<String>,
+    /// Answers "spawn more?" for its line; not a worker.
+    #[serde(skip)]
+    decision: bool,
 }
 
 /// A check to run off the daemon thread.
@@ -116,6 +119,8 @@ pub struct Units {
     house_probes: Vec<(String, Instant, bool)>,
     next_spawn: Instant,
     complete: bool,
+    /// Productions whose decide line may still add a worker.
+    asking: Vec<usize>,
 }
 
 /// How a unit with a shell keeps a note.
@@ -198,6 +203,39 @@ impl Drop for Units {
     }
 }
 
+fn blank_unit(name: String, production: String, index: u32, at: usize, checked: bool) -> Unit {
+    let now = Instant::now();
+    Unit {
+        name,
+        production,
+        index,
+        state: State::Waiting,
+        house: String::new(),
+        attempt: 0,
+        pane: None,
+        tokens: None,
+        note: String::new(),
+        doing: String::new(),
+        said: String::new(),
+        trouble: None,
+        reported: false,
+        at,
+        house_deaths: 0,
+        compacted: false,
+        done: false,
+        checked,
+        probing: false,
+        last_look: false,
+        next_done: now,
+        asked_done: now,
+        next_health: now,
+        calls: Vec::new(),
+        unsure: Vec::new(),
+        signin_keys: Vec::new(),
+        decision: false,
+    }
+}
+
 impl Units {
     pub fn new(plan: &Plan, dir: PathBuf) -> Units {
         let now = Instant::now();
@@ -205,38 +243,17 @@ impl Units {
         for (at, p) in plan.productions.iter().enumerate() {
             let Some(a) = agent(plan, at) else { continue };
             for index in 1..=a.units {
-                list.push(Unit {
-                    name: format!("{}-{index}", p.name),
-                    production: p.name.clone(),
+                let mut unit = blank_unit(
+                    format!("{}-{index}", p.name),
+                    p.name.clone(),
                     index,
-                    state: if index <= a.queue {
-                        State::Waiting
-                    } else {
-                        State::Queued
-                    },
-                    house: String::new(),
-                    attempt: 0,
-                    pane: None,
-                    tokens: None,
-                    note: String::new(),
-                    doing: String::new(),
-                    said: String::new(),
-                    trouble: None,
-                    reported: false,
                     at,
-                    house_deaths: 0,
-                    compacted: false,
-                    done: false,
-                    checked: a.done.is_none(),
-                    probing: false,
-                    last_look: false,
-                    next_done: now,
-                    asked_done: now,
-                    next_health: now,
-                    calls: Vec::new(),
-                    unsure: Vec::new(),
-                    signin_keys: Vec::new(),
-                });
+                    a.done.is_none(),
+                );
+                if index > a.queue {
+                    unit.state = State::Queued;
+                }
+                list.push(unit);
             }
         }
         // Left over from a killed daemon: copied keys must not linger.
@@ -252,6 +269,9 @@ impl Units {
                 ready: h.probe.is_none(),
             })
             .collect();
+        let asking = (0..plan.productions.len())
+            .filter(|&at| agent(plan, at).is_some_and(|a| a.decide.is_some()))
+            .collect();
         Units {
             list,
             finished: Vec::new(),
@@ -263,6 +283,7 @@ impl Units {
             house_probes: Vec::new(),
             next_spawn: now,
             complete: false,
+            asking,
             versions: None,
         }
     }
@@ -374,8 +395,44 @@ impl Units {
         }
     }
 
-    /// Units already won before the daemon was restarted.
+    /// Units already won before the daemon was restarted. A decide
+    /// line's added workers and ask units are rebuilt from their
+    /// names, so the count survives the restart.
     pub fn restore(&mut self, done: &[String]) {
+        for name in done {
+            if self.list.iter().any(|u| &u.name == name) {
+                continue;
+            }
+            let mut best: Option<(String, usize, bool, u32)> = None;
+            for u in self.list.iter().filter(|u| !u.decision) {
+                let Some(suffix) = name
+                    .strip_prefix(&u.production)
+                    .and_then(|s| s.strip_prefix('-'))
+                else {
+                    continue;
+                };
+                let (decision, digits) = match suffix.strip_prefix("ask-") {
+                    Some(d) => (true, d),
+                    None => (false, suffix),
+                };
+                let Ok(index) = digits.parse::<u32>() else {
+                    continue;
+                };
+                if index == 0 {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|b| u.production.len() > b.0.len()) {
+                    best = Some((u.production.clone(), u.at, decision, index));
+                }
+            }
+            if let Some((prod, at, decision, index)) = best {
+                let mut unit = blank_unit(name.clone(), prod, index, at, true);
+                unit.decision = decision;
+                unit.state = State::Done;
+                unit.note = "done before the restart".into();
+                self.list.push(unit);
+            }
+        }
         for u in self.list.iter_mut().filter(|u| done.contains(&u.name)) {
             u.state = State::Done;
             u.note = "done before the restart".into();
@@ -383,15 +440,31 @@ impl Units {
     }
 
     pub fn finished(&self) -> bool {
-        self.list
-            .iter()
-            .all(|u| matches!(u.state, State::Done | State::Failed))
+        self.asking.is_empty()
+            && self
+                .list
+                .iter()
+                .all(|u| matches!(u.state, State::Done | State::Failed))
     }
 
-    /// Whether every production this one waits for is in place.
+    /// Whether every production this one waits for is in place. A
+    /// decide line is in place only once asking has stopped; a
+    /// failed ask unit means no, it does not fail the line.
     fn open(&self, plan: &Plan, at: usize, services: &Services) -> bool {
         plan.productions[at].after.iter().all(|dep| {
-            let mut units = self.list.iter().filter(|u| &u.production == dep).peekable();
+            if plan
+                .productions
+                .iter()
+                .position(|p| &p.name == dep)
+                .is_some_and(|pos| self.asking.contains(&pos))
+            {
+                return false;
+            }
+            let mut units = self
+                .list
+                .iter()
+                .filter(|u| &u.production == dep && !u.decision)
+                .peekable();
             if units.peek().is_some() {
                 units.all(|u| u.state == State::Done)
             } else {
@@ -403,6 +476,7 @@ impl Units {
     fn notes(&self, plan: &Plan, u: &Unit) -> Notes {
         // The done check names the job; a changed brief is still the same one.
         let job = agent(plan, u.at).map_or_else(String::new, |a| match &a.done {
+            _ if u.decision => a.brief.clone(),
             Some(Check::File(f)) => f.display().to_string(),
             Some(Check::Cmd(c)) => c.clone(),
             _ => a.brief.clone(),
@@ -439,6 +513,38 @@ impl Units {
                 _ => None,
             })
         };
+        if u.decision {
+            let count = |states: &[State]| {
+                self.list
+                    .iter()
+                    .filter(|w| w.at == u.at && !w.decision && states.contains(&w.state))
+                    .count()
+            };
+            let question = a.decide.as_ref().map_or("", |d| d.question.as_str());
+            let mut notes = String::new();
+            for w in self.list.iter().filter(|w| w.at == u.at && !w.decision) {
+                let left = self.notes(plan, w).read();
+                if !left.is_empty() {
+                    notes.push_str(&format!("{}:\n{left}", w.name));
+                }
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("\nNotes left by the workers, oldest first:\n{notes}")
+            };
+            return format!(
+                "{}\n\n{}{}\nWorkers: {} queued, {} running, {} done.\nWrite the single word yes or no to the file {}/{}.answer, then run: h1 done",
+                own(question),
+                own(&a.brief),
+                notes,
+                count(&[State::Queued, State::Waiting]),
+                count(&[State::Running]),
+                count(&[State::Done]),
+                self.dir.display(),
+                u.name,
+            );
+        }
         let done = match &a.done {
             Some(Check::File(f)) => format!("the file {} exists", own(&f.display().to_string())),
             Some(Check::Cmd(c)) => format!("`{}` exits 0", own(c)),
@@ -970,7 +1076,7 @@ impl Units {
         u.house_deaths += u32::from(house_fault);
         let Some(a) = agent(plan, u.at) else { return };
         // It may have finished just before it died: look before replacing it.
-        u.checked = a.done.is_none();
+        u.checked = u.decision || a.done.is_none();
         let own_deaths = u.attempt.saturating_sub(u.house_deaths);
         if let Some(endpoint) = &self.endpoint {
             endpoint.drop_unit(&u.name);
@@ -1017,7 +1123,10 @@ impl Units {
             .iter_mut()
             .find(|u| u.name == name && u.state == State::Running)
             .ok_or_else(|| format!("no running unit {name}"))?;
-        match agent(plan, u.at).and_then(|a| a.done.as_ref()) {
+        match (!u.decision)
+            .then(|| agent(plan, u.at).and_then(|a| a.done.as_ref()))
+            .flatten()
+        {
             None => {
                 u.done = true;
                 Ok("done".into())
@@ -1031,6 +1140,9 @@ impl Units {
 
     fn check_job(&self, plan: &Plan, i: usize) -> Option<Job> {
         let u = &self.list[i];
+        if u.decision {
+            return None;
+        }
         let check = agent(plan, u.at)?.done.clone()?;
         let fill = |text: &str| {
             bp::expand(text, |name| match name {
@@ -1057,7 +1169,13 @@ impl Units {
             let Some(check) = &h.probe else { continue };
             let waiting = self.list.iter().any(|u| {
                 u.state == State::Waiting
-                    && agent(plan, u.at).is_some_and(|a| a.houses.contains(&h.name))
+                    && agent(plan, u.at).is_some_and(|a| {
+                        if u.decision {
+                            a.decide.as_ref().is_some_and(|d| d.house == h.name)
+                        } else {
+                            a.houses.contains(&h.name)
+                        }
+                    })
             });
             let at = self.house_probes.iter().position(|(n, ..)| n == &h.name);
             let due = at.is_none_or(|i| {
@@ -1163,6 +1281,105 @@ impl Units {
         }
     }
 
+    fn said_yes(&self, name: &str) -> bool {
+        std::fs::read_to_string(self.dir.join(format!("{name}.answer")))
+            .is_ok_and(|t| t.trim().eq_ignore_ascii_case("yes"))
+    }
+
+    /// A decide line: one worker first, then a decision unit asks
+    /// whether to add one more. Caps stay code: at most `queue`
+    /// waiting or running, at most MAX_UNITS workers in all.
+    fn ask(&mut self, plan: &Plan, mux: &mut Mux) {
+        let mut still = Vec::new();
+        for at in std::mem::take(&mut self.asking) {
+            let Some(a) = agent(plan, at) else { continue };
+            if a.decide.is_none() {
+                continue;
+            }
+            loop {
+                let workers = self
+                    .list
+                    .iter()
+                    .filter(|u| u.at == at && !u.decision)
+                    .count();
+                let yes = self
+                    .list
+                    .iter()
+                    .filter(|u| {
+                        u.at == at
+                            && u.decision
+                            && matches!(u.state, State::Done | State::Failed)
+                            && self.said_yes(&u.name)
+                    })
+                    .count();
+                if workers > yes || workers >= MAX_UNITS as usize {
+                    break;
+                }
+                let active = self
+                    .list
+                    .iter()
+                    .filter(|u| {
+                        u.at == at
+                            && !u.decision
+                            && matches!(u.state, State::Waiting | State::Running)
+                    })
+                    .count();
+                let k = workers as u32 + 1;
+                let prod = &plan.productions[at].name;
+                let mut unit =
+                    blank_unit(format!("{prod}-{k}"), prod.clone(), k, at, a.done.is_none());
+                if active >= a.queue as usize {
+                    unit.state = State::Queued;
+                }
+                mux.event("spawn-more", &unit.name, "decide answered yes");
+                self.list.push(unit);
+            }
+            let workers: Vec<State> = self
+                .list
+                .iter()
+                .filter(|u| u.at == at && !u.decision)
+                .map(|u| u.state)
+                .collect();
+            let newest = self
+                .list
+                .iter()
+                .filter(|u| u.at == at && u.decision)
+                .max_by_key(|u| u.index);
+            let stopped = workers.len() >= MAX_UNITS as usize
+                || workers.iter().all(|s| *s == State::Failed)
+                || newest.is_some_and(|u| {
+                    matches!(u.state, State::Done | State::Failed) && !self.said_yes(&u.name)
+                });
+            if stopped {
+                continue;
+            }
+            still.push(at);
+            let asking_now = self.list.iter().any(|u| {
+                u.at == at
+                    && u.decision
+                    && matches!(u.state, State::Queued | State::Waiting | State::Running)
+            });
+            let settled = !workers.is_empty()
+                && workers
+                    .iter()
+                    .all(|s| matches!(s, State::Running | State::Done));
+            if !asking_now && settled {
+                let n = self
+                    .list
+                    .iter()
+                    .filter(|u| u.at == at && u.decision)
+                    .count() as u32
+                    + 1;
+                let prod = &plan.productions[at].name;
+                let mut unit = blank_unit(format!("{prod}-ask-{n}"), prod.clone(), n, at, true);
+                unit.decision = true;
+                let _ = std::fs::remove_file(self.dir.join(format!("{}.answer", unit.name)));
+                self.list.push(unit);
+            }
+        }
+        self.asking = still;
+    }
+
     /// Promote queued units while a production has queue room. A unit
     /// that loses goes back to Waiting and keeps its slot; only Done or
     /// Failed frees one.
@@ -1172,7 +1389,9 @@ impl Units {
             let active = self
                 .list
                 .iter()
-                .filter(|u| u.at == at && matches!(u.state, State::Waiting | State::Running))
+                .filter(|u| {
+                    u.at == at && !u.decision && matches!(u.state, State::Waiting | State::Running)
+                })
                 .count();
             let room = (a.queue as usize).saturating_sub(active);
             for u in self
@@ -1191,6 +1410,7 @@ impl Units {
             a.tick(mux);
         }
         self.admit(plan);
+        self.ask(plan, mux);
         let now = Instant::now();
         self.probe_houses(plan, now, jobs);
         for i in 0..self.list.len() {
@@ -1231,7 +1451,16 @@ impl Units {
                     if now < self.next_spawn {
                         continue;
                     }
-                    let Some(house) = self.houses.take(&a.houses, now) else {
+                    let only;
+                    let ladder: &[String] = if self.list[i].decision
+                        && let Some(d) = &a.decide
+                    {
+                        only = vec![d.house.clone()];
+                        &only
+                    } else {
+                        &a.houses
+                    };
+                    let Some(house) = self.houses.take(ladder, now) else {
                         continue;
                     };
                     self.next_spawn = now + Duration::from_millis(plan.spawn_every_ms);
@@ -1259,7 +1488,7 @@ impl Units {
         let Some(house) = plan.houses.iter().find(|h| h.name == u.house) else {
             return;
         };
-        if now >= u.next_done && !u.probing && a.done.is_some() {
+        if now >= u.next_done && !u.probing && !u.decision && a.done.is_some() {
             u.probing = true;
             u.asked_done = now;
             if let Some(job) = self.check_job(plan, i) {
@@ -1277,7 +1506,12 @@ impl Units {
             return;
         };
         // It left: let the done check have the last word before calling it KIA.
-        if !pane.alive() && !u.done && a.done.is_some() && !(u.last_look && !u.probing) {
+        if !pane.alive()
+            && !u.done
+            && !u.decision
+            && a.done.is_some()
+            && !(u.last_look && !u.probing)
+        {
             if !u.probing {
                 u.last_look = true;
                 u.probing = true;
