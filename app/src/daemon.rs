@@ -1,0 +1,297 @@
+//! The H1 daemon's local API. The app is only a client: the daemon runs, and
+//! keeps running, without it.
+
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct Daemon {
+    pub h1: String,
+    pub scope: PathBuf,
+    /// `host:port` and token, asked of `h1 canvas --print`.
+    address: Option<(String, String)>,
+}
+
+#[derive(Clone)]
+pub struct Run {
+    pub text: String,
+    pub fg: Option<u32>,
+    pub bg: Option<u32>,
+    pub bold: bool,
+}
+
+pub type Screen = Arc<Vec<Vec<Run>>>;
+
+#[derive(Clone)]
+pub struct Pane {
+    pub id: u64,
+    pub name: String,
+    pub cols: usize,
+    pub rows: usize,
+    pub exit: Option<i64>,
+    pub note: String,
+    pub rev: u64,
+    pub quiet: u64,
+    pub age: u64,
+    pub pid: u64,
+    pub command: String,
+    pub screen: Screen,
+    /// Columns and rows that hold something: the box is only this big.
+    pub used: (usize, usize),
+}
+
+impl Pane {
+    pub fn status(&self) -> (&'static str, u32) {
+        if self.note.starts_with("KIA") {
+            ("lost", 0xd86a6a)
+        } else if self.note.starts_with("done") || self.exit == Some(0) {
+            ("done", 0x8a8a8a)
+        } else if self.exit.is_some() {
+            ("failed", 0xd86a6a)
+        } else if self.quiet > 120 {
+            ("quiet", 0xc9a04a)
+        } else {
+            ("running", 0x6fbf73)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Step {
+    pub role: String,
+    pub task: String,
+}
+
+#[derive(Clone)]
+pub struct Section {
+    pub name: String,
+    pub note: String,
+    /// The agents that work this section, one after another.
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone)]
+pub struct Plan {
+    pub name: String,
+    pub note: String,
+    pub sections: Vec<Section>,
+}
+
+pub struct State {
+    pub scope: String,
+    pub panes: Vec<Pane>,
+    pub plan: Option<Plan>,
+}
+
+fn word(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}
+
+fn number(v: &Value) -> u64 {
+    v.as_u64().unwrap_or(0)
+}
+
+fn colour(v: &Value) -> Option<u32> {
+    u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok()
+}
+
+fn extent(screen: &[Vec<Run>]) -> (usize, usize) {
+    let (mut cols, mut rows) = (0, 0);
+    for (row, runs) in screen.iter().enumerate() {
+        let (mut col, mut last) = (0, 0);
+        for run in runs {
+            // Rules drawn across the whole width do not make a box wider.
+            let said = run.text.trim_end_matches(|c: char| {
+                c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c)
+            });
+            if !said.is_empty() {
+                last = col + said.chars().count();
+            }
+            col += run.text.chars().count();
+        }
+        if last > 0 {
+            cols = cols.max(last);
+            rows = row + 1;
+        }
+    }
+    (cols, rows)
+}
+
+fn screen(v: &Value) -> Option<Screen> {
+    let rows = v.as_array()?;
+    let run = |r: &Value| Run {
+        text: word(&r["t"]),
+        fg: colour(&r["f"]),
+        bg: colour(&r["b"]),
+        bold: r["bold"].as_bool().unwrap_or(false),
+    };
+    Some(Arc::new(
+        rows.iter()
+            .map(|row| {
+                row.as_array()
+                    .map(|runs| runs.iter().map(run).collect())
+                    .unwrap_or_default()
+            })
+            .collect(),
+    ))
+}
+
+fn plan(fronts: &Value) -> Option<Plan> {
+    let front = fronts.as_array()?.first()?;
+    let steps = |s: &Value| {
+        let list = s["steps"].as_array().cloned().unwrap_or_default();
+        list.iter()
+            .map(|a| Step {
+                role: word(&a["role"]),
+                task: word(&a["task"]),
+            })
+            .collect()
+    };
+    let sections = front["sections"].as_array().cloned().unwrap_or_default();
+    Some(Plan {
+        name: word(&front["name"]),
+        note: word(&front["note"]),
+        sections: sections
+            .iter()
+            .map(|s| Section {
+                name: word(&s["name"]),
+                note: word(&s["note"]),
+                steps: steps(s),
+            })
+            .collect(),
+    })
+}
+
+impl Daemon {
+    pub fn new(h1: String, scope: PathBuf) -> Daemon {
+        Daemon {
+            h1,
+            scope,
+            address: None,
+        }
+    }
+
+    fn connect(&mut self) -> Result<(), String> {
+        let out = Command::new(&self.h1)
+            .args(["canvas", "--print"])
+            .current_dir(&self.scope)
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", self.h1))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let url = text
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("http://"))
+            .ok_or_else(|| format!("no daemon: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
+        let (host, token) = url.split_once("/#t=").ok_or("unreadable daemon address")?;
+        self.address = Some((host.to_owned(), token.to_owned()));
+        Ok(())
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let (host, token) = self.address.as_ref().ok_or("not connected")?;
+        let body = body.to_string();
+        let mut stream = TcpStream::connect(host).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|e| e.to_string())?;
+        // HTTP/1.0: the answer comes whole, never in chunks.
+        write!(
+            stream,
+            "POST /v1/{path} HTTP/1.0\r\nHost: {host}\r\nx-h1-token: {token}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .map_err(|e| e.to_string())?;
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).map_err(|e| e.to_string())?;
+        let split = reply
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or("short answer from the daemon")?;
+        let head = String::from_utf8_lossy(&reply[..split]);
+        if !head
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|code| code == "200")
+        {
+            return Err(head.lines().next().unwrap_or("request refused").to_owned());
+        }
+        serde_json::from_slice(&reply[split + 4..]).map_err(|e| e.to_string())
+    }
+
+    /// One request, looking the daemon up again if it moved.
+    pub fn call(&mut self, path: &str, body: &Value) -> Result<Value, String> {
+        if self.address.is_none() {
+            self.connect()?;
+        }
+        self.post(path, body).or_else(|_| {
+            self.connect()?;
+            self.post(path, body)
+        })
+    }
+
+    /// Everything on show. Screens already held at the same revision are kept.
+    pub fn state(&mut self, old: &[Pane]) -> Result<State, String> {
+        let known: HashMap<String, u64> = old.iter().map(|p| (p.id.to_string(), p.rev)).collect();
+        let v = self.call(
+            "state",
+            &json!({ "known": known, "screens": true, "since": 0 }),
+        )?;
+        let panes = v["panes"].as_array().cloned().unwrap_or_default();
+        let panes = panes
+            .iter()
+            .map(|p| {
+                let (id, cols, rows) = (
+                    number(&p["id"]),
+                    number(&p["cols"]) as usize,
+                    number(&p["rows"]) as usize,
+                );
+                let before = old.iter().find(|o| o.id == id);
+                let fresh = screen(&p["screen"]);
+                let same_size = before.is_some_and(|o| (o.cols, o.rows) == (cols, rows));
+                let used = match (&fresh, before) {
+                    // Grows with what is shown; shrinks only on a resize.
+                    (Some(s), Some(o)) if same_size => {
+                        let now = extent(s);
+                        (now.0.max(o.used.0), now.1.max(o.used.1))
+                    }
+                    (Some(s), _) => extent(s),
+                    (None, Some(o)) => o.used,
+                    (None, None) => (0, 0),
+                };
+                Pane {
+                    id,
+                    name: word(&p["name"]),
+                    cols,
+                    rows,
+                    exit: p["exit"].as_i64(),
+                    note: word(&p["note"]),
+                    rev: if fresh.is_some() {
+                        number(&p["rev"])
+                    } else {
+                        before.map_or(0, |o| o.rev)
+                    },
+                    quiet: number(&p["quiet"]),
+                    age: number(&p["age"]),
+                    pid: number(&p["pid"]),
+                    command: word(&p["command"]),
+                    screen: fresh
+                        .or_else(|| before.map(|o| o.screen.clone()))
+                        .unwrap_or_default(),
+                    used,
+                }
+            })
+            .collect();
+        Ok(State {
+            scope: word(&v["scope"]),
+            panes,
+            plan: plan(&v["fronts"]),
+        })
+    }
+}

@@ -225,10 +225,21 @@ move it (`Tidy` packs them again), double-click to zoom to one, click to type.
 On Omarchy it takes the desktop theme's colours.
 
 A `h1.fronts.json` file in the scope's folder adds battlefronts, each one card
-with several objectives. H1 only shows them; it runs nothing from the file.
+with several objectives (the browser canvas) or `sections`, each with the agents
+that work it in turn (the desktop app). H1 only shows them; it runs nothing from
+the file.
 
     [{ "name": "Release", "note": "this week", "objectives": [
        { "name": "Tests green", "detail": "CI and act", "where": "laptop", "state": "not started" }] }]
+
+## The desktop app
+
+`app/` is a native (GPUI) client of the daemon: the canvas, a chat-like view of
+one agent with a box to write to it, a details panel and settings. It builds on
+its own, so the runtime needs no desktop libraries.
+
+    cargo build --release --manifest-path app/Cargo.toml
+    h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus]
 
 ## What happens to a unit
 
