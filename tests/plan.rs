@@ -309,3 +309,29 @@ fn init_names_cargo_and_required_variable_without_values() {
     assert!(!plan.contains("do-not-print-this"), "{plan}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn observer_block_parses_with_default_question() {
+    let plan = built(
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] brief = \"job\" } observer { house = \"h\" rounds = 2 }",
+        &[],
+    )
+    .unwrap();
+    let observer = plan.observer.unwrap();
+    assert_eq!(observer.house, "h");
+    assert_eq!(observer.rounds, 2);
+    assert_eq!(observer.question, "Is the milestone met?");
+}
+
+#[test]
+fn observer_rounds_out_of_range_is_an_error() {
+    let problems = built(
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] brief = \"job\" } observer { house = \"h\" rounds = 4 }",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("`rounds` is 1 to 3")),
+        "{problems:?}"
+    );
+}

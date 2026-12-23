@@ -48,6 +48,13 @@ pub struct Decide {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Observer {
+    pub house: String,
+    pub question: String,
+    pub rounds: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Agent {
     /// The ladder: first choice first.
     pub houses: Vec<String>,
@@ -160,6 +167,8 @@ pub struct Plan {
     #[serde(default)]
     pub embedder: Option<crate::recall::Embedder>,
     /// In build order: everything comes after what it waits for.
+    #[serde(default)]
+    pub observer: Option<Observer>,
     pub productions: Vec<Production>,
     pub spawn_every_ms: u64,
     /// The host's tooling, as every unit is told it.
@@ -962,6 +971,38 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         });
     }
 
+    let mut observer: Option<Observer> = None;
+    for block in blocks.iter().filter(|b| b.kind == "observer") {
+        if observer.is_some() {
+            problems.push(format!("line {}: observer is declared twice", block.line));
+        }
+        let mut f = Fields::new(block);
+        let house = f
+            .take("house", "a string", &mut problems, string)
+            .unwrap_or_default();
+        let question = f
+            .take("question", "a string", &mut problems, string)
+            .unwrap_or_else(|| "Is the milestone met?".into());
+        let rounds = f
+            .take("rounds", "a number", &mut problems, number)
+            .unwrap_or(1);
+        f.finish(&mut problems);
+        if !houses.iter().any(|x| x.name == house) {
+            problems.push(format!(
+                "line {}: observer: no house \"{house}\"",
+                block.line
+            ));
+        }
+        if !(1..=3).contains(&rounds) {
+            problems.push(format!("line {}: observer: `rounds` is 1 to 3", block.line));
+        }
+        observer = Some(Observer {
+            house,
+            question,
+            rounds,
+        });
+    }
+
     for block in &blocks {
         if ![
             "env",
@@ -971,11 +1012,12 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             "house",
             "mcp",
             "production",
+            "observer",
         ]
         .contains(&block.kind.as_str())
         {
             problems.push(format!(
-                "line {}: unknown block `{}`; blocks are env, variable, defaults, embedder, house, mcp, production",
+                "line {}: unknown block `{}`; blocks are env, variable, defaults, embedder, house, mcp, production, observer",
                 block.line, block.kind
             ));
         }
@@ -1097,6 +1139,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         houses,
         mcps,
         embedder,
+        observer,
         productions,
         spawn_every_ms,
         tools: tools.join(", "),
