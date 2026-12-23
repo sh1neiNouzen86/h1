@@ -1,6 +1,7 @@
 //! h1: one runtime per scope. Outside in: environment, terminals, services,
 //! productions, agent units.
 
+pub mod acp;
 pub mod bp;
 pub mod bus;
 pub mod client;
@@ -20,3 +21,5 @@ pub mod run;
 pub mod scope;
 pub mod services;
 pub mod units;
+
+pub mod agents;

@@ -24,6 +24,7 @@ const MAX_BODY: u64 = 4 << 20;
 pub enum Msg {
     Mux(MuxMsg),
     Probe(Probed),
+    Acp(String, crate::acp::Out),
     Api {
         path: String,
         body: Value,
@@ -47,6 +48,7 @@ struct Daemon {
     stopping: Option<Instant>,
     remembered: String,
     outbox: Sender<crate::outbox::Msg>,
+    acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -177,12 +179,18 @@ impl Daemon {
                 Ok(json!({}))
             }
             "mem" => {
-                let pids = self
+                let mcp = self
                     .endpoint
                     .pool()
                     .map(|pool| pool.pids())
                     .unwrap_or_default();
-                Ok(mem::report(&self.mux, &pids))
+                let acp = self
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.units.agents.as_ref())
+                    .map(|agents| agents.pids())
+                    .unwrap_or_default();
+                Ok(mem::report(&self.mux, &mcp, &acp))
             }
             "state" => {
                 let state = self.state(&body);
@@ -270,6 +278,7 @@ impl Daemon {
         let endpoint = self.endpoint.clone();
         if let Some(run) = &mut self.run {
             run.units.endpoint = Some(endpoint);
+            run.units.agents = Some(crate::agents::Agents::new(self.acp.clone()));
         }
         self.endpoint.set(pool);
         self.mux.bus.hide(self.secrets());
@@ -299,6 +308,13 @@ impl Daemon {
                     self.endpoint
                         .pool()
                         .map(|pool| pool.pids())
+                        .unwrap_or_default(),
+                )
+                .chain(
+                    self.run
+                        .as_ref()
+                        .and_then(|r| r.units.agents.as_ref())
+                        .map(|agents| agents.pids())
                         .unwrap_or_default(),
                 )
                 .filter_map(|pid| Some((pid, started(pid)?)))
@@ -445,6 +461,11 @@ impl Daemon {
                         run.probed(&mut self.mux, p);
                     }
                 }
+                Ok(Msg::Acp(owner, out)) => {
+                    if let Some(run) = &mut self.run {
+                        run.units.acp(&mut self.mux, &owner, out);
+                    }
+                }
                 Ok(Msg::Api { path, body, reply }) => {
                     let _ = reply.send(self.api(&path, body));
                 }
@@ -581,6 +602,26 @@ fn answer(
 ) {
     let url = req.url().to_owned();
     if let Some(name) = url.strip_prefix("/mcp/") {
+        if name == "h1" {
+            endpoint.serve_own(req, |unit| {
+                let (reply, answer) = channel();
+                let _ = queue.send(Msg::Api {
+                    path: "done".into(),
+                    body: json!({ "unit": unit }),
+                    reply,
+                });
+                match answer.recv_timeout(Duration::from_secs(20)) {
+                    Ok(Ok(v)) => Ok(v
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()),
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Err("daemon is busy or stopping".into()),
+                }
+            });
+            return;
+        }
         endpoint.serve(req, name, &bus.hidden());
         return;
     }
@@ -732,6 +773,17 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     mux.bus.resume_from(recovered.last, recovered.events);
     mux.bus.attach(outbox.sender());
+    let (acp, acp_inbox) = std::sync::mpsc::channel::<(String, crate::acp::Out)>();
+    {
+        let queue = queue.clone();
+        std::thread::spawn(move || {
+            while let Ok((owner, out)) = acp_inbox.recv() {
+                if queue.send(Msg::Acp(owner, out)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let mut daemon = Daemon {
         scope: scope.clone(),
         mux,
@@ -741,6 +793,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         stopping: None,
         remembered: recovered.state.clone().unwrap_or_default(),
         outbox: outbox.sender(),
+        acp,
     };
     daemon.mux.bus.hide(daemon.secrets());
     daemon.recover(recovered.state);

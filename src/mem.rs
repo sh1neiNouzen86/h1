@@ -31,7 +31,7 @@ fn children() -> HashMap<u32, Vec<u32>> {
     out
 }
 
-pub fn report(mux: &Mux, mcp: &[u32]) -> Value {
+pub fn report(mux: &Mux, mcp: &[u32], acp: &[u32]) -> Value {
     let children = children();
     let tree = |root: u32| {
         let mut left = vec![root];
@@ -49,10 +49,13 @@ pub fn report(mux: &Mux, mcp: &[u32]) -> Value {
         entry.0 += 1;
         entry.1 += tree(pid);
     }
-    if !mcp.is_empty() {
-        let entry = kinds.entry("mcp").or_default();
-        entry.0 += mcp.len() as u64;
-        entry.1 += mcp.iter().map(|pid| tree(*pid)).sum::<u64>();
+    // Processes without a pane: shared MCP servers and shared agent processes.
+    for (kind, pids) in [("mcp", mcp), ("acp", acp)] {
+        if !pids.is_empty() {
+            let entry = kinds.entry(kind).or_default();
+            entry.0 += pids.len() as u64;
+            entry.1 += pids.iter().map(|pid| tree(*pid)).sum::<u64>();
+        }
     }
     let daemon = pss(std::process::id());
     let total = daemon + kinds.values().map(|(_, k)| k).sum::<u64>();

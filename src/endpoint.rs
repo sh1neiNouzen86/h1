@@ -3,6 +3,7 @@
 use crate::mcp::{Pool, Reply};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -51,10 +52,42 @@ pub fn unit_of(key: &[u8], token: &str, name: &str) -> Option<String> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Callers {
+    units: HashSet<String>,
+    sessions: HashMap<String, (String, Vec<String>)>,
+}
+
+pub(crate) fn caller(
+    callers: &Callers,
+    token_unit: &str,
+    server: &str,
+    message: &Value,
+) -> Option<String> {
+    if !callers.units.contains(token_unit)
+        || message.get("method").and_then(Value::as_str) != Some("tools/call")
+    {
+        return Some(token_unit.to_owned());
+    }
+    let Some(sid) = message
+        .pointer("/params/_meta/ai.opencode~1sessionID")
+        .and_then(Value::as_str)
+    else {
+        return Some(token_unit.to_owned());
+    };
+    let (unit, names) = callers.sessions.get(sid)?;
+    if server == "h1" || names.iter().any(|name| name == server) {
+        Some(unit.clone())
+    } else {
+        None
+    }
+}
+
 pub struct Endpoint {
     pub port: u16,
     key: [u8; 32],
     pool: Mutex<Option<Arc<Pool>>>,
+    callers: Mutex<Callers>,
 }
 
 impl Endpoint {
@@ -65,11 +98,13 @@ impl Endpoint {
             port,
             key,
             pool: Mutex::new(None),
+            callers: Mutex::new(Callers::default()),
         })
     }
 
     pub fn set(&self, pool: Option<Pool>) {
         *self.pool.lock().expect("endpoint pool lock") = pool.map(Arc::new);
+        *self.callers.lock().expect("endpoint callers lock") = Callers::default();
     }
 
     pub fn pool(&self) -> Option<Arc<Pool>> {
@@ -93,7 +128,25 @@ impl Endpoint {
         format!("http://127.0.0.1:{}/v1/unit", self.port)
     }
 
+    /// A unit that shares an agent process. From here on its token is not proof
+    /// of who calls: a tool call has to name a session that `bind` knows.
+    pub fn share(&self, unit: &str) {
+        let mut callers = self.callers.lock().expect("endpoint callers lock");
+        callers.units.insert(unit.to_owned());
+    }
+
+    pub fn bind(&self, sid: String, unit: String, names: Vec<String>) {
+        let mut callers = self.callers.lock().expect("endpoint callers lock");
+        callers.units.insert(unit.clone());
+        callers.sessions.insert(sid, (unit, names));
+    }
+
     pub fn drop_unit(&self, unit: &str) {
+        self.callers
+            .lock()
+            .expect("endpoint callers lock")
+            .sessions
+            .retain(|_, (session_unit, _)| *session_unit != unit);
         if let Some(pool) = self.pool() {
             pool.drop_unit(unit);
         }
@@ -101,8 +154,132 @@ impl Endpoint {
 
     pub fn serve(&self, req: tiny_http::Request, name: &str, secrets: &[String]) {
         let pool = self.pool();
-        answer(req, name, &self.key, pool.as_deref(), secrets);
+        answer(
+            req,
+            name,
+            &self.key,
+            pool.as_deref(),
+            secrets,
+            &self.callers,
+        );
     }
+
+    /// H1's own MCP server: one `done` tool, the bearer token naming the unit.
+    pub fn serve_own(
+        &self,
+        mut req: tiny_http::Request,
+        done: impl FnOnce(&str) -> Result<String, String>,
+    ) {
+        if req.headers().iter().any(|h| h.field.equiv("Origin")) {
+            return empty(req, 403);
+        }
+        if *req.method() != Method::Post {
+            let response = Response::empty(405).with_header(header("Allow", "POST"));
+            let _ = req.respond(response);
+            return;
+        }
+        let bearer = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"))
+            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
+            .map(str::to_owned);
+        let Some(unit) = bearer.and_then(|t| unit_of(&self.key, &t, "h1")) else {
+            return empty(req, 401);
+        };
+        let mut raw = Vec::new();
+        let read = req.as_reader().take(1024 * 1024).read_to_end(&mut raw);
+        let message = read
+            .ok()
+            .and_then(|_| serde_json::from_slice::<Value>(&raw).ok())
+            .filter(Value::is_object);
+        let Some(message) = message else {
+            return empty(req, 400);
+        };
+        let resolved = {
+            let callers = self.callers.lock().expect("endpoint callers lock");
+            caller(&callers, &unit, "h1", &message)
+        };
+        let Some(unit) = resolved else {
+            return unknown_caller(req, &message);
+        };
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        if method.starts_with("notifications/") {
+            return empty(req, 202);
+        }
+        let reply = match method {
+            "initialize" => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": message
+                        .get("params")
+                        .and_then(|p| p.get("protocolVersion"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "h1", "version": env!("CARGO_PKG_VERSION") },
+                },
+            }),
+            "ping" => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "tools/list" => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": [{
+                    "name": "done",
+                    "description": "Report that your work is finished.",
+                    "inputSchema": { "type": "object", "properties": {} },
+                }] },
+            }),
+            "tools/call"
+                if message
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    == Some("done") =>
+            {
+                let (text, is_error) = match done(&unit) {
+                    Ok(text) => (text, false),
+                    Err(text) => (text, true),
+                };
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": is_error,
+                    },
+                })
+            }
+            _ => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "method not found" },
+            }),
+        };
+        let response = Response::from_string(reply.to_string())
+            .with_status_code(200)
+            .with_header(header("Content-Type", "application/json"))
+            .with_chunked_threshold(usize::MAX);
+        let _ = req.respond(response);
+    }
+}
+
+fn unknown_caller(req: tiny_http::Request, message: &Value) {
+    let reply = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": message.get("id").cloned().unwrap_or(Value::Null),
+        "error": {
+            "code": -32000,
+            "message": "h1 cannot tell which unit is calling, or it may not use this server",
+        },
+    });
+    let response = Response::from_string(reply.to_string())
+        .with_status_code(200)
+        .with_header(header("Content-Type", "application/json"))
+        .with_chunked_threshold(usize::MAX);
+    let _ = req.respond(response);
 }
 
 fn header(name: &str, value: &str) -> Header {
@@ -114,12 +291,13 @@ fn empty(req: tiny_http::Request, status: u16) {
 }
 
 /// Answer one /mcp/<name> request. Runs on the request's own thread, never the core thread.
-pub fn answer(
+pub(crate) fn answer(
     mut req: tiny_http::Request,
     name: &str,
     key: &[u8],
     pool: Option<&Pool>,
     secrets: &[String],
+    callers: &Mutex<Callers>,
 ) {
     if req.headers().iter().any(|h| h.field.equiv("Origin")) {
         return empty(req, 403);
@@ -149,6 +327,13 @@ pub fn answer(
         .filter(Value::is_object);
     let Some(message) = message else {
         return empty(req, 400);
+    };
+    let resolved = {
+        let callers = callers.lock().expect("endpoint callers lock");
+        caller(&callers, &unit, name, &message)
+    };
+    let Some(unit) = resolved else {
+        return unknown_caller(req, &message);
     };
     let accepts_sse = req.headers().iter().any(|h| {
         h.field.equiv("Accept")

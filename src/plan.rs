@@ -68,6 +68,15 @@ pub struct Production {
 pub struct House {
     pub name: String,
     pub run: Vec<String>,
+    /// An ACP agent command instead of `run`: one process, many sessions.
+    #[serde(default)]
+    pub acp: Vec<String>,
+    /// Sessions one ACP process may hold at once.
+    #[serde(default)]
+    pub sessions: u32,
+    /// Tool kinds an ACP unit may use without being asked.
+    #[serde(default)]
+    pub allow: Vec<String>,
     pub slots: u32,
     pub env: Vars,
     /// Screen text that means the provider, not the unit, is in trouble.
@@ -449,6 +458,13 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let mut run = f
             .take("run", "a list of strings", &mut problems, strings)
             .unwrap_or_default();
+        let mut acp = f
+            .take("acp", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        let sessions_given = f.take("sessions", "a number", &mut problems, number);
+        let allow = f
+            .take("allow", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
         let slots = f
             .take("slots", "a number", &mut problems, number)
             .unwrap_or(1);
@@ -470,13 +486,38 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         f.finish(&mut problems);
         let mut all = base_env.clone();
         all.extend(house_env.clone());
-        command(&what, &mut run, input.scope, &all, &mut problems);
+        if run.is_empty() == acp.is_empty() {
+            problems.push(format!("{what}: give it exactly one of `run` or `acp`"));
+        }
+        if acp.is_empty() && sessions_given.is_some() {
+            problems.push(format!("{what}: `sessions` is only for an `acp` house"));
+        }
+        if acp.is_empty() && !allow.is_empty() {
+            problems.push(format!("{what}: `allow` is only for an `acp` house"));
+        }
+        let sessions = if acp.is_empty() {
+            0
+        } else {
+            sessions_given.unwrap_or(10)
+        };
+        if !acp.is_empty() && sessions == 0 {
+            problems.push(format!("{what}: `sessions` must be at least 1"));
+        }
+        if !run.is_empty() {
+            command(&what, &mut run, input.scope, &all, &mut problems);
+        }
+        if !acp.is_empty() {
+            command(&what, &mut acp, input.scope, &all, &mut problems);
+        }
         if houses.iter().any(|h| h.name == name) {
             problems.push(format!("{what} is declared twice"));
         }
         houses.push(House {
             name,
             run,
+            acp,
+            sessions,
+            allow,
             slots,
             env: house_env,
             fail: fail.unwrap_or_else(|| {

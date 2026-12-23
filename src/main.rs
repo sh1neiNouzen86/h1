@@ -159,12 +159,12 @@ fn print_plan(plan: &Plan) {
         plan.env.len()
     );
     for h in &plan.houses {
-        println!(
-            "house      {:<12} {} slots   {}",
-            h.name,
-            h.slots,
+        let command = if h.acp.is_empty() {
             h.run.join(" ")
-        );
+        } else {
+            format!("acp {}  ({} sessions)", h.acp.join(" "), h.sessions)
+        };
+        println!("house      {:<12} {} slots   {}", h.name, h.slots, command);
     }
     for (step, p) in plan.productions.iter().enumerate() {
         let after = if p.after.is_empty() {

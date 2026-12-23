@@ -86,6 +86,7 @@ pub enum Job {
 pub struct Units {
     pub list: Vec<Unit>,
     pub endpoint: Option<std::sync::Arc<crate::endpoint::Endpoint>>,
+    pub agents: Option<crate::agents::Agents>,
     pub houses: Houses,
     pub kia: u32,
     /// Where each unit keeps its session.
@@ -99,6 +100,18 @@ fn is_pi(argv: &[String]) -> bool {
     argv.first()
         .and_then(|p| Path::new(p).file_name())
         .is_some_and(|n| n == "pi")
+}
+
+/// Add `permission: ask` to the config OpenCode reads from its environment,
+/// unless the plan's own content already sets `permission`.
+fn ask_first(env: &mut crate::env::Vars) -> Result<(), String> {
+    const NAME: &str = "OPENCODE_CONFIG_CONTENT";
+    let text = env.get(NAME).map_or("{}", String::as_str);
+    let mut config: serde_json::Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| format!("{NAME} is not a JSON object: {e}"))?;
+    config.entry("permission").or_insert_with(|| "ask".into());
+    env.insert(NAME.into(), Value::Object(config).to_string());
+    Ok(())
 }
 
 fn agent(plan: &Plan, at: usize) -> Option<&Agent> {
@@ -156,6 +169,7 @@ impl Units {
         Units {
             list,
             endpoint: None,
+            agents: None,
             houses: Houses(houses),
             kia: 0,
             dir,
@@ -326,6 +340,10 @@ impl Units {
         ) else {
             return;
         };
+        if !h.acp.is_empty() {
+            self.spawn_acp(plan, mux, i, house);
+            return;
+        }
         let endpoint = self.endpoint.clone().filter(|_| !p.mcp.is_empty());
         if let Some(endpoint) = &endpoint {
             endpoint.drop_unit(&u.name);
@@ -418,6 +436,126 @@ impl Units {
         }
     }
 
+    fn spawn_acp(&mut self, plan: &Plan, mux: &mut Mux, i: usize, house: String) {
+        let u = &self.list[i];
+        let p = &plan.productions[u.at];
+        let (Some(a), Some(h)) = (
+            agent(plan, u.at),
+            plan.houses.iter().find(|h| h.name == house),
+        ) else {
+            return;
+        };
+        let unit_dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
+        let _ = std::fs::create_dir_all(&unit_dir);
+        let fill = |text: &str| {
+            bp::expand(text, |name| match name {
+                "unit" => Some(u.name.clone()),
+                "index" => Some(u.index.to_string()),
+                "unit_dir" => Some(unit_dir.display().to_string()),
+                _ => None,
+            })
+        };
+        let mut env = plan.env.clone();
+        env.extend(h.env.iter().map(|(k, v)| (k.clone(), fill(v))));
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(bin) = exe.parent()
+        {
+            let path = env.get("PATH").cloned().unwrap_or_default();
+            env.insert("PATH".into(), format!("{}:{path}", bin.display()));
+        }
+        // OpenCode asks about nothing unless told to, and the plan can only
+        // answer what it is asked.
+        let opencode = h
+            .acp
+            .first()
+            .and_then(|p| Path::new(p).file_name())
+            .is_some_and(|n| n == "opencode");
+        if opencode && let Err(e) = ask_first(&mut env) {
+            self.lose(plan, mux, i, &e, true);
+            return;
+        }
+        let mut brief = self.brief(plan, u, a, &p.cwd);
+        for value in &plan.secrets {
+            brief = brief.replace(value, "<secret>");
+        }
+        let _ = std::fs::write(unit_dir.join("brief"), &brief);
+        let brief = brief.replace(
+            "run this in a shell: h1 done",
+            "call the `done` tool of the `h1` server (where tools are reached through \
+             `execute`, run exactly `return await tools.h1.done({})` and nothing else)",
+        );
+        let mut allow = h.allow.clone();
+        allow.push("h1_done".into());
+        let mcp = match &self.endpoint {
+            Some(endpoint) => {
+                let servers: Vec<&String> =
+                    p.mcp.iter().filter(|name| name.as_str() != "h1").collect();
+                let mut names: Vec<String> = servers.iter().map(|name| (*name).clone()).collect();
+                names.push("h1".into());
+                let token = endpoint.token(&u.name, &names);
+                let mut entries = vec![serde_json::json!({
+                    "type": "http",
+                    "name": "h1",
+                    "url": format!("{}/h1", endpoint.url()),
+                    "headers": [{
+                        "name": "Authorization",
+                        "value": format!("Bearer {token}"),
+                    }],
+                })];
+                entries.extend(servers.iter().map(|name| {
+                    serde_json::json!({
+                        "type": "http",
+                        "name": name,
+                        "url": format!("{}/{name}", endpoint.url()),
+                        "headers": [{
+                            "name": "Authorization",
+                            "value": format!("Bearer {token}"),
+                        }],
+                    })
+                }));
+                entries
+            }
+            None => Vec::new(),
+        };
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.share(&u.name);
+        }
+        let spawned = match &mut self.agents {
+            Some(agents) => agents.start(
+                mux,
+                crate::agents::Start {
+                    house: &house,
+                    argv: &h.acp,
+                    sessions: h.sessions,
+                    env: &env,
+                    root: &plan.scope,
+                    unit: &u.name,
+                    attempt: u.attempt,
+                    cwd: &p.cwd,
+                    mcp,
+                    brief,
+                    allow,
+                    tag: Tag {
+                        kind: "agent".into(),
+                        production: u.production.clone(),
+                        index: u.index as usize,
+                        generation: u.attempt,
+                        house: house.clone(),
+                    },
+                },
+            ),
+            None => Err("acp agents are not configured".into()),
+        };
+        match spawned {
+            Ok(pane) => {
+                let u = &mut self.list[i];
+                u.pane = Some(pane);
+                u.state = State::Running;
+            }
+            Err(e) => self.lose(plan, mux, i, &e, true),
+        }
+    }
+
     /// Take a running unit off the field and line up its replacement.
     fn lose(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, house_fault: bool) {
         let u = &mut self.list[i];
@@ -428,6 +566,9 @@ impl Units {
                 pane.note = note;
                 pane.rev += 1;
             }
+        }
+        if let Some(a) = &mut self.agents {
+            a.end(mux, &u.name);
         }
         self.houses.release(&u.house);
         self.kia += 1;
@@ -460,6 +601,9 @@ impl Units {
                 pane.rev += 1;
             }
             self.houses.release(&u.house);
+        }
+        if let Some(a) = &mut self.agents {
+            a.end(mux, &u.name);
         }
         u.state = State::Done;
         if let Some(endpoint) = &self.endpoint {
@@ -584,7 +728,28 @@ impl Units {
         }
     }
 
+    pub fn acp(&mut self, mux: &mut Mux, owner: &str, out: crate::acp::Out) {
+        if let crate::acp::Out::Session(session) = &out {
+            if let (Some(agents), Some(endpoint)) = (&self.agents, &self.endpoint)
+                && let Some((unit, servers)) = agents.unit_of(owner)
+            {
+                endpoint.bind(session.clone(), unit.to_owned(), servers.to_vec());
+            }
+            return;
+        }
+        let body = match &mut self.agents {
+            Some(a) => a.handle(mux, owner, out),
+            None => None,
+        };
+        if let Some((_, body)) = body {
+            self.report(mux, &body);
+        }
+    }
+
     pub fn tick(&mut self, plan: &Plan, mux: &mut Mux, services: &Services, jobs: &mut Vec<Job>) {
+        if let Some(a) = &mut self.agents {
+            a.tick(mux);
+        }
         let now = Instant::now();
         self.probe_houses(plan, now, jobs);
         for i in 0..self.list.len() {

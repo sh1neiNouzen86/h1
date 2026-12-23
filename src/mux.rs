@@ -89,13 +89,19 @@ pub struct Pane {
     terminal: Terminal<'static, 'static>,
     render: RenderState<'static>,
     replies: Rc<RefCell<Vec<u8>>>,
-    input: Sender<Vec<u8>>,
-    master: Box<dyn MasterPty + Send>,
+    /// Typed input to the process; `None` for a pane H1 feeds itself.
+    input: Option<Sender<Vec<u8>>>,
+    master: Option<Box<dyn MasterPty + Send>>,
 }
 
 impl Pane {
     pub fn alive(&self) -> bool {
         self.exit.is_none()
+    }
+
+    /// Asked to end, but not finished yet.
+    pub fn asked_to_end(&self) -> bool {
+        self.kill_at.is_some() && self.alive()
     }
 
     /// Note whether the screen says anything new.
@@ -371,11 +377,93 @@ impl Mux {
             terminal,
             render,
             replies,
-            input,
-            master: pair.master,
+            input: Some(input),
+            master: Some(pair.master),
         });
         self.prune();
         Ok(id)
+    }
+
+    /// A pane with no process: H1 feeds its screen itself with [`Mux::feed`]
+    /// and ends it with [`Mux::finish`].
+    pub fn open(&mut self, name: &str, tag: Tag, cols: u16, rows: u16) -> Result<u64, String> {
+        let fail = |e: &dyn std::fmt::Display| format!("{name}: {e}");
+        if self.panes.iter().any(|p| p.name == name && p.alive()) {
+            return Err(fail(&"a pane with this name is already running"));
+        }
+        let (cols, rows) = (cols.clamp(20, 500), rows.clamp(5, 200));
+        let mut terminal = Terminal::new(TerminalOptions {
+            cols,
+            rows,
+            max_scrollback: SCROLLBACK_BYTES,
+        })
+        .map_err(|e| fail(&e))?;
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let sink_replies = replies.clone();
+        terminal
+            .on_pty_write(move |_, data| sink_replies.borrow_mut().extend_from_slice(data))
+            .map_err(|e| fail(&e))?;
+        let render = RenderState::new().map_err(|e| fail(&e))?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let now = Instant::now();
+        self.panes.push(Pane {
+            id,
+            name: name.to_owned(),
+            argv: Vec::new(),
+            tag,
+            cols,
+            rows,
+            pid: None,
+            exit: None,
+            note: String::new(),
+            rev: 1,
+            started: now,
+            last_change: now,
+            screen_hash: 0,
+            kill_at: None,
+            fresh: false,
+            looked: now,
+            terminal,
+            render,
+            replies,
+            input: None,
+            master: None,
+        });
+        self.prune();
+        Ok(id)
+    }
+
+    /// Write text to a pane's screen, as process output would arrive.
+    pub fn feed(&mut self, id: u64, text: &str) {
+        let Some(pane) = self.get_mut(id) else { return };
+        pane.terminal
+            .vt_write(text.replace('\n', "\r\n").as_bytes());
+        let replies = std::mem::take(&mut *pane.replies.borrow_mut());
+        if !replies.is_empty()
+            && let Some(input) = &pane.input
+        {
+            let _ = input.send(replies);
+        }
+        pane.rev += 1;
+        pane.fresh = true;
+    }
+
+    /// End a pane, as a process exit does.
+    pub fn finish(&mut self, id: u64, code: i32) {
+        let Some(pane) = self.get_mut(id) else { return };
+        pane.look();
+        pane.exit = Some(code);
+        pane.kill_at = None;
+        pane.rev += 1;
+        let name = pane.name.clone();
+        let note = pane.note.clone();
+        let detail = if note.is_empty() {
+            format!("code {code}")
+        } else {
+            note
+        };
+        self.event("exited", &name, detail);
     }
 
     fn prune(&mut self) {
@@ -394,35 +482,26 @@ impl Mux {
                 let Some(pane) = self.get_mut(id) else { return };
                 pane.terminal.vt_write(&data);
                 let replies = std::mem::take(&mut *pane.replies.borrow_mut());
-                if !replies.is_empty() {
-                    let _ = pane.input.send(replies);
+                if !replies.is_empty()
+                    && let Some(input) = &pane.input
+                {
+                    let _ = input.send(replies);
                 }
                 pane.rev += 1;
                 // Reading the screen costs far more than feeding it, so it is
                 // compared on a timer, not for every chunk.
                 pane.fresh = true;
             }
-            MuxMsg::Exit(id, code) => {
-                let Some(pane) = self.get_mut(id) else { return };
-                pane.look();
-                pane.exit = Some(code);
-                pane.kill_at = None;
-                pane.rev += 1;
-                let name = pane.name.clone();
-                let note = pane.note.clone();
-                let detail = if note.is_empty() {
-                    format!("code {code}")
-                } else {
-                    note
-                };
-                self.event("exited", &name, detail);
-            }
+            MuxMsg::Exit(id, code) => self.finish(id, code),
         }
     }
 
     pub fn send(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
         match self.named(name) {
-            Some(p) if p.alive() => p.input.send(data.to_vec()).map_err(|e| e.to_string()),
+            Some(p) if p.alive() => match &p.input {
+                Some(input) => input.send(data.to_vec()).map_err(|e| e.to_string()),
+                None => Err(format!("{name} takes no typed input")),
+            },
             Some(_) => Err(format!("{name} has exited")),
             None => Err(format!("no pane named {name}")),
         }
@@ -436,14 +515,16 @@ impl Mux {
         pane.terminal
             .resize(cols, rows, 0, 0)
             .map_err(|e| e.to_string())?;
-        pane.master
-            .resize(PtySize {
-                cols,
-                rows,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| e.to_string())?;
+        if let Some(master) = &pane.master {
+            master
+                .resize(PtySize {
+                    cols,
+                    rows,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| e.to_string())?;
+        }
         (pane.cols, pane.rows) = (cols, rows);
         pane.rev += 1;
         Ok(())

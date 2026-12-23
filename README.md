@@ -68,6 +68,25 @@ Inside a unit, `h1 done` reports the objective complete.
 The brief is passed as the last argument of the house's command, followed by the
 unit's post, the done condition and the tools found on this host.
 
+A house can instead share one agent process among many units, over the Agent
+Client Protocol. It takes `acp` in place of `run`:
+
+    house "opencode" {
+      acp = ["opencode", "acp"]
+      sessions = 10                              # units per process
+      slots = 20
+      allow = ["shell", "read", "edit"]          # tools it may use
+    }
+
+These units report done with a tool on H1's own MCP server, since they share one
+environment. `allow` lists tool names (`shell`, `webfetch`) or kinds (`read`,
+`edit`, `execute`, `fetch`, `other`); everything else is refused. OpenCode ends
+its turn on a refusal, and the unit then waits for `stall`. H1 tells OpenCode to
+ask about every tool by adding `permission: ask` to `OPENCODE_CONFIG_CONTENT`,
+unless the plan sets `permission` there itself. OpenCode's `execute` runs
+scripts, network access included: `execute` allows it along with the shell, and
+`other` allows it alone. MCP servers from the plan are reached through it.
+
 ## What happens to a unit
 
 | Seen | Then |
