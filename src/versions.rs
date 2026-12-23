@@ -390,13 +390,12 @@ impl GitVersions {
                 let is_file = fs::symlink_metadata(&full)
                     .map(|m| m.file_type().is_file())
                     .unwrap_or(false);
-                if is_file {
-                    if let Ok(bytes) = fs::read(&full) {
-                        if self.secrets.iter().any(|s| contains(&bytes, s.as_bytes())) {
-                            remove.push(path.to_string_lossy().into_owned());
-                            skipped.push(path.clone());
-                        }
-                    }
+                if is_file
+                    && let Ok(bytes) = fs::read(&full)
+                    && self.secrets.iter().any(|s| contains(&bytes, s.as_bytes()))
+                {
+                    remove.push(path.to_string_lossy().into_owned());
+                    skipped.push(path.clone());
                 }
             }
         }
@@ -658,10 +657,10 @@ impl Versions for GitVersions {
             let mut who = Who::shared();
             let mut why = body.lines().next().unwrap_or_default().to_owned();
             for line in body.lines() {
-                if let Some(rest) = line.strip_prefix("H1-Who: ") {
-                    if let Some((unit, attempt)) = rest.rsplit_once('/') {
-                        who = Who::new(unit, attempt.trim().parse().unwrap_or(0));
-                    }
+                if let Some(rest) = line.strip_prefix("H1-Who: ")
+                    && let Some((unit, attempt)) = rest.rsplit_once('/')
+                {
+                    who = Who::new(unit, attempt.trim().parse().unwrap_or(0));
                 }
                 if let Some(rest) = line.strip_prefix("H1-Why: ") {
                     why = rest.to_owned();
