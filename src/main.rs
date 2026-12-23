@@ -6,7 +6,7 @@ use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::{bunker, daemon, logs, scope, tracker};
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -33,6 +33,14 @@ enum Cmd {
         /// Print a snapshot as JSON (secrets left out)
         #[arg(long)]
         json: bool,
+    },
+    /// Every command on this scope's PATH, or those a word finds
+    Tools {
+        /// Part of a name, or of what the manual says it does
+        word: Option<String>,
+        /// Show every match, not the first 40
+        #[arg(long)]
+        all: bool,
     },
     /// Secrets kept encrypted on this machine, handed out by name in a plan
     Secret {
@@ -306,6 +314,24 @@ fn unlock(plan: &mut Plan) -> Result<(), String> {
     );
     let values = Store::at(&scope::home()).open(&plan.locked, true)?;
     plan.unlock(values);
+    Ok(())
+}
+
+fn print_found(found: &[env::Found], all: bool) -> Result<(), String> {
+    if found.is_empty() {
+        return Err("no command matches".into());
+    }
+    let most = if all { found.len() } else { 40 };
+    let mut out = std::io::stdout().lock();
+    for f in found.iter().take(most) {
+        let line = format!("{:<24} {}  {}", f.name, f.path.display(), f.about);
+        if writeln!(out, "{}", line.trim_end()).is_err() {
+            return Ok(());
+        }
+    }
+    if found.len() > most {
+        let _ = writeln!(out, "{} more; --all shows them", found.len() - most);
+    }
     Ok(())
 }
 
@@ -661,6 +687,29 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
         }
         Cmd::Plan { file, vars } => print_plan(&build(&scope, &file, vars)?),
+        Cmd::Tools { word, all } => {
+            let spec = env::Spec::for_scope(&scope)?;
+            let env = env::resolve(env::Request {
+                scope: &scope,
+                process: &process_vars(),
+                spec: &spec,
+                probe: false,
+            })
+            .child_env();
+            match word {
+                Some(word) => print_found(&env::search(&word, &env), all)?,
+                None => {
+                    let path = env.get("PATH").map(String::as_str).unwrap_or("");
+                    let mut out = std::io::stdout().lock();
+                    for name in env::commands(path).keys() {
+                        // A reader that stops early, such as `head`, is no error.
+                        if writeln!(out, "{name}").is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         Cmd::Secret { command } => {
             if std::env::var_os("H1_UNIT").is_some() {
                 return Err("the secret store is not for units".into());

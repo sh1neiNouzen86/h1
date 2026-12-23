@@ -1,6 +1,6 @@
 //! Suite 1: resolve, check and diff the environment per scope.
 
-use h1::env::{Request, Spec, Vars, diff, resolve};
+use h1::env::{Request, Spec, Vars, diff, resolve, search};
 use h1::plan::{Input, build};
 use h1::secrets::Store;
 use std::path::{Path, PathBuf};
@@ -493,4 +493,38 @@ fn stored_secrets_stay_locked_until_a_plan_that_lists_them() {
     assert!(!store.remove("API_KEY").unwrap());
     store.lock();
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn every_command_on_path_can_be_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scope("tools", "");
+    let bin = dir.join("bin");
+    let later = dir.join("later");
+    for (folder, name, mode) in [
+        (&bin, "zz-frobnicate", 0o755),
+        (&bin, "frob", 0o755),
+        (&bin, "zz-frob-notes", 0o644),
+        (&later, "frob", 0o755),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+        let file = folder.join(name);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), later.display());
+    let env = vars(&[("PATH", &path)]);
+    let found: Vec<(String, PathBuf)> = search("frob", &env)
+        .into_iter()
+        .map(|f| (f.name, f.path))
+        .collect();
+    // The exact name first, the first folder wins, and a plain file is no command.
+    assert_eq!(
+        found,
+        [
+            ("frob".to_owned(), bin.join("frob")),
+            ("zz-frobnicate".to_owned(), bin.join("zz-frobnicate")),
+        ]
+    );
+    assert!(search("no-such-word-h1", &env).is_empty());
 }

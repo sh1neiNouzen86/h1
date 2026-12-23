@@ -382,7 +382,9 @@ impl Units {
              When you have finished, run this in a shell: h1 done\n\
              After each finished step, {NOTE_HOW}. Whoever continues this job may be \
              another program, and will know only what is in the folder and these notes.\n\
-             Tools on this host: {}\n{}",
+             Tools on this host: {}\n\
+             For any other command, `h1 tools WORD` searches everything on your PATH by \
+             name and by what it does.\n{}",
             own(&a.brief),
             u.name,
             u.index,

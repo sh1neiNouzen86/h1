@@ -21,6 +21,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 env check               # fails if something the scope needs is missing
     h1 env --json > a.json     # snapshot, secrets left out
     h1 env diff a.json b.json  # compare two hosts or two moments
+    h1 tools [WORD]            # every command on PATH, or those a word finds
     h1 init [DIR] [--write]    # draft an h1.bp env block from the project's files
     h1 doctor [DIR]            # tools, variables, git, sandbox support: ok or missing
 

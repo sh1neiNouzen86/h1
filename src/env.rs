@@ -482,6 +482,75 @@ pub fn which(name: &str, path: &str) -> Option<PathBuf> {
         .find(|p| runnable(p))
 }
 
+/// Every command on `path`, each where a shell would find it first.
+pub fn commands(path: &str) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    for dir in std::env::split_paths(path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !found.contains_key(&name) && which(&entry.path().to_string_lossy(), "").is_some() {
+                found.insert(name, entry.path());
+            }
+        }
+    }
+    found
+}
+
+/// A command and the one line its manual says about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub name: String,
+    pub path: PathBuf,
+    pub about: String,
+}
+
+/// The commands whose name, or manual line, contains `word`: the exact name
+/// first, then names, then what only the manual tells.
+pub fn search(word: &str, env: &Vars) -> Vec<Found> {
+    let path = env.get("PATH").map(String::as_str).unwrap_or("");
+    let all = commands(path);
+    // Lines such as `ffmpeg (1)  - ffmpeg media converter`. No manual, or no
+    // index of it, leaves the names.
+    let manual: BTreeMap<String, String> = which("apropos", path)
+        .and_then(|p| {
+            let args = ["-l", "-s", "1,6,8", "--", word];
+            capture(&p, &args, env, Duration::from_secs(5))
+        })
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(" (")?;
+            let (_, about) = rest.split_once(" - ")?;
+            Some((name.to_owned(), about.trim().to_owned()))
+        })
+        .collect();
+    let wanted = word.to_lowercase();
+    let mut out: Vec<(u8, Found)> = all
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let about = manual.get(&name);
+            let rank = if name == word {
+                0
+            } else if name.to_lowercase().contains(&wanted) {
+                1
+            } else if about.is_some() {
+                2
+            } else {
+                return None;
+            };
+            let about = about.cloned().unwrap_or_default();
+            Some((rank, Found { name, path, about }))
+        })
+        .collect();
+    out.sort_by_key(|(rank, _)| *rank);
+    out.into_iter().map(|(_, found)| found).collect()
+}
+
 /// A version a scope asks of a tool: `zig@0.15` or `cargo>=1.92`.
 pub enum Rule {
     Prefix(Vec<u64>),
