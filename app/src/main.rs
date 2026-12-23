@@ -4,6 +4,8 @@
 mod chat;
 mod daemon;
 mod modules;
+#[allow(dead_code)]
+mod plan_graph;
 mod plan_view;
 
 use daemon::{Daemon, Pane, Plan, State};
