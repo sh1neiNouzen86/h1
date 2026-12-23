@@ -264,6 +264,10 @@ enum SecretCmd {
     Ls,
     /// Delete a stored value
     Rm { name: String },
+    /// Keep the passphrase, sealed to this machine, so `h1 up` stops asking
+    Keep,
+    /// Stop keeping the passphrase; h1 asks each time again
+    Forget,
 }
 
 fn secret_command(command: SecretCmd) -> Result<(), String> {
@@ -271,7 +275,9 @@ fn secret_command(command: SecretCmd) -> Result<(), String> {
     match command {
         SecretCmd::Init => {
             store.init()?;
-            println!("made the secret store; add to it with: h1 secret set NAME");
+            println!(
+                "made the secret store; add to it with: h1 secret set NAME; to stop being asked: h1 secret keep"
+            );
         }
         SecretCmd::Set { name } => {
             if !secrets::is_name(&name) {
@@ -293,6 +299,22 @@ fn secret_command(command: SecretCmd) -> Result<(), String> {
                 return Err(format!("{name} is not in the secret store"));
             }
             println!("removed {name}");
+        }
+        SecretCmd::Keep => {
+            if !store.ready() {
+                return Err("there is no secret store yet: run `h1 secret init`".into());
+            }
+            store.keep(&secrets::read_value("passphrase")?)?;
+            println!(
+                "kept: h1 now opens the store without asking, for any program that runs as you outside the sandbox. Undo with: h1 secret forget"
+            );
+        }
+        SecretCmd::Forget => {
+            if store.forget()? {
+                println!("forgotten: h1 asks for the passphrase each time again");
+            } else {
+                println!("the passphrase was not kept");
+            }
         }
     }
     Ok(())

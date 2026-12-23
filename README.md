@@ -246,17 +246,26 @@ NAME` needs no passphrase. Each value is one encrypted file, so only the names
 are readable on disk.
 
 A plan gets a stored secret the same way as any other: `secrets = ["NAME"]`.
-`h1 up` then asks for the passphrase, reads only the names the plan lists, and
-ends the store's gpg-agent, so nothing that starts afterwards can use what you
-typed. gpg is told never to save the passphrase in a keyring, and its dialog
-waits ten minutes, not pinentry's usual one. `h1 env` and `h1
+By default every `h1 up` asks for the passphrase, reads only the names the
+plan lists, and ends the store's gpg-agent, so nothing that starts afterwards
+can use what you typed. gpg is told never to save the passphrase in a keyring,
+and its dialog waits ten minutes, not pinentry's usual one. `h1 env` and `h1
 plan` show stored names without opening the store, and `h1 run` hands out none.
 A variable already set in the environment wins over the store.
 
+`h1 secret keep` seals the passphrase with `systemd-creds --user` (never in
+the desktop keyring), and then nothing asks: `h1 up` opens the store unasked,
+and a crashed daemon can resume a plan with stored secrets, as long as the
+plan file is unchanged since `h1 up`. The trade is that any program running as
+you outside the sandbox can then open the store too. `h1 secret forget` undoes
+it, and h1 asks each time again. Reinstalling the OS loses the kept copy, not
+the secrets: type the passphrase at the next `h1 up`, or keep it again.
+
 These commands are refused inside a unit, and a unit cannot open the store
-through `h1 up`. A plan that needs the store is not resumed by itself after its
-daemon dies: nobody is there to type, so run `h1 up` again. Back up the H1
-folder's `secrets` if the values are not kept anywhere else.
+through `h1 up`. Without a kept passphrase, a plan that needs the store is not
+resumed by itself after its daemon dies: nobody is there to type, so run
+`h1 up` again. Back up the H1 folder's `secrets` if the values are not kept
+anywhere else.
 
 This limits what a process is handed, not what it can read: units still run as
 you, so a `.env` file or `/proc` is open to them until they are sandboxed.

@@ -496,6 +496,82 @@ fn stored_secrets_stay_locked_until_a_plan_that_lists_them() {
 }
 
 #[test]
+fn a_kept_passphrase_opens_the_store_unasked() {
+    use std::os::unix::fs::PermissionsExt;
+    // Short: gpg's agent socket may have to live under it.
+    let home = std::env::temp_dir().join(format!("h1k-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("secrets/gpg")).unwrap();
+    std::fs::set_permissions(
+        home.join("secrets/gpg"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    typed_gpg(
+        &home,
+        &[
+            "--quick-generate-key",
+            "h1 secret store",
+            "future-default",
+            "default",
+            "never",
+        ],
+    );
+    let script = home.join("sealer.sh");
+    std::fs::write(
+        &script,
+        "while [ $# -gt 0 ]; do case $1 in encrypt) exec base64 ;; decrypt) exec base64 -d \"$2\" ;; esac; shift; done\nexit 1\n",
+    )
+    .unwrap();
+    let store = Store::at(&home).sealed_by(&["sh", script.to_str().unwrap()]);
+    store.lock();
+    assert!(store.ready());
+    store.set("API_KEY", "made-up-value-one").unwrap();
+
+    assert!(store.keep("wrong").is_err(), "wrong passphrase");
+    assert!(!store.kept());
+    store.keep("made-up-passphrase").unwrap();
+    assert!(store.kept());
+    let cred = home.join("secrets/passphrase.cred");
+    let mode = std::fs::metadata(&cred).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let wanted = ["API_KEY".to_owned()];
+    for _ in 0..2 {
+        let values = store.open(&wanted, false).unwrap();
+        assert_eq!(values["API_KEY"], "made-up-value-one");
+    }
+    assert!(store.forget().unwrap());
+    assert!(!store.kept());
+    assert!(store.open(&wanted, false).is_err(), "forgotten");
+    assert!(!store.forget().unwrap());
+
+    // A resume can tell the plan changed by its digest.
+    let dir = scope("kept-plan", "");
+    let process = vars(&[("PATH", "/usr/bin")]);
+    let digest = |text: &str| {
+        build(Input {
+            file: &dir.join("t.bp"),
+            text,
+            scope: &dir,
+            process: &process,
+            vars: &Vars::new(),
+            probe: false,
+        })
+        .unwrap()
+        .0
+        .digest
+    };
+    let one = digest("production \"one\" { run = [\"true\"] }");
+    let two = digest("production \"two\" { run = [\"true\"] }");
+    assert_eq!(one.len(), 64);
+    assert_ne!(one, two);
+
+    store.lock();
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn every_command_on_path_can_be_found() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scope("tools", "");

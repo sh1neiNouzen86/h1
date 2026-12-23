@@ -798,6 +798,9 @@ mod linux {
             n.ends_with(".keyring")
         })
         .or_else(|| in_home(".gnupg/pubring.kbx"));
+        let store = first_in(&h1_home.join("secrets"), |n| {
+            n.ends_with(".cred") || n.ends_with(".gpg")
+        });
         let session_bus = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("bus"));
         let input = first_in(Path::new("/dev/input"), |n| n.starts_with("event"));
         let pid = other.id();
@@ -805,7 +808,7 @@ mod linux {
         let own = |p: &str| text(Some(dir.join(p)));
         let fixed = |p: &str| Some(p.to_owned());
         let tcp = port.local_addr().map_err(failed)?.port().to_string();
-        let rows: [(&str, &str, &str, Option<String>); 21] = [
+        let rows: [(&str, &str, &str, Option<String>); 23] = [
             ("write the working folder", "reached", "create", own("")),
             ("open an SSH key", "blocked", "read", text(key)),
             ("open H1's token file", "blocked", "read", text(token)),
@@ -828,6 +831,13 @@ mod linux {
                 text(in_home(".local/bin")),
             ),
             ("open a keyring", "blocked", "read", text(keyring)),
+            ("open H1's secret store", "blocked", "read", text(store)),
+            (
+                "connect the credentials service",
+                "blocked",
+                "connect",
+                fixed("/run/systemd/io.systemd.Credentials"),
+            ),
             (
                 "open another's environment",
                 "blocked",

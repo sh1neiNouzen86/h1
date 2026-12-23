@@ -69,6 +69,9 @@ struct Record {
     done: Vec<String>,
     /// Process id and its start time, so a reused id is left alone.
     hosted: Vec<(u32, u64)>,
+    /// Digest of the plan file as `h1 up` saw it.
+    #[serde(default)]
+    digest: String,
 }
 
 /// Whether the last state holds a plan to resume, or processes left to end.
@@ -386,6 +389,11 @@ impl Daemon {
                 .as_ref()
                 .map(|r| r.units.done_names())
                 .unwrap_or_default(),
+            digest: self
+                .run
+                .as_ref()
+                .map(|r| r.plan.digest.clone())
+                .unwrap_or_default(),
             // Terminals and pool servers: whatever the next daemon must end.
             hosted: self
                 .mux
@@ -489,10 +497,16 @@ impl Daemon {
                     probe: true,
                 })
             });
-        // Nobody is here to type a passphrase, so a plan that needs the store
-        // waits for `h1 up`.
+        // Nobody can type a passphrase here, so only a kept one opens the
+        // store, and only for the plan as it stood at `h1 up`.
         let built = built.and_then(|(mut plan, _)| {
             if !plan.locked.is_empty() {
+                if record.digest != plan.digest {
+                    return Err(vec![
+                        "the plan changed since `h1 up`, so its secrets stay locked (run `h1 up` again)"
+                            .to_string(),
+                    ]);
+                }
                 let store = crate::secrets::Store::at(&scope::home());
                 let values = store.open(&plan.locked, false);
                 plan.unlock(values.map_err(|e| vec![format!("{e} (run `h1 up` again)")])?);
@@ -538,6 +552,7 @@ impl Daemon {
                 plan: None,
                 done: Vec::new(),
                 hosted: Vec::new(),
+                digest: String::new(),
             };
             if let Ok(text) = serde_json::to_string(&empty) {
                 let _ = self.outbox.send(crate::outbox::Msg::State(text));

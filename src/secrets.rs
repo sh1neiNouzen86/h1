@@ -1,7 +1,9 @@
 //! The secret store: one gpg file per secret in the H1 folder, encrypted to a
-//! key of its own. Setting a secret needs no passphrase. Reading one does, and
-//! the passphrase is forgotten as soon as the values are out, so nothing that
-//! starts afterwards can use it. Only names are ever on disk in the clear.
+//! key of its own. Setting a secret needs no passphrase. By default every
+//! read asks for it, and it is forgotten as soon as the values are out, so
+//! nothing that starts afterwards can use it. `keep` trades that for no
+//! asking: the passphrase is sealed to this machine. Only names are ever on
+//! disk in the clear.
 
 use crate::env::Vars;
 use std::io::{Read, Write};
@@ -11,11 +13,16 @@ use std::process::{Command, Stdio};
 /// The user id of the store's key.
 const KEY: &str = "h1 secret store";
 
+/// The kept passphrase, sealed, inside the store folder.
+const KEPT: &str = "passphrase.cred";
+
 /// The most one secret may hold: more than any variable a process takes.
 pub const LIMIT: usize = 64 * 1024;
 
 pub struct Store {
     dir: PathBuf,
+    /// The command that seals and unseals the kept passphrase.
+    sealer: Vec<std::ffi::OsString>,
 }
 
 /// A name a process can be given: a variable name that is also a safe file name.
@@ -28,7 +35,14 @@ impl Store {
     pub fn at(home: &Path) -> Store {
         Store {
             dir: home.join("secrets"),
+            sealer: vec!["systemd-creds".into()],
         }
+    }
+
+    /// Seal with another command. Tests only: no flag or variable sets this.
+    pub fn sealed_by(mut self, command: &[&str]) -> Store {
+        self.sealer = command.iter().map(|part| (*part).into()).collect();
+        self
     }
 
     fn keys(&self) -> PathBuf {
@@ -73,6 +87,129 @@ impl Store {
             command.env("GPG_TTY", tty);
         }
         command
+    }
+
+    /// One reader at a time: the last step ends the agent another would use.
+    fn turn(&self) -> Result<std::fs::File, String> {
+        std::fs::File::create(self.dir.join("lock"))
+            .and_then(|f| f.lock().map(|()| f))
+            .map_err(|e| format!("{}: {e}", self.dir.display()))
+    }
+
+    /// `value` encrypted to the store's key. No passphrase needed.
+    fn encrypt(&self, value: &str) -> Result<Vec<u8>, String> {
+        let mut child = self
+            .gpg()
+            .args(["--batch", "--trust-model", "always", "--encrypt"])
+            .args(["--recipient", KEY])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(missing)?;
+        // Small enough that gpg's output never fills its pipe while we write.
+        let wrote = child
+            .stdin
+            .take()
+            .map(|mut pipe| pipe.write_all(value.as_bytes()));
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() || !matches!(wrote, Some(Ok(()))) {
+            return Err(said(&out.stderr));
+        }
+        Ok(out.stdout)
+    }
+
+    /// One file decrypted: with `passphrase` on stdin if given, else by
+    /// asking if `ask`, else not at all.
+    fn decrypt(&self, file: &Path, passphrase: Option<&str>, ask: bool) -> Result<Vec<u8>, String> {
+        let mut command = self.gpg();
+        if passphrase.is_some() {
+            command.args([
+                "--batch",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase-fd",
+                "0",
+            ]);
+        } else if !ask {
+            command.args(["--batch", "--pinentry-mode", "error"]);
+        }
+        let mut child = command
+            .arg("--decrypt")
+            .arg(file)
+            .stdin(if passphrase.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(missing)?;
+        let wrote = match passphrase {
+            Some(passphrase) => child
+                .stdin
+                .take()
+                .map(|mut pipe| pipe.write_all(passphrase.as_bytes())),
+            None => None,
+        };
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() || (passphrase.is_some() && !matches!(wrote, Some(Ok(())))) {
+            return Err(said(&out.stderr));
+        }
+        Ok(out.stdout)
+    }
+
+    /// The sealer run with `args` after its fixed flags; `input` on stdin.
+    fn run_sealer(
+        &self,
+        args: &[&std::ffi::OsStr],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        let needed = "keeping the passphrase needs systemd 256 or newer";
+        let Some((program, before)) = self.sealer.split_first() else {
+            return Err(needed.into());
+        };
+        let mut child = Command::new(program)
+            .args(before)
+            .args(["--user", "--no-ask-password", "--name=h1-secret-store"])
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run {} ({e}); {needed}", program.to_string_lossy()))?;
+        let wrote = match input {
+            Some(input) => child.stdin.take().map(|mut pipe| pipe.write_all(input)),
+            None => None,
+        };
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() || (input.is_some() && !matches!(wrote, Some(Ok(())))) {
+            let text = String::from_utf8_lossy(&out.stderr);
+            let last = text
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .unwrap_or("no reason given");
+            return Err(format!("{}; {needed}", last.trim()));
+        }
+        Ok(out.stdout)
+    }
+
+    fn seal(&self, passphrase: &str) -> Result<Vec<u8>, String> {
+        self.run_sealer(
+            &["encrypt".as_ref(), "-".as_ref(), "-".as_ref()],
+            Some(passphrase.as_bytes()),
+        )
+    }
+
+    fn unseal(&self) -> Result<String, String> {
+        let file = self.dir.join(KEPT);
+        let bytes = self.run_sealer(&["decrypt".as_ref(), file.as_os_str(), "-".as_ref()], None)?;
+        String::from_utf8(bytes).map_err(|_| "the kept passphrase is not text".into())
     }
 
     /// The store's folders, closed to other users, and the agent's settings:
@@ -137,28 +274,10 @@ impl Store {
         if value.len() > LIMIT || value.contains('\0') {
             return Err(format!("{name}: a value is text of at most {LIMIT} bytes"));
         }
-        let mut child = self
-            .gpg()
-            .args(["--batch", "--trust-model", "always", "--encrypt"])
-            .args(["--recipient", KEY])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(missing)?;
-        // Small enough that gpg's output never fills its pipe while we write.
-        let wrote = child
-            .stdin
-            .take()
-            .map(|mut pipe| pipe.write_all(value.as_bytes()));
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !out.status.success() || !matches!(wrote, Some(Ok(()))) {
-            return Err(format!(
-                "{name}: gpg could not encrypt: {}",
-                said(&out.stderr)
-            ));
-        }
-        write_private(&file, &out.stdout).map_err(|e| format!("{}: {e}", file.display()))
+        let bytes = self
+            .encrypt(value)
+            .map_err(|e| format!("{name}: gpg could not encrypt: {e}"))?;
+        write_private(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))
     }
 
     /// Delete `name`; false if it was not there.
@@ -170,43 +289,108 @@ impl Store {
         }
     }
 
-    /// The values of `names`, asking for the passphrase if `ask` allows it,
-    /// then forgetting it.
-    pub fn open(&self, names: &[String], ask: bool) -> Result<Vars, String> {
-        // One reader at a time: the last step ends the agent another would use.
-        let turn = std::fs::File::create(self.dir.join("lock"))
-            .and_then(|f| f.lock().map(|()| f))
-            .map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let mut values = Vars::new();
-        let read = names.iter().try_for_each(|name| {
-            let file = self.file(name)?;
-            if !file.exists() {
-                return Err(format!("{name} is not in the secret store"));
+    /// Whether the passphrase is kept, sealed to this machine.
+    pub fn kept(&self) -> bool {
+        self.dir.join(KEPT).is_file()
+    }
+
+    /// Keep `passphrase`, sealed, so opening the store stops asking. It is
+    /// checked against the store first; a wrong one keeps nothing.
+    pub fn keep(&self, passphrase: &str) -> Result<(), String> {
+        if !self.ready() {
+            return Err("there is no secret store yet: run `h1 secret init`".into());
+        }
+        if passphrase.is_empty() || passphrase.contains('\n') {
+            return Err("a passphrase is not empty and holds no newline".into());
+        }
+        let turn = self.turn()?;
+        self.lock();
+        let kept = (|| {
+            let probe_bytes = self
+                .encrypt("h1")
+                .map_err(|e| format!("gpg could not encrypt: {e}"))?;
+            let probe = self.dir.join("probe.tmp");
+            write_private(&probe, &probe_bytes).map_err(|e| format!("{}: {e}", probe.display()))?;
+            let opened = self.decrypt(&probe, Some(passphrase), false);
+            let _ = std::fs::remove_file(&probe);
+            self.lock();
+            if !matches!(&opened, Ok(bytes) if bytes == b"h1") {
+                return Err("that passphrase does not open the store".into());
             }
-            let mut command = self.gpg();
-            if !ask {
-                command.args(["--batch", "--pinentry-mode", "error"]);
+            let sealed = self.seal(passphrase)?;
+            let file = self.dir.join(KEPT);
+            write_private(&file, &sealed).map_err(|e| format!("{}: {e}", file.display()))?;
+            match self.unseal() {
+                Ok(back) if back == passphrase => Ok(()),
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&file);
+                    Err("the sealed passphrase did not read back; not keeping it".into())
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&file);
+                    Err(e)
+                }
             }
-            let out = command
-                .arg("--decrypt")
-                .arg(&file)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(missing)?;
-            if !out.status.success() {
-                return Err(format!(
-                    "{name}: the secret store stayed locked: {}",
-                    said(&out.stderr)
-                ));
-            }
-            let value = String::from_utf8(out.stdout)
-                .map_err(|_| format!("{name}: the stored value is not text"))?;
-            values.insert(name.clone(), value);
-            Ok(())
-        });
+        })();
         self.lock();
         drop(turn);
-        read.map(|()| values)
+        kept
+    }
+
+    /// Stop keeping the passphrase; false if it was not kept.
+    pub fn forget(&self) -> Result<bool, String> {
+        let file = self.dir.join(KEPT);
+        match std::fs::remove_file(&file) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("{}: {e}", file.display())),
+        }
+    }
+
+    /// The values of `names`: unasked if the passphrase is kept, else asking
+    /// for it if `ask` allows, then forgetting it either way.
+    pub fn open(&self, names: &[String], ask: bool) -> Result<Vars, String> {
+        let turn = self.turn()?;
+        let read = (|| {
+            let mut passphrase = if self.kept() {
+                match self.unseal() {
+                    Ok(passphrase) => Some(passphrase),
+                    Err(e) if ask => {
+                        eprintln!("h1: the kept passphrase does not work ({e}); asking instead");
+                        None
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                None
+            };
+            let mut values = Vars::new();
+            for name in names {
+                let file = self.file(name)?;
+                if !file.exists() {
+                    return Err(format!("{name} is not in the secret store"));
+                }
+                let bytes = match self.decrypt(&file, passphrase.as_deref(), ask) {
+                    Ok(bytes) => bytes,
+                    Err(e) if passphrase.is_some() && ask => {
+                        eprintln!("h1: the kept passphrase does not work ({e}); asking instead");
+                        passphrase = None;
+                        self.decrypt(&file, None, ask)
+                            .map_err(|e| format!("{name}: the secret store stayed locked: {e}"))?
+                    }
+                    Err(e) => {
+                        return Err(format!("{name}: the secret store stayed locked: {e}"));
+                    }
+                };
+                let value = String::from_utf8(bytes)
+                    .map_err(|_| format!("{name}: the stored value is not text"))?;
+                values.insert(name.clone(), value);
+            }
+            Ok(values)
+        })();
+        self.lock();
+        drop(turn);
+        read
     }
 
     /// Forget the passphrase: end the store's own gpg-agent, and no other.

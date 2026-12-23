@@ -150,6 +150,9 @@ pub struct Plan {
     /// Names some block lists whose values are still in the secret store.
     #[serde(default)]
     pub locked: Vec<String>,
+    /// SHA-256 of the plan file's text, so a resume can tell it changed.
+    #[serde(default)]
+    pub digest: String,
 }
 
 impl Plan {
@@ -1014,6 +1017,13 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         .filter(|n| secret(n) && !env::is_leak(n) && !listed.contains(n))
         .cloned()
         .collect();
+    let digest = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(input.text)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
     let plan = Plan {
         file: input.file.to_path_buf(),
         scope: input.scope.to_path_buf(),
@@ -1030,6 +1040,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         granted,
         withheld,
         locked,
+        digest,
     };
     Ok((plan, resolved))
 }
