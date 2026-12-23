@@ -389,7 +389,6 @@ pub(crate) fn encode_rows(
     end_frame(out, start, Kind::Rows, n, commit, last, tail_start);
 }
 
-#[cfg(test)]
 pub(crate) fn encode_tags(out: &mut Vec<u8>, entries: &[TagHead], commit: u64, last: bool) {
     let start = begin_frame(out);
     for e in entries {
@@ -405,7 +404,6 @@ pub(crate) fn encode_tags(out: &mut Vec<u8>, entries: &[TagHead], commit: u64, l
     end_frame(out, start, Kind::Tags, n, commit, last, tail_start);
 }
 
-#[cfg(test)]
 pub(crate) fn encode_delete(out: &mut Vec<u8>, keys: &[u64], commit: u64, last: bool) {
     let start = begin_frame(out);
     for &k in keys {
@@ -582,6 +580,11 @@ impl Disk {
     pub(crate) fn remove(&self, path: &Path) -> io::Result<()> {
         self.gate()?;
         fs::remove_file(path)
+    }
+
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.gate()?;
+        fs::rename(from, to)
     }
 
     pub(crate) fn truncate(&self, file: &File, len: u64) -> io::Result<()> {

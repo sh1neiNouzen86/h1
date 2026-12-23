@@ -1,7 +1,7 @@
 use h1_vec::{Bits, Filter, Options, Ref, Row, Store};
 use std::borrow::Cow;
 use std::io::Write as _;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 struct Rng {
     state: u64,
@@ -24,6 +24,9 @@ impl Rng {
     }
     fn uniform(&mut self) -> f64 {
         1.0 - (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
     }
     fn normal(&mut self) -> f64 {
         if let Some(v) = self.spare.take() {
@@ -320,6 +323,383 @@ fn open_mode(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
+struct Sample {
+    written_x: f64,
+    io_x: f64,
+    disk_x: f64,
+    files: u64,
+    rows: u64,
+    dead: u64,
+}
+
+fn io_write_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/io")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|line| {
+                line.strip_prefix("write_bytes:")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+            })
+        })
+        .unwrap_or(0)
+}
+
+fn dir_files(dir: &std::path::Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&path) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_dir() {
+                        stack.push(entry.path());
+                    } else {
+                        bytes += meta.len();
+                        files += 1;
+                    }
+                }
+            }
+        }
+    }
+    (bytes, files)
+}
+
+fn churn_sample(
+    store: &Store,
+    dir: &std::path::Path,
+    base_written: u64,
+    base_io: u64,
+    put_rows: u64,
+    live_rows: u64,
+) -> Sample {
+    let stats = store.stats();
+    let (disk, files) = dir_files(dir);
+    let new_bytes = 536 * put_rows;
+    let live = 536 * live_rows;
+    Sample {
+        written_x: if new_bytes == 0 {
+            0.0
+        } else {
+            stats.bytes_written.saturating_sub(base_written) as f64 / new_bytes as f64
+        },
+        io_x: if new_bytes == 0 {
+            0.0
+        } else {
+            io_write_bytes().saturating_sub(base_io) as f64 / new_bytes as f64
+        },
+        disk_x: if live == 0 {
+            0.0
+        } else {
+            disk as f64 / live as f64
+        },
+        files,
+        rows: stats.rows,
+        dead: stats.dead,
+    }
+}
+
+fn churn_mode(args: &[String]) -> ! {
+    let parse = |name: &str| -> Option<u64> {
+        arg_value(args, name).map(|v| {
+            v.parse().unwrap_or_else(|_| {
+                eprintln!("usage: bench churn [--minutes N] [--seconds N] [--rows N]");
+                std::process::exit(2);
+            })
+        })
+    };
+    let rows = parse("--rows").unwrap_or(50_000) as usize;
+    let total = Duration::from_secs(
+        parse("--seconds").unwrap_or_else(|| parse("--minutes").unwrap_or(60) * 60),
+    );
+    let dim = 768usize;
+    let data = Data::new(dim);
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/bench-churn-store");
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir, Options::new(dim)).unwrap();
+    let mut state: Vec<Option<(u64, [u16; 4], u64)>> = (0..rows)
+        .map(|row| Some((row as u64, [0; 4], row as u64)))
+        .collect();
+    let mut live: Vec<u64> = (0..rows as u64).collect();
+    let mut dead_keys: Vec<u64> = Vec::new();
+    let mut pos: Vec<i64> = (0..rows as i64).collect();
+    let mut start_row = 0;
+    while start_row < rows {
+        let end = (start_row + 1000).min(rows);
+        let batch: Vec<Row<'_>> = (start_row..end)
+            .map(|row| Row {
+                key: row as u64,
+                hash: row as u64,
+                at: Ref::default(),
+                time: 0,
+                tags: [0; 4],
+                vector: Cow::Owned(data.vector(row)),
+            })
+            .collect();
+        store.put(&batch).unwrap();
+        start_row = end;
+    }
+    store.flush().unwrap();
+    let base_written = store.stats().bytes_written;
+    let base_io = io_write_bytes();
+    let mut rng = Rng::new(0xC0FF_EE11);
+    let mut seq = 1_000_000u64;
+    let mut changed = 0u64;
+    let mut put_rows = 0u64;
+    let mut worst_written = 0.0f64;
+    let mut worst_io = 0.0f64;
+    let mut worst_disk = 0.0f64;
+    let start = Instant::now();
+    let mut next_tick = start + Duration::from_millis(100);
+    let mut next_sample = Duration::from_secs(5);
+    let mut next_minute = Duration::from_secs(60);
+    while start.elapsed() < total {
+        let now = Instant::now();
+        if next_tick > now {
+            std::thread::sleep(next_tick - now);
+        }
+        next_tick += Duration::from_millis(100);
+        let mut puts: Vec<Row<'_>> = Vec::new();
+        let mut deletes: Vec<u64> = Vec::new();
+        let mut tag_ops: Vec<(u64, [u16; 4])> = Vec::new();
+        let mut chosen: Vec<u64> = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let roll = rng.below(100);
+            let mut kind = if roll < 90 {
+                0
+            } else if roll < 94 {
+                1
+            } else if roll < 98 {
+                2
+            } else {
+                3
+            };
+            if kind == 2 && dead_keys.is_empty() {
+                kind = 0;
+            }
+            if kind != 2 && live.is_empty() {
+                kind = 2;
+            }
+            let mut picked = None;
+            for _ in 0..32 {
+                let cand = if kind == 2 {
+                    dead_keys[rng.below(dead_keys.len())]
+                } else {
+                    live[rng.below(live.len())]
+                };
+                if !chosen.contains(&cand) {
+                    picked = Some(cand);
+                    break;
+                }
+            }
+            let key = match picked {
+                Some(key) => key,
+                None => match live.iter().copied().find(|k| !chosen.contains(k)) {
+                    Some(key) => {
+                        kind = 0;
+                        key
+                    }
+                    None => break,
+                },
+            };
+            chosen.push(key);
+            match kind {
+                1 => {
+                    let idx = pos[key as usize] as usize;
+                    let last = live.pop().unwrap();
+                    if last != key {
+                        live[idx] = last;
+                        pos[last as usize] = idx as i64;
+                    }
+                    pos[key as usize] = -1 - dead_keys.len() as i64;
+                    dead_keys.push(key);
+                    state[key as usize] = None;
+                    deletes.push(key);
+                }
+                2 => {
+                    let idx = (-1 - pos[key as usize]) as usize;
+                    let last = dead_keys.pop().unwrap();
+                    if last != key {
+                        dead_keys[idx] = last;
+                        pos[last as usize] = -1 - idx as i64;
+                    }
+                    pos[key as usize] = live.len() as i64;
+                    live.push(key);
+                    let tags = [1, 2, 3, 4];
+                    state[key as usize] = Some((seq, tags, seq));
+                    puts.push(Row {
+                        key,
+                        hash: seq,
+                        at: Ref::default(),
+                        time: 0,
+                        tags,
+                        vector: Cow::Owned(data.vector(seq as usize)),
+                    });
+                    seq += 1;
+                    put_rows += 1;
+                }
+                3 => {
+                    let tags = [(seq & 0xffff) as u16, ((seq >> 16) & 0xffff) as u16, 7, 9];
+                    seq += 1;
+                    if let Some(entry) = &mut state[key as usize] {
+                        entry.1 = tags;
+                    }
+                    tag_ops.push((key, tags));
+                }
+                _ => {
+                    let tags = state[key as usize].unwrap().1;
+                    state[key as usize] = Some((seq, tags, seq));
+                    puts.push(Row {
+                        key,
+                        hash: seq,
+                        at: Ref::default(),
+                        time: 0,
+                        tags,
+                        vector: Cow::Owned(data.vector(seq as usize)),
+                    });
+                    seq += 1;
+                    put_rows += 1;
+                }
+            }
+        }
+        if !puts.is_empty() {
+            store.put(&puts).unwrap();
+        }
+        if !deletes.is_empty() {
+            store.delete(&deletes).unwrap();
+        }
+        for (key, tags) in tag_ops {
+            store.set_tags(key, tags).unwrap();
+        }
+        changed += chosen.len() as u64;
+        let elapsed = start.elapsed();
+        if elapsed >= next_sample || elapsed >= next_minute {
+            let sample = churn_sample(
+                &store,
+                &dir,
+                base_written,
+                base_io,
+                put_rows,
+                live.len() as u64,
+            );
+            worst_written = worst_written.max(sample.written_x);
+            worst_io = worst_io.max(sample.io_x);
+            worst_disk = worst_disk.max(sample.disk_x);
+            if elapsed >= next_minute {
+                println!(
+                    "min={} changed={} written_x={:.3} io_x={:.3} disk_x={:.3} files={} rows={} dead={}",
+                    next_minute.as_secs() / 60,
+                    changed,
+                    sample.written_x,
+                    sample.io_x,
+                    sample.disk_x,
+                    sample.files,
+                    sample.rows,
+                    sample.dead
+                );
+                std::io::stdout().flush().unwrap();
+                while next_minute <= elapsed {
+                    next_minute += Duration::from_secs(60);
+                }
+            }
+            while next_sample <= elapsed {
+                next_sample += Duration::from_secs(5);
+            }
+        }
+    }
+    if next_minute <= total {
+        let sample = churn_sample(
+            &store,
+            &dir,
+            base_written,
+            base_io,
+            put_rows,
+            live.len() as u64,
+        );
+        worst_written = worst_written.max(sample.written_x);
+        worst_io = worst_io.max(sample.io_x);
+        worst_disk = worst_disk.max(sample.disk_x);
+        println!(
+            "min={} changed={} written_x={:.3} io_x={:.3} disk_x={:.3} files={} rows={} dead={}",
+            next_minute.as_secs() / 60,
+            changed,
+            sample.written_x,
+            sample.io_x,
+            sample.disk_x,
+            sample.files,
+            sample.rows,
+            sample.dead
+        );
+        std::io::stdout().flush().unwrap();
+    }
+    store.flush().unwrap();
+    store.verify().expect("verify failed");
+    assert_eq!(store.stats().rows, live.len() as u64);
+    for key in dead_keys.iter().take(200) {
+        assert!(
+            store.get(*key).unwrap().is_none(),
+            "deleted key {key} present"
+        );
+    }
+    for key in live.iter().take(200) {
+        let row = store.get(*key).unwrap().expect("live row missing");
+        let (_, tags, hash) = state[*key as usize].unwrap();
+        assert_eq!(row.tags, tags);
+        assert_eq!(row.hash, hash);
+    }
+    let queries: Vec<Vec<f32>> = (0..100).map(|q| data.vector(9_000_000 + q)).collect();
+    let mut exact: Vec<Vec<(f32, u64)>> = vec![Vec::new(); 100];
+    for key in &live {
+        let vector = data.vector(state[*key as usize].unwrap().0 as usize);
+        for (query, best) in queries.iter().zip(&mut exact) {
+            let score: f32 = vector.iter().zip(query).map(|(a, b)| a * b).sum();
+            if best.len() < 10 || score > best[best.len() - 1].0 {
+                let at = best.partition_point(|&(s, k)| s > score || (s == score && k < *key));
+                best.insert(at, (score, *key));
+                best.truncate(10);
+            }
+        }
+    }
+    let filter = Filter::default();
+    let got: Vec<Vec<u64>> = queries
+        .iter()
+        .map(|query| {
+            store
+                .search(query, &filter, 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.key)
+                .collect()
+        })
+        .collect();
+    let sample = churn_sample(
+        &store,
+        &dir,
+        base_written,
+        base_io,
+        put_rows,
+        live.len() as u64,
+    );
+    worst_written = worst_written.max(sample.written_x);
+    worst_io = worst_io.max(sample.io_x);
+    worst_disk = worst_disk.max(sample.disk_x);
+    println!(
+        "worst written_x={:.3} io_x={:.3} disk_x={:.3} recall@10={:.4} verify=ok",
+        worst_written,
+        worst_io,
+        worst_disk,
+        recall(&exact, &got, 10)
+    );
+    std::io::stdout().flush().unwrap();
+    drop(store);
+    let store = Store::open(&dir, Options::new(dim)).unwrap();
+    assert_eq!(store.stats().rows, live.len() as u64);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::process::exit(0);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -327,6 +707,7 @@ fn main() {
         Some("check") => check_mode(&args[1..]),
         Some("ingest") => ingest_mode(&args[1..]),
         Some("open") => open_mode(&args[1..]),
+        Some("churn") => churn_mode(&args[1..]),
         _ => {}
     }
     let mut rows = 50000usize;

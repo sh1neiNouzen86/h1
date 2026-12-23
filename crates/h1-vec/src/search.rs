@@ -1,5 +1,6 @@
 use crate::codec::{Centroid, Codec, Query};
 use crate::kernels;
+use crate::keys::KeyIndex;
 use crate::{Error, Filter, Hit, Ref};
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -33,14 +34,31 @@ pub(crate) struct Live {
 }
 
 pub(crate) struct Segment {
+    pub(crate) number: u32,
+    pub(crate) generation: u32,
     pub centroid: Centroid,
     pub tails: Arc<dyn Tails>,
+}
+
+pub(crate) type Chunks = [(Arc<Chunk>, Arc<Live>)];
+
+/// A key index id is chunk * CHUNK + row.
+pub(crate) fn place(id: u32) -> (usize, usize) {
+    (id as usize / CHUNK, id as usize % CHUNK)
+}
+
+pub(crate) fn key_at(chunks: &Chunks) -> impl Fn(u32) -> u64 + '_ {
+    |id| {
+        let (ci, ri) = place(id);
+        chunks[ci].0.keys[ri]
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     pub chunks: Vec<(Arc<Chunk>, Arc<Live>)>,
     pub segments: Vec<Arc<Segment>>,
+    pub index: Arc<KeyIndex>,
 }
 
 pub(crate) fn stride(d: usize) -> usize {
@@ -280,4 +298,12 @@ pub(crate) fn search(
     hits.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
     hits.truncate(k);
     Ok(hits)
+}
+
+pub(crate) struct NoTails;
+
+impl Tails for NoTails {
+    fn read(&self, _offset: u64, _buf: &mut [u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
 }

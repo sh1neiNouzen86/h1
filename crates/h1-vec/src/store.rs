@@ -55,7 +55,12 @@ pub(crate) fn create_segment(
     disk.sync_dir(dir)?;
     let tails = Arc::new(FileTails(File::open(&path)?)) as Arc<dyn Tails>;
     let centroid = codec.zero_centroid();
-    let seg = state.add_segment(Segment { centroid, tails });
+    let seg = state.add_segment(Segment {
+        centroid,
+        tails,
+        number,
+        generation: 0,
+    });
     let len = header.len;
     Ok(Active {
         file,
@@ -112,7 +117,12 @@ pub(crate) fn open(dir: &Path, o: &Options) -> Result<Opened, Error> {
         let Some(header) = &l.header else { continue };
         let tails = Arc::new(FileTails(File::open(path)?)) as Arc<dyn Tails>;
         let centroid = codec.centroid(header.centroid.clone());
-        let seg = state.add_segment(Segment { centroid, tails });
+        let seg = state.add_segment(Segment {
+            centroid,
+            tails,
+            number: header.number,
+            generation: header.generation,
+        });
         *seg_slot = Some(seg);
         for f in &l.frames {
             commit = commit.max(f.commit);

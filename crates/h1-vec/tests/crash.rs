@@ -177,6 +177,92 @@ fn fault_at_every_point_recovers_whole_groups() {
 }
 
 #[test]
+fn fault_during_delete_compaction_recovers_all_or_nothing() {
+    let mut succeeded = false;
+    for n in 0..1000u64 {
+        let dir = temp_dir("fault-compact");
+        let mut base = Options::new(DIM);
+        base.file_bytes = 16 * 1024;
+        {
+            let store = Store::open(&dir, base.clone()).unwrap();
+            for start in (0..400).step_by(GROUP as usize) {
+                store.put(&rows(start)).unwrap();
+                store.flush().unwrap();
+            }
+            assert_eq!(store.stats().rows, 400);
+        }
+        let mut opts = base.clone();
+        // The 300 deletes must be one group: all-or-nothing is promised per group.
+        opts.group_rows = 512;
+        opts.fault = Some(Arc::new(Fault {
+            after: AtomicU64::new(n),
+        }));
+        let success = match Store::open(&dir, opts) {
+            Ok(store) => {
+                let deleted: Vec<u64> = (0..300).collect();
+                let delete_ok = store.delete(&deleted).is_ok();
+                let flush_ok = store.flush().is_ok();
+                drop(store);
+                delete_ok && flush_ok
+            }
+            Err(_) => false,
+        };
+        // The first open after a fault may report the tail it cuts; the next is clean.
+        drop(
+            Store::open(&dir, base.clone())
+                .unwrap_or_else(|err| panic!("fault after {n}: reopen failed: {err}")),
+        );
+        let store = Store::open(&dir, base.clone())
+            .unwrap_or_else(|err| panic!("fault after {n}: second open failed: {err}"));
+        if let Err(damage) = store.verify() {
+            panic!("fault after {n}: {damage:?}");
+        }
+        for key in 300..400 {
+            assert_key(&store, key, true);
+        }
+        let present: Vec<bool> = (0..300)
+            .map(|key| store.get(key).unwrap().is_some())
+            .collect();
+        assert!(
+            present.iter().all(|&p| p == present[0]),
+            "fault after {n}: deleted keys partially present"
+        );
+        if success {
+            assert!(
+                !present[0],
+                "fault after {n}: successful delete left keys present"
+            );
+        }
+        for key in 0..300 {
+            assert_key(&store, key, present[0]);
+        }
+        assert_eq!(
+            store.stats().rows,
+            if present[0] { 400 } else { 100 },
+            "fault after {n}: row count"
+        );
+        drop(store);
+        if success {
+            // The clean run must have compacted, or no compaction step was faulted.
+            let rewritten = fs::read_dir(&dir).unwrap().any(|f| {
+                let name = f.unwrap().file_name().to_string_lossy().into_owned();
+                name.ends_with(".h1v") && !name.contains(".g0.")
+            });
+            assert!(rewritten, "no file was compacted");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        if success {
+            succeeded = true;
+            break;
+        }
+    }
+    assert!(
+        succeeded,
+        "no fault budget let delete and compaction succeed"
+    );
+}
+
+#[test]
 fn rotation_keeps_every_row() {
     let dir = temp_dir("rotation");
     let mut options = Options::new(DIM);

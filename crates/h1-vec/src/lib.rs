@@ -1,6 +1,8 @@
 mod codec;
+mod compact;
 mod frame;
 mod kernels;
+mod keys;
 pub mod log;
 mod search;
 mod state;
@@ -17,6 +19,7 @@ pub fn kernels_under_test() -> Vec<(&'static str, KernelFn)> {
     kernels::under_test()
 }
 
+use crate::search::{key_at, place};
 use frame::HeadRow;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -212,6 +215,30 @@ impl Store {
         })
     }
 
+    pub fn set_tags(&self, key: u64, tags: [u16; 4]) -> Result<Written, Error> {
+        let (reply_tx, reply_rx) = sync_channel(1);
+        self.tx()?
+            .send(writer::Msg::Tags(key, tags, reply_tx))
+            .map_err(|_| Error::Closed)?;
+        let count = reply_rx.recv().map_err(|_| Error::Closed)??;
+        Ok(Written {
+            rows: count,
+            bytes: count * 16,
+        })
+    }
+
+    pub fn delete(&self, keys: &[u64]) -> Result<Written, Error> {
+        let (reply_tx, reply_rx) = sync_channel(1);
+        self.tx()?
+            .send(writer::Msg::Delete(keys.to_vec(), reply_tx))
+            .map_err(|_| Error::Closed)?;
+        let count = reply_rx.recv().map_err(|_| Error::Closed)??;
+        Ok(Written {
+            rows: count,
+            bytes: count * 8,
+        })
+    }
+
     pub fn flush(&self) -> Result<Written, Error> {
         let (reply_tx, reply_rx) = sync_channel(1);
         self.tx()?
@@ -285,12 +312,11 @@ impl Store {
     }
 
     pub fn get(&self, key: u64) -> Result<Option<Row<'static>>, Error> {
-        let index = self.shared.index.read().unwrap();
-        let Some((ci, ri)) = index.get(&key).copied() else {
+        let snap = self.shared.snapshot.lock().unwrap().clone();
+        let Some(id) = snap.index.get(key, key_at(&snap.chunks)) else {
             return Ok(None);
         };
-        let snap = self.shared.snapshot.lock().unwrap().clone();
-        drop(index);
+        let (ci, ri) = place(id);
         if snap.chunks.get(ci).and_then(|(c, _)| c.keys.get(ri)) != Some(&key) {
             return Ok(None);
         }
