@@ -827,3 +827,86 @@ fn decide_asks_again_after_a_worker_fails() {
     );
     mux.kill_all();
 }
+
+/// A unit that never starts working is replaced by the observer's
+/// spawn watch, and the check is listed in the status.
+#[test]
+fn observer_replaces_a_silent_unit() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-observer-spawn");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent = r#"
+        case "$H1_UNIT" in
+          *-ask-*) echo yes > units/$H1_UNIT.answer ;;
+          *) if [ -e marker ]; then echo ok > out-$H1_UNIT;
+             else touch marker; sleep 30; fi ;;
+        esac"#;
+    std::fs::write(dir.join("agent.sh"), agent).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "shell" { run = ["sh", "agent.sh"] slots = 5 }
+        observer { house = "shell" question = "Met?" spawn = "1s" }
+        production "u" {
+          houses = ["shell"]
+          units = 1
+          brief = "write out-${unit}"
+          done = "file:out-${unit}"
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    let end = Instant::now() + secs(30);
+    while !run.units.finished() {
+        assert!(
+            Instant::now() < end,
+            "not finished: {:#?}",
+            mux.bus.since(0).events
+        );
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    assert!(run.units.finished());
+    let unit = run
+        .units
+        .list
+        .iter()
+        .find(|u| u.name == "u-1")
+        .expect("worker unit");
+    assert_eq!(unit.state, State::Done);
+    assert!(unit.attempt >= 2, "attempt {}", unit.attempt);
+    let checks = run.status()["observer"].clone();
+    assert!(
+        checks
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["what"] == "replaced"),
+        "{checks}"
+    );
+    mux.kill_all();
+}

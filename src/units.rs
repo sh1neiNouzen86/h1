@@ -128,6 +128,7 @@ pub struct Units {
     watching: bool,
     pub met: Option<bool>,
     pub round: u32,
+    pub checks: Vec<serde_json::Value>,
     validated: bool,
     has_validate: bool,
     tries: u32,
@@ -313,6 +314,7 @@ impl Units {
             watching: plan.observer.is_some(),
             met: None,
             round: 1,
+            checks: Vec::new(),
             validated: plan.observer.as_ref().is_none_or(|o| o.validate.is_none()),
             has_validate: plan.observer.as_ref().is_some_and(|o| o.validate.is_some()),
             tries: 0,
@@ -947,6 +949,7 @@ impl Units {
                 u.pane = Some(id);
                 u.state = State::Running;
                 u.signin_keys = signin_keys;
+                self.log_check(plan, i, "spawn", true, "");
             }
             Err(e) => self.lose(plan, mux, i, &e, true),
         }
@@ -1078,6 +1081,7 @@ impl Units {
                 let u = &mut self.list[i];
                 u.pane = Some(pane);
                 u.state = State::Running;
+                self.log_check(plan, i, "spawn", true, "");
             }
             Err(e) => self.lose(plan, mux, i, &e, true),
         }
@@ -1141,7 +1145,25 @@ impl Units {
     }
 
     /// Take a running unit off the field and line up its replacement.
+    fn log_check(&mut self, plan: &Plan, i: usize, what: &str, ok: bool, why: &str) {
+        if plan.observer.is_none() {
+            return;
+        }
+        let u = &self.list[i];
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.checks.push(
+            serde_json::json!({"at": at, "part": plan.productions[u.at].part,
+            "production": u.production, "unit": u.name, "what": what, "ok": ok, "why": why}),
+        );
+        if self.checks.len() > 50 {
+            self.checks.remove(0);
+        }
+    }
+
     fn lose(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, house_fault: bool) {
+        self.log_check(plan, i, "replaced", false, why);
         // The state this attempt ends in, decided again below.
         let ending = match agent(plan, self.list[i].at) {
             Some(a) => {
@@ -1191,6 +1213,9 @@ impl Units {
     }
 
     fn win(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str) {
+        if plan.productions[self.list[i].at].after.len() > 1 {
+            self.log_check(plan, i, "merge", true, "");
+        }
         self.notes(plan, &self.list[i]).close();
         self.capture_end(mux, i, "done", why);
         self.finish(i);
@@ -1775,6 +1800,19 @@ impl Units {
                 }
             }
             return;
+        }
+        if let Some(o) = &plan.observer
+            && o.spawn_ms > 0
+            && pane.alive()
+            && !u.done
+            && u.calls.is_empty()
+            && !u.reported
+        {
+            let limit = Duration::from_millis(o.spawn_ms);
+            if pane.started.elapsed() >= limit && pane.quiet() >= limit {
+                self.lose(plan, mux, i, "observer: never started working", false);
+                return;
+            }
         }
         // A decision unit that left a yes/no answer is done, even when it
         // exited without claiming it through `h1 done`. A validate unit's

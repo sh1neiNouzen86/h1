@@ -54,6 +54,8 @@ pub struct Observer {
     pub rounds: u32,
     #[serde(default)]
     pub validate: Option<String>,
+    #[serde(default)]
+    pub spawn_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -989,6 +991,9 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             .take("rounds", "a number", &mut problems, number)
             .unwrap_or(1);
         let validate = f.take("validate", "a string", &mut problems, string);
+        let spawn_ms = f
+            .take("spawn", "a duration", &mut problems, duration_ms)
+            .unwrap_or(0);
         f.finish(&mut problems);
         if !houses.iter().any(|x| x.name == house) {
             problems.push(format!(
@@ -1004,6 +1009,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             question,
             rounds,
             validate,
+            spawn_ms,
         });
     }
 
