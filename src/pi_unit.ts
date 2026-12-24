@@ -91,8 +91,10 @@ export default async function (pi: any) {
   pi.on("agent_start", () => {
     post({ kind: "working" });
   });
-  // A reply that fails leaves pi idle at its prompt. Ask again twice, then tell
-  // h1 the provider is in trouble instead of sitting until the stall limit.
+  // A reply that fails leaves pi idle at its prompt. Ask again, waiting longer each
+  // time (about four minutes in all), so a short provider outage does not cost the
+  // unit its session. After that, tell h1 the provider is in trouble.
+  const waits = [5, 15, 30, 60, 120];
   let failed: string | undefined;
   let failures = 0;
   // Said as soon as a reply fails: pi may retry for a while before it settles.
@@ -107,12 +109,12 @@ export default async function (pi: any) {
       post({ kind: "idle" });
       return;
     }
-    if (++failures > 2) {
+    if (++failures > waits.length) {
       post({ kind: "trouble", text: failed });
     } else {
       setTimeout(
         () => pi.sendUserMessage("That reply did not arrive. Carry on with the next unfinished step."),
-        5_000 * failures,
+        1_000 * waits[failures - 1],
       );
     }
   });

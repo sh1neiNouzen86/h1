@@ -1826,10 +1826,11 @@ impl Units {
         {
             u.done = true;
         }
-        // pi units say themselves when the provider failed them. Other programs
-        // are read off a still screen, near its end.
+        // pi units say themselves when the provider failed them. A program that has
+        // not spoken for itself is read off a still screen, near its end.
         let reported = u.trouble.clone();
-        let shown = (pane.alive() && pane.quiet() >= Duration::from_secs(10))
+        let spoke = is_pi(&house.run) && !u.doing.is_empty();
+        let shown = (!spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10))
             .then(|| {
                 let text = pane.text().to_lowercase();
                 let tail: Vec<&str> = text.lines().rev().take(8).collect();
