@@ -339,6 +339,14 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
         "retry-after",
     ] {
         for (at, _) in text.match_indices(trigger) {
+            // Not inside another word: "presets in 2h" is not a limit.
+            if text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphabetic())
+            {
+                continue;
+            }
             if let Some(wait) =
                 parse_reset_duration(&text[at + trigger.len()..], trigger == "retry-after")
                 && best.is_none_or(|(seen_at, _)| at < seen_at)
@@ -349,6 +357,13 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
     }
     for trigger in ["resets", "reset", "try again at", "available again at"] {
         for (at, _) in text.match_indices(trigger) {
+            if text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphabetic())
+            {
+                continue;
+            }
             if let Some(wait) =
                 parse_reset_clock(&text[at + trigger.len()..], now_local_secs_of_day)
                 && best.is_none_or(|(seen_at, _)| at < seen_at)
@@ -645,6 +660,16 @@ mod reset_in_tests {
         assert_eq!(
             reset_in("resets at 3:00 a.m.", noon),
             Some(Duration::from_secs(15 * 3600))
+        );
+    }
+
+    #[test]
+    fn ignores_trigger_inside_another_word() {
+        assert_eq!(reset_in("the presets in 2h will expire", 0), None);
+        assert_eq!(reset_in("loaded preset 3pm", 12 * 3600), None);
+        assert_eq!(
+            reset_in("limit resets in 2h", 0),
+            Some(Duration::from_secs(7_200))
         );
     }
 
