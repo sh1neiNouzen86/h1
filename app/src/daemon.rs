@@ -88,7 +88,6 @@ pub struct State {
     pub scope: String,
     pub panes: Vec<Pane>,
     pub plan: Option<Plan>,
-    pub modules: Option<String>,
     pub chat: crate::chat::Chat,
 }
 
@@ -314,7 +313,6 @@ impl Daemon {
             scope: word(&v["scope"]),
             panes,
             plan: plan(&v["fronts"]),
-            modules: crate::modules::read(&self.scope),
             chat: {
                 self.chat.read(&self.scope);
                 self.chat.clone()
