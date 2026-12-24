@@ -33,6 +33,16 @@ pub enum Msg {
     },
 }
 
+/// What the indexer has to make findable.
+enum IndexJob {
+    Unit(crate::units::Finished),
+    /// A new version: `unit.attempt@id`, and what it did.
+    Version {
+        label: String,
+        text: String,
+    },
+}
+
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -52,7 +62,10 @@ struct Daemon {
     outbox: Sender<crate::outbox::Msg>,
     acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
     recall: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::recall::Recall>>>>,
-    indexer: Option<std::sync::mpsc::Sender<crate::units::Finished>>,
+    indexer: Option<std::sync::mpsc::Sender<IndexJob>>,
+    /// New versions from the writer thread. Unbounded, so it never waits
+    /// for a loop that may be waiting for it.
+    made: Option<Receiver<crate::versions::Made>>,
     /// Finished units handed to the indexer and not yet dealt with.
     indexing: Arc<AtomicUsize>,
     /// When something last ran or somebody last asked.
@@ -349,16 +362,22 @@ impl Daemon {
         let secrets = self.secrets();
         if let Some(run) = &mut self.run {
             run.units.endpoint = Some(endpoint);
+            let (tell, made) = channel();
+            self.made = Some(made);
             run.units.versions = crate::versions::GitVersions::open_for(&self.scope, secrets)
                 .ok()
-                .map(|s| crate::versions::Writer::start(std::sync::Arc::new(s)));
+                .map(|s| {
+                    crate::versions::Writer::start_with(std::sync::Arc::new(s), move |made| {
+                        let _ = tell.send(made);
+                    })
+                });
             run.units.agents = Some(crate::agents::Agents::new(self.acp.clone()));
         }
         self.endpoint.set(pool);
         self.mux.bus.hide(self.secrets());
         if let Some(embedder) = embedder {
             let secrets = self.secrets();
-            let (indexer, finished) = channel::<crate::units::Finished>();
+            let (indexer, finished) = channel::<IndexJob>();
             self.indexer = Some(indexer);
             let recall = self.recall.clone();
             let queue = self.queue.clone();
@@ -380,15 +399,21 @@ impl Daemon {
                         if let Ok(mut slot) = recall.lock() {
                             *slot = Some(opened.clone());
                         }
-                        for unit in finished {
-                            let text = if unit.said.is_empty() {
-                                crate::recall::transcript(&unit.dir)
-                            } else {
-                                Some(unit.said)
+                        for job in finished {
+                            let (label, text) = match job {
+                                IndexJob::Unit(unit) => {
+                                    let text = if unit.said.is_empty() {
+                                        crate::recall::transcript(&unit.dir)
+                                    } else {
+                                        Some(unit.said)
+                                    };
+                                    (unit.label, text)
+                                }
+                                IndexJob::Version { label, text } => (label, Some(text)),
                             };
                             if let Some(text) = text.filter(|t| !t.is_empty()) {
-                                let outcome = opened.index(&unit.label, &text, &secrets);
-                                let _ = queue.send(Msg::Indexed(unit.label, outcome));
+                                let outcome = opened.index(&label, &text, &secrets);
+                                let _ = queue.send(Msg::Indexed(label, outcome));
                             }
                             pending.fetch_sub(1, Ordering::SeqCst);
                         }
@@ -401,6 +426,27 @@ impl Daemon {
                     }
                 }
             });
+        }
+    }
+
+    /// Say each new version on the bus, and make it findable.
+    fn note_versions(&mut self) {
+        let Some(made) = &self.made else { return };
+        for v in made.try_iter().collect::<Vec<_>>() {
+            let id = v.id.to_string();
+            self.mux
+                .event("version", &v.who.unit, format!("{id} {}", v.why));
+            let (Some(indexer), Some(diff)) = (&self.indexer, v.diff) else {
+                continue;
+            };
+            let job = IndexJob::Version {
+                label: format!("{}.{}@{id}", v.who.unit, v.who.attempt),
+                text: format!("version {id}: {}\n{diff}", v.why),
+            };
+            self.indexing.fetch_add(1, Ordering::SeqCst);
+            if indexer.send(job).is_err() {
+                self.indexing.fetch_sub(1, Ordering::SeqCst);
+            }
         }
     }
 
@@ -644,12 +690,13 @@ impl Daemon {
                     if let Some(indexer) = &self.indexer {
                         for unit in finished {
                             self.indexing.fetch_add(1, Ordering::SeqCst);
-                            if indexer.send(unit).is_err() {
+                            if indexer.send(IndexJob::Unit(unit)).is_err() {
                                 self.indexing.fetch_sub(1, Ordering::SeqCst);
                             }
                         }
                     }
                 }
+                self.note_versions();
                 self.mux.tick();
                 if self.stopping.is_none() {
                     self.remember();
@@ -1076,6 +1123,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         acp,
         recall: Arc::new(std::sync::Mutex::new(None)),
         indexer: None,
+        made: None,
         indexing: Arc::default(),
         quiet: Instant::now(),
     };

@@ -1055,11 +1055,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 println!("nothing found");
             }
             for hit in &found {
-                println!(
-                    "{:.2}  {}",
-                    hit["score"].as_f64().unwrap_or(0.0),
-                    hit["unit"].as_str().unwrap_or("")
-                );
+                let score = hit["score"].as_f64().unwrap_or(0.0);
+                let unit = hit["unit"].as_str().unwrap_or("");
+                match unit.split_once('@') {
+                    Some((unit, id)) => {
+                        println!("{score:.2}  {unit}  version {id}  (h1 restore {id})");
+                    }
+                    None => println!("{score:.2}  {unit}"),
+                }
                 for line in hit["text"].as_str().unwrap_or("").lines() {
                     println!("    {line}");
                 }
