@@ -26,6 +26,28 @@ fn io_err(e: std::io::Error) -> String {
     }
 }
 
+/// Why a request failed: whether its bytes may have reached the daemon
+/// decides whether sending it again could deliver it twice.
+enum PostError {
+    /// Nothing was written: no connection, or no address to connect to.
+    Undelivered(String),
+    /// The request was written, so the daemon may already have acted on it.
+    Delivered(String),
+}
+
+impl PostError {
+    fn message(self) -> String {
+        match self {
+            PostError::Undelivered(message) | PostError::Delivered(message) => message,
+        }
+    }
+
+    /// Only an undelivered request, or one that only reads, may go again.
+    fn may_resend(&self, path: &str) -> bool {
+        matches!(self, PostError::Undelivered(_)) || path == "state"
+    }
+}
+
 #[derive(Clone)]
 pub struct Daemon {
     pub h1: String,
@@ -255,7 +277,7 @@ impl Daemon {
 
     /// One request to the address held, never starting a daemon.
     pub fn ask(&self, path: &str, body: &Value) -> Result<Value, String> {
-        self.post(path, body)
+        self.post(path, body).map_err(PostError::message)
     }
 
     fn connect(&mut self) -> Result<(), String> {
@@ -274,7 +296,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+    fn post(&self, path: &str, body: &Value) -> Result<Value, PostError> {
         self.post_within(path, body, REQUEST_TIMEOUT, MAX_REPLY)
     }
 
@@ -284,8 +306,11 @@ impl Daemon {
         body: &Value,
         timeout: Duration,
         cap: usize,
-    ) -> Result<Value, String> {
-        let (host, token) = self.address.as_ref().ok_or("not connected")?;
+    ) -> Result<Value, PostError> {
+        let (host, token) = self
+            .address
+            .as_ref()
+            .ok_or_else(|| PostError::Undelivered("not connected".to_owned()))?;
         let body = body.to_string();
         let deadline = Instant::now() + timeout;
         let remaining = || {
@@ -298,60 +323,77 @@ impl Daemon {
             Ok(addr) => addr,
             Err(_) => host
                 .to_socket_addrs()
-                .map_err(io_err)?
+                .map_err(|e| PostError::Undelivered(io_err(e)))?
                 .next()
-                .ok_or("unreadable daemon address")?,
+                .ok_or_else(|| PostError::Undelivered("unreadable daemon address".to_owned()))?,
         };
-        let mut stream = TcpStream::connect_timeout(&addr, remaining()?).map_err(io_err)?;
+        // Until the request is written, a failure delivered nothing.
+        let mut stream =
+            TcpStream::connect_timeout(&addr, remaining().map_err(PostError::Undelivered)?)
+                .map_err(|e| PostError::Undelivered(io_err(e)))?;
         stream
-            .set_write_timeout(Some(remaining()?))
-            .map_err(io_err)?;
+            .set_write_timeout(Some(remaining().map_err(PostError::Undelivered)?))
+            .map_err(|e| PostError::Undelivered(io_err(e)))?;
         // HTTP/1.0: the answer comes whole, never in chunks.
         let request = format!(
             "POST /v1/{path} HTTP/1.0\r\nHost: {host}\r\nx-h1-token: {token}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        stream.write_all(request.as_bytes()).map_err(io_err)?;
+        // A failed write may still have delivered part of the request.
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|e| PostError::Delivered(io_err(e)))?;
         let mut reply = Vec::new();
         let mut chunk = [0u8; 8192];
         loop {
             stream
-                .set_read_timeout(Some(remaining()?))
-                .map_err(io_err)?;
-            let read = stream.read(&mut chunk).map_err(io_err)?;
+                .set_read_timeout(Some(remaining().map_err(PostError::Delivered)?))
+                .map_err(|e| PostError::Delivered(io_err(e)))?;
+            let read = stream
+                .read(&mut chunk)
+                .map_err(|e| PostError::Delivered(io_err(e)))?;
             if read == 0 {
                 break;
             }
             if reply.len() + read > cap {
-                return Err(format!("daemon reply over {cap} bytes"));
+                return Err(PostError::Delivered(format!(
+                    "daemon reply over {cap} bytes"
+                )));
             }
             reply.extend_from_slice(&chunk[..read]);
         }
         let split = reply
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
-            .ok_or("short answer from the daemon")?;
+            .ok_or_else(|| PostError::Delivered("short answer from the daemon".to_owned()))?;
         let head = String::from_utf8_lossy(&reply[..split]);
         if !head
             .split_whitespace()
             .nth(1)
             .is_some_and(|code| code == "200")
         {
-            return Err(head.lines().next().unwrap_or("request refused").to_owned());
+            return Err(PostError::Delivered(
+                head.lines().next().unwrap_or("request refused").to_owned(),
+            ));
         }
-        serde_json::from_slice(&reply[split + 4..]).map_err(|e| e.to_string())
+        serde_json::from_slice(&reply[split + 4..]).map_err(|e| PostError::Delivered(e.to_string()))
     }
 
-    /// One request, looking the daemon up again if it moved.
+    /// One request, looking the daemon up again if it moved. A request the
+    /// daemon may already have taken is never sent a second time.
     pub fn call(&mut self, path: &str, body: &Value) -> Result<Value, String> {
         if self.address.is_none() {
             self.connect()?;
         }
-        self.post(path, body).or_else(|_| {
-            self.connect()?;
-            self.post(path, body)
-        })
+        match self.post(path, body) {
+            Ok(value) => Ok(value),
+            Err(error) if error.may_resend(path) => {
+                self.connect()?;
+                self.post(path, body).map_err(PostError::message)
+            }
+            Err(error) => Err(error.message()),
+        }
     }
 
     /// Everything on show. Screens already held at the same revision are kept.
@@ -399,7 +441,8 @@ mod tests {
         let started = Instant::now();
         let err = daemon
             .post_within("state", &json!({}), Duration::from_millis(200), MAX_REPLY)
-            .unwrap_err();
+            .unwrap_err()
+            .message();
         assert!(started.elapsed() < Duration::from_secs(2), "{err}");
     }
 
@@ -423,8 +466,83 @@ mod tests {
         let started = Instant::now();
         let err = daemon
             .post_within("state", &json!({}), Duration::from_secs(2), 1024)
-            .unwrap_err();
+            .unwrap_err()
+            .message();
         assert!(err.contains("over 1024 bytes"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(2), "{err}");
+    }
+
+    #[test]
+    fn resend_only_when_undelivered_or_reading_state() {
+        assert!(PostError::Undelivered("x".to_owned()).may_resend("send"));
+        assert!(PostError::Delivered("x".to_owned()).may_resend("state"));
+        assert!(!PostError::Delivered("x".to_owned()).may_resend("send"));
+    }
+
+    #[test]
+    fn a_send_the_daemon_read_is_not_sent_again() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let received = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let received = Arc::clone(&received);
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            let mut request = Vec::new();
+                            let mut chunk = [0u8; 1024];
+                            while !request.windows(5).any(|w| w == b"hello") {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                                }
+                            }
+                            if request.windows(5).any(|w| w == b"hello") {
+                                received.fetch_add(1, Ordering::SeqCst);
+                            }
+                            // Close without answering: the send was taken,
+                            // but no reply comes back.
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        // If call() looked the daemon up again, this script would point it
+        // back at the same server, so a second send would be counted.
+        let dir = std::env::temp_dir().join(format!("h1-app-net-send-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("h1");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho 'http://{addr}/#t=token'\n"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut daemon = Daemon::at(dir.clone(), addr.to_string(), "token".to_owned());
+        daemon.h1 = script.to_string_lossy().into_owned();
+
+        let err = daemon
+            .call("send", &json!({ "text": "hello" }))
+            .unwrap_err();
+        thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(received.load(Ordering::SeqCst), 1, "{err}");
     }
 }
