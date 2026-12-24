@@ -25,6 +25,7 @@ pub mod plan;
 pub mod pool;
 pub mod probe;
 pub mod recall;
+pub mod recap;
 pub mod run;
 pub mod scope;
 pub mod secrets;

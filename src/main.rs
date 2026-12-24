@@ -5,7 +5,7 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, history, logs, outbox, scope, sessions, signin};
+use h1::{bunker, daemon, history, logs, outbox, recap, scope, sessions, signin};
 #[cfg(feature = "usage")]
 use h1::{tracker, usage};
 use serde_json::{Value, json};
@@ -224,6 +224,11 @@ enum Cmd {
     /// What happened in this scope, oldest first: saved events and versions
     History {
         /// Only this unit, as NAME or NAME/ATTEMPT
+        unit: Option<String>,
+    },
+    /// A Markdown recap per unit from H1's own records, for the next plan
+    Recap {
+        /// Only this unit
         unit: Option<String>,
     },
     /// What changed between two versions
@@ -1005,6 +1010,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 );
             }
             println!("get a state back with: h1 restore <ID>  (or h1 fork <ID> <DIR>)");
+        }
+        Cmd::Recap { unit } => {
+            // No daemon needed: the saved events on disk and the version
+            // store are both read directly, as for History.
+            let name = unit
+                .as_deref()
+                .map(|unit| unit.split('/').next().unwrap_or(unit))
+                .unwrap_or("");
+            let filter = Who::new(name, 0);
+            let versions = version_store(&scope)?.log(&filter)?;
+            let events = outbox::recover(&scope::state_dir(&scope).join("events")).events;
+            print!("{}", recap::recap(&events, &versions, &filter));
         }
         Cmd::Diff { a, b } => {
             let diff = version_store(&scope)?.diff(&VersionId(a), &VersionId(b))?;

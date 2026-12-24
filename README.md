@@ -38,6 +38,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 down                    # stop everything in this scope
     h1 log [UNIT]              # versions snapshotted from this scope
     h1 history [UNIT]          # what happened, oldest first: events and versions
+    h1 recap [UNIT]            # Markdown recap per unit, for the next plan
     h1 diff A B                # what changed between two versions
     h1 restore ID [--exact | -- PATH...]  # bring paths back from a version
     h1 fork ID DIR | forks     # write a version out as an alternative
@@ -170,6 +171,25 @@ allowed; any other needs `<server>_<tool>` in `allow`.
 
 Terminal units of pi, Codex, OpenCode (`opencode run`) and Claude Code are given
 the plan's MCP servers too.
+
+## A run that keeps working
+
+    production "work" {
+      houses = ["muse"] jobs = "jobs" queue = 3
+      brief = "Common rules for every job."
+      done = "file:reports/${unit}.md"
+    }
+
+With `jobs`, a folder is the open list. Every `*.md` file in it is one unit,
+`work-<file name>`, briefed with `brief` and then the file's text. Drop a file
+in while the run is going and it is taken within a few seconds, with nobody
+prompting; `queue` caps how many run at once. Such a run never finishes: it
+waits for the next file until `h1 down`.
+
+File names use letters, digits, `-` and `_`. Changing or removing a file does
+nothing to a job already taken. A job is not repeated while the run lives, a
+daemon restart included; after `h1 down`, a new `h1 up` does every file in the
+folder again, so move finished ones out.
 
 ## Bunker
 
@@ -383,6 +403,16 @@ even after its event has aged out of the saved events (only the last 4096
 are kept); token counts are skipped. `UNIT` filters as it does for `h1 log`
 (`NAME` or `NAME/ATTEMPT`). The last line says how to get a state back:
 `h1 restore <ID>`, or `h1 fork <ID> <DIR>`.
+
+### Recap
+
+`h1 recap [UNIT]` makes the same records into a Markdown recap a planner
+can use, with no daemon running and no agent report needed: one section
+per unit with how it ended (done, failed, still going, or unknown) and
+the reason, how many attempts it took, the files its versions changed,
+and its last version id. A final "Not finished" section lists every unit
+that did not end done, with the reason, ready to paste into a new plan's
+briefs. The same records always give the same text.
 
 ## Secrets
 
