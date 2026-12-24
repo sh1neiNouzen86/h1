@@ -1928,6 +1928,7 @@ impl Units {
             && pane.alive()
             && !u.done
             && u.calls.is_empty()
+            && u.tools.is_empty()
             && !u.reported
         {
             let limit = Duration::from_millis(spawn_ms);
