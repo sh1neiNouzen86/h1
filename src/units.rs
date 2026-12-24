@@ -450,6 +450,7 @@ impl Units {
                 String::new(),
             ),
             "idle" => {
+                u.tools.clear();
                 if let Some(w) = &self.versions {
                     w.snapshot(
                         crate::versions::Who::new(&u.name, u.attempt),
@@ -484,7 +485,14 @@ impl Units {
             }
             "compacted" => (true, text),
             "tool" => {
-                u.tools.insert(text);
+                // ACP units report no separate working or tokens; a running
+                // tool is working and reporting, so the tool limit runs
+                // during it and the hang clock runs once it ends.
+                u.doing = "working".into();
+                u.reported = true;
+                if !text.is_empty() {
+                    u.tools.insert(text);
+                }
                 (false, String::new())
             }
             "tool_done" => {
@@ -2018,6 +2026,7 @@ impl Units {
             && pane.alive()
             && !u.done
             && u.calls.is_empty()
+            && u.tools.is_empty()
             && !u.reported
         {
             let limit = Duration::from_millis(spawn_ms);
