@@ -25,6 +25,21 @@ fn secs(name: &str, or: Duration) -> Duration {
     set.map_or(or, Duration::from_secs)
 }
 
+/// Local wall-clock seconds since midnight, for reset clock times.
+fn local_secs_of_day() -> u64 {
+    #[cfg(unix)]
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&t, &mut tm).is_null() {
+            return (tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) as u64;
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() % 86_400)
+}
+
 /// Free space a new spawn needs on the scope and unit filesystems.
 /// `H1_MIN_FREE_MB` overrides it; 0 turns the guard off.
 fn min_free_mb() -> u64 {
@@ -291,8 +306,14 @@ pub struct Unit {
     at: usize,
     #[serde(skip)]
     house_deaths: u32,
+    /// Attempts ended by a named provider limit; nobody's failure.
+    #[serde(skip)]
+    limit_deaths: u32,
     #[serde(skip)]
     compacted: bool,
+    /// When the unit last said it was done, until a check has answered.
+    #[serde(skip)]
+    claimed: Option<Instant>,
     /// The done check passed, or the unit said so and there is no check.
     #[serde(skip)]
     done: bool,
@@ -491,7 +512,9 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         stalled_in: None,
         at,
         house_deaths: 0,
+        limit_deaths: 0,
         compacted: false,
+        claimed: None,
         done: false,
         checked,
         redo: false,
@@ -578,6 +601,7 @@ impl Units {
                 slots: h.slots,
                 busy: 0,
                 down_until: None,
+                failures: 0,
                 ready: h.probe.is_none(),
             })
             .collect();
@@ -1642,7 +1666,9 @@ impl Units {
         let ending = match agent(plan, self.list[i].at) {
             Some(a) => {
                 let house_deaths = self.list[i].house_deaths + u32::from(house_fault);
-                let own_deaths = self.list[i].attempt.saturating_sub(house_deaths);
+                let own_deaths = self.list[i]
+                    .attempt
+                    .saturating_sub(house_deaths + self.list[i].limit_deaths);
                 if own_deaths > a.respawn || house_deaths > HOUSE_DEATHS {
                     "failed"
                 } else {
@@ -1672,7 +1698,7 @@ impl Units {
         let Some(a) = agent(plan, u.at) else { return };
         // It may have finished just before it died: look before replacing it.
         u.checked = u.decision || u.redo || a.done.is_none();
-        let own_deaths = u.attempt.saturating_sub(u.house_deaths);
+        let own_deaths = u.attempt.saturating_sub(u.house_deaths + u.limit_deaths);
         if let Some(endpoint) = &self.endpoint {
             endpoint.drop_unit(&u.name);
         }
@@ -1707,6 +1733,8 @@ impl Units {
             a.end(mux, &u.name);
         }
         u.state = State::Done;
+        // A win in the house ends its row of provider failures.
+        self.houses.clear_failures(&u.house);
         if let Some(endpoint) = &self.endpoint {
             endpoint.drop_unit(&u.name);
         }
@@ -1731,6 +1759,7 @@ impl Units {
             }
             Some(_) => {
                 u.next_done = Instant::now();
+                u.claimed = Some(Instant::now());
                 Ok("noted; the plan's done check decides".into())
             }
         }
@@ -1830,10 +1859,22 @@ impl Units {
         }
     }
 
-    pub fn done_probed(&mut self, unit: usize, ok: bool) {
-        let Some(u) = self.list.get_mut(unit) else {
-            return;
-        };
+    /// Take a done check's answer. When it fails after the unit said it was
+    /// done, returns the unit's name and what to tell it, once per claim.
+    pub fn done_probed(
+        &mut self,
+        plan: &Plan,
+        unit: usize,
+        ok: bool,
+        tail: &str,
+    ) -> Option<(String, String)> {
+        let message = (!ok).then(|| self.not_done(plan, unit, tail)).flatten();
+        let u = self.list.get_mut(unit)?;
+        // A check that began before the claim does not answer it.
+        let answered = u.claimed.is_some_and(|at| u.asked_done >= at);
+        if answered {
+            u.claimed = None;
+        }
         u.probing = false;
         u.next_done = Instant::now() + DONE_EVERY + u.asked_done.elapsed() * 2;
         if !u.checked {
@@ -1844,6 +1885,33 @@ impl Units {
         } else if ok && u.state == State::Running {
             u.done = true;
         }
+        (answered && u.state == State::Running)
+            .then_some(message)
+            .flatten()
+            .map(|text| (u.name.clone(), text))
+    }
+
+    /// Why a unit's done check failed, on one line: what is typed into a
+    /// terminal must not press keys of its own.
+    fn not_done(&self, plan: &Plan, unit: usize, tail: &str) -> Option<String> {
+        let Some(Job::Done { check, .. }) = self.check_job(plan, unit) else {
+            return None;
+        };
+        let why = match check {
+            Check::File(f) => format!("the file {} does not exist.", f.display()),
+            Check::Cmd(c) => format!("`{c}` failed: {}", tail.trim()),
+            _ => "the done check failed.".to_owned(),
+        };
+        let why: String = why
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" / ")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        Some(format!(
+            "h1: not done yet: {why} Fix it, then run h1 done again."
+        ))
     }
 
     pub fn acp(&mut self, mux: &mut Mux, owner: &str, out: crate::acp::Out) {
@@ -2298,11 +2366,24 @@ impl Units {
     }
 
     /// Rest the unit's house and give the job to the next one.
-    fn house_down(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+    fn house_down(
+        &mut self,
+        plan: &Plan,
+        mux: &mut Mux,
+        i: usize,
+        why: &str,
+        now: Instant,
+        screen: &str,
+    ) {
         let name = self.list[i].house.clone();
+        let reset = engine::reset_in(screen, local_secs_of_day());
         if let Some(house) = plan.houses.iter().find(|h| h.name == name) {
-            let until = now + Duration::from_secs(house.cooldown_s);
-            self.houses.rest(&name, until);
+            let cooldown = Duration::from_secs(house.cooldown_s);
+            let rest = self
+                .houses
+                .fail(&name, cooldown, reset, now)
+                .unwrap_or(cooldown);
+            let until = now + rest;
             if house.probe.is_some() {
                 if let Some(slot) = self.houses.get(&name) {
                     slot.ready = false;
@@ -2312,17 +2393,42 @@ impl Units {
                     entry.1 = until;
                 }
             }
-            mux.event("house", &name, format!("down: {why}"));
+            let clock = (local_secs_of_day() + rest.as_secs()) % 86_400;
+            mux.event(
+                "house",
+                &name,
+                format!(
+                    "down: {why}; resting {}s until {:02}:{:02}",
+                    rest.as_secs(),
+                    clock / 3600,
+                    (clock % 3600) / 60
+                ),
+            );
         }
-        self.lose(plan, mux, i, why, true);
+        if reset.is_some() {
+            // A named limit is nobody's failure: it counts toward neither
+            // HOUSE_DEATHS nor the unit's respawn allowance.
+            self.list[i].limit_deaths += 1;
+            self.lose(plan, mux, i, why, false);
+        } else {
+            self.lose(plan, mux, i, why, true);
+        }
     }
 
     /// Quiet once may be the unit; twice running in one house is the house.
-    fn went_quiet(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+    fn went_quiet(
+        &mut self,
+        plan: &Plan,
+        mux: &mut Mux,
+        i: usize,
+        why: &str,
+        now: Instant,
+        screen: &str,
+    ) {
         let u = &mut self.list[i];
         if u.stalled_in.as_ref() == Some(&u.house) {
             u.stalled_in = None;
-            self.house_down(plan, mux, i, why, now);
+            self.house_down(plan, mux, i, why, now, screen);
         } else {
             u.stalled_in = Some(u.house.clone());
             self.lose(plan, mux, i, why, false);
@@ -2394,7 +2500,7 @@ impl Units {
         {
             let limit = Duration::from_millis(spawn_ms);
             if pane.started.elapsed() >= limit && pane.quiet() >= limit {
-                self.went_quiet(plan, mux, i, "observer: never started working", now);
+                self.went_quiet(plan, mux, i, "observer: never started working", now, &tail);
                 return;
             }
         }
@@ -2421,6 +2527,10 @@ impl Units {
             })
             .map(String::as_str);
         let trouble = reported.as_deref().or(shown);
+        // Five good minutes in the house ends its row of failures.
+        if trouble.is_none() && pane.started.elapsed() >= Duration::from_secs(300) {
+            self.houses.clear_failures(&u.house);
+        }
         let calls: Vec<Call> = u
             .calls
             .iter()
@@ -2489,10 +2599,15 @@ impl Units {
                 }
             }
             Verdict::Kia(why) if why.starts_with("stalled") => {
-                self.went_quiet(plan, mux, i, &why, now)
+                // A limit can show as silence: read its reset off the screen.
+                let screen = format!("{}\n{tail}", trouble.unwrap_or(""));
+                self.went_quiet(plan, mux, i, &why, now, &screen)
             }
             Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
-            Verdict::HouseDown(why) => self.house_down(plan, mux, i, &why, now),
+            Verdict::HouseDown(why) => {
+                let screen = format!("{}\n{tail}", trouble.unwrap_or(""));
+                self.house_down(plan, mux, i, &why, now, &screen)
+            }
         }
     }
 }
