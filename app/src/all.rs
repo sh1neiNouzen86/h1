@@ -30,6 +30,7 @@ const LEVEL: f32 = 150.0;
 const INSET: f32 = 16.0;
 const TITLE: f32 = 62.0;
 const CHAT: f32 = 380.0;
+const LIST: f32 = 232.0;
 
 /// The page's colours; the desktop's theme replaces the first five.
 #[derive(Clone, Copy)]
@@ -636,13 +637,15 @@ impl All {
         }
     }
 
-    /// The canvas less what floats over it.
-    fn room(&self) -> (f32, f32) {
+    /// The board area not covered by a panel: its left edge, width, height.
+    fn room(&self) -> (f32, f32, f32) {
         let view = self.canvas_at.get().size;
         let chat = if self.chat { CHAT + 14.0 } else { 0.0 };
+        let list = if self.list { LIST } else { 0.0 };
         (
-            (f32::from(view.width) - chat).max(400.0),
-            f32::from(view.height).max(300.0),
+            list,
+            (f32::from(view.width) - chat - list).max(1.0),
+            f32::from(view.height).max(1.0),
         )
     }
 
@@ -661,7 +664,8 @@ impl All {
             .filter(|f| !self.moved.contains(&f.scope))
             .collect();
         let sizes: Vec<_> = free.iter().map(|f| f.size).collect();
-        let (put, _) = pack(&sizes, self.room());
+        let (_, room_w, room_h) = self.room();
+        let (put, _) = pack(&sizes, (room_w, room_h));
         for (front, at) in free.iter().zip(put) {
             self.places.insert(front.scope.clone(), at);
         }
@@ -675,13 +679,13 @@ impl All {
     }
 
     fn show(&mut self, (x, y, w, h): (f32, f32, f32, f32), most: f32) {
-        let (vw, vh) = self.room();
+        let (left, vw, vh) = self.room();
         if w < 1.0 || h < 1.0 {
             return;
         }
         self.zoom = ((vw - 48.0) / w).min((vh - 100.0) / h).min(most).max(0.05);
         self.offset = (
-            (vw - w * self.zoom) / 2.0 - x * self.zoom,
+            left + (vw - w * self.zoom) / 2.0 - x * self.zoom,
             (vh + 46.0 - h * self.zoom) / 2.0 - y * self.zoom,
         );
     }
@@ -1062,6 +1066,9 @@ impl All {
                 self.button("list", "List")
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.list = !v.list;
+                        if !v.touched {
+                            v.fit();
+                        }
                         cx.notify();
                     })),
             )
@@ -1078,6 +1085,9 @@ impl All {
                 self.button("chat", "Chat")
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.chat = !v.chat;
+                        if !v.touched {
+                            v.fit();
+                        }
                         cx.notify();
                     })),
             )
@@ -1125,7 +1135,7 @@ impl All {
             .left_0()
             .top(px(46.0))
             .bottom_0()
-            .w(px(232.0))
+            .w(px(LIST))
             .overflow_y_scroll()
             .p_2()
             .bg(rgb(look.side()))
@@ -1604,7 +1614,7 @@ impl Render for All {
                 d.child(
                     div()
                         .absolute()
-                        .left(px(if self.list { 246.0 } else { 14.0 }))
+                        .left(px(if self.list { LIST + 14.0 } else { 14.0 }))
                         .top(px(54.0))
                         .max_w(px(360.0))
                         .px(px(10.0))
