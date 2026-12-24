@@ -195,7 +195,8 @@ fn ago(at: i64) -> String {
     match (now - at).max(0) {
         s @ 0..60 => format!("{s}s ago"),
         s @ 60..3600 => format!("{}m ago", s / 60),
-        s => format!("{}h ago", s / 3600),
+        s @ 3600..86400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86400),
     }
 }
 
@@ -563,5 +564,16 @@ mod tests {
         let who: Vec<_> = chat.entries.iter().map(|e| e.who.as_str()).collect();
         assert_eq!(who, ["b", "c"]);
         let _ = std::fs::remove_dir_all(&scope);
+    }
+
+    #[test]
+    fn days_are_not_hours() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert_eq!(ago(now - 23 * 3600), "23h ago");
+        assert_eq!(ago(now - 86400), "1d ago");
+        assert_eq!(ago(now - 2 * 86400 - 3600), "2d ago");
     }
 }
