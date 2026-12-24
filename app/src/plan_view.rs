@@ -125,19 +125,27 @@ fn load(path: PathBuf) -> Option<PlanFile> {
 /// Every line of `text`, alignment kept, split into styled runs that join
 /// back into the line (tabs widened to the next multiple of eight).
 pub fn styled_lines(text: &str) -> Vec<Line> {
-    text.lines().map(styled_line).collect()
+    let mut quote = None;
+    text.lines()
+        .map(|line| styled_line(line, &mut quote))
+        .collect()
 }
 
-fn styled_line(raw: &str) -> Line {
+fn styled_line(raw: &str, quote: &mut Option<char>) -> Line {
     let line = expand_tabs(raw);
-    let runs = match comment_at(&line) {
+    let starts_in_string = quote.is_some();
+    let runs = match comment_at(&line, quote) {
         Some(at) if line[..at].trim().is_empty() => vec![Run {
             text: line,
             style: Style::Comment,
         }],
         Some(at) => vec![
             Run {
-                style: code_style(&line[..at]),
+                style: if starts_in_string {
+                    Style::Normal
+                } else {
+                    code_style(&line[..at])
+                },
                 text: line[..at].to_owned(),
             },
             Run {
@@ -147,7 +155,11 @@ fn styled_line(raw: &str) -> Line {
         ],
         None if line.is_empty() => Vec::new(),
         None => vec![Run {
-            style: code_style(&line),
+            style: if starts_in_string {
+                Style::Normal
+            } else {
+                code_style(&line)
+            },
             text: line,
         }],
     };
@@ -175,24 +187,25 @@ fn is_header(code: &str) -> bool {
 }
 
 /// Where a comment starts in `line`, if it has one. Comment marks inside a
-/// quoted string are the string's, not a comment.
-fn comment_at(line: &str) -> Option<usize> {
-    let mut quote: Option<char> = None;
+/// quoted string are the string's, not a comment. bp strings may span
+/// lines, so `quote` carries the open quote, if any, from line to line:
+/// double-quoted strings take backslash escapes, backtick strings are raw.
+fn comment_at(line: &str, quote: &mut Option<char>) -> Option<usize> {
     let mut escaped = false;
     let mut chars = line.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
-        match quote {
+        match *quote {
             Some(q) => {
                 if escaped {
                     escaped = false;
                 } else if q == '"' && c == '\\' {
                     escaped = true;
                 } else if c == q {
-                    quote = None;
+                    *quote = None;
                 }
             }
             None => match c {
-                '"' | '`' => quote = Some(c),
+                '"' | '`' => *quote = Some(c),
                 '#' => return Some(at),
                 '/' if chars.peek().is_some_and(|&(_, next)| next == '/') => {
                     return Some(at);
@@ -272,6 +285,35 @@ mod tests {
         assert_eq!(styles(&lines[7]), [Style::Header]);
         assert_eq!(styles(&lines[8]), [Style::Header]);
         assert!(styled_lines("\n")[0].runs.is_empty());
+    }
+
+    #[test]
+    fn comment_marks_inside_strings() {
+        let text = [
+            "  raw = `a # b // c` # tail",
+            "  raw_close = `a\\` # tail",
+            r#"  esc = "a \" # b" # tail"#,
+            r#"  esc_close = "a\\" # tail"#,
+            "  brief = `first",
+            "  # still the string // too",
+            "  last` # tail",
+            "  note = \"first",
+            "  // still the string # too",
+            "  last\" # tail",
+            "# a real comment",
+        ]
+        .join("\n");
+        let lines = styled_lines(&text);
+        for line in &lines[..4] {
+            assert_eq!(styles(line), [Style::Normal, Style::Comment]);
+        }
+        assert_eq!(styles(&lines[4]), [Style::Normal]);
+        assert_eq!(styles(&lines[5]), [Style::Normal]);
+        assert_eq!(styles(&lines[6]), [Style::Normal, Style::Comment]);
+        assert_eq!(styles(&lines[7]), [Style::Normal]);
+        assert_eq!(styles(&lines[8]), [Style::Normal]);
+        assert_eq!(styles(&lines[9]), [Style::Normal, Style::Comment]);
+        assert_eq!(styles(&lines[10]), [Style::Comment]);
     }
 
     #[test]
