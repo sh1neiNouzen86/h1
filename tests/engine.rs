@@ -910,3 +910,25 @@ fn observer_replaces_a_silent_unit() {
     );
     mux.kill_all();
 }
+
+#[test]
+fn a_prompt_waits_and_a_silent_model_moves_house() {
+    let limits = Limits {
+        stall: Duration::from_secs(60),
+        budget: None,
+        spin: 0,
+        drift: 0,
+    };
+    let asked = Seen {
+        prompt: Some("do you trust"),
+        quiet: Duration::from_secs(600),
+        ..Seen::default()
+    };
+    assert!(matches!(decide(&asked, &limits), Verdict::Owner(_)));
+    let silent = |secs| Seen {
+        silent: Some(Duration::from_secs(secs)),
+        ..Seen::default()
+    };
+    assert_eq!(decide(&silent(600), &limits), Verdict::Keep);
+    assert!(matches!(decide(&silent(721), &limits), Verdict::HouseDown(_)));
+}

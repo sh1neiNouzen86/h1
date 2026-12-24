@@ -18,6 +18,17 @@ const DONE_EVERY: Duration = Duration::from_secs(2);
 const HEALTH_EVERY: Duration = Duration::from_secs(5);
 /// Extra lives for deaths that were the provider's fault.
 const HOUSE_DEATHS: u32 = 4;
+/// Replace a unit that never starts working, when no observer sets the time.
+const SPAWN_MS: u64 = 180_000;
+/// Screen text of a question h1 must not answer, lower case.
+const PROMPTS: [&str; 6] = [
+    "do you trust",
+    "trust this folder",
+    "trust this repository",
+    "do you want to proceed",
+    "allow this command",
+    "would you like to run the following command",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +59,9 @@ pub struct Unit {
     trouble: Option<String>,
     #[serde(skip)]
     reported: bool,
+    /// When the unit last reported anything.
+    #[serde(skip)]
+    heard: Instant,
     #[serde(skip)]
     at: usize,
     #[serde(skip)]
@@ -235,6 +249,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         said: String::new(),
         trouble: None,
         reported: false,
+        heard: Instant::now(),
         at,
         house_deaths: 0,
         compacted: false,
@@ -372,6 +387,7 @@ impl Units {
         else {
             return;
         };
+        u.heard = Instant::now();
         let kind = body["kind"].as_str().unwrap_or_default();
         // One short line at most: an error's full text stays off the bus.
         let line = body["text"].as_str().unwrap_or_default().lines().next();
@@ -726,6 +742,7 @@ impl Units {
         u.doing = String::new();
         u.trouble = None;
         u.reported = false;
+        u.heard = Instant::now();
         u.calls.clear();
         u.house = house.clone();
         let u = &self.list[i];
@@ -949,6 +966,7 @@ impl Units {
                 u.pane = Some(id);
                 u.state = State::Running;
                 u.signin_keys = signin_keys;
+                u.note.clear();
                 self.log_check(plan, i, "spawn", true, "");
             }
             Err(e) => self.lose(plan, mux, i, &e, true),
@@ -1801,14 +1819,25 @@ impl Units {
             }
             return;
         }
-        if let Some(o) = &plan.observer
-            && o.spawn_ms > 0
+        // A program that has not spoken for itself is read off its screen.
+        let spoke = is_pi(&house.run) && !u.doing.is_empty();
+        let tail = if !spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10) {
+            let text = pane.text().to_lowercase();
+            let lines: Vec<&str> = text.lines().rev().filter(|l| !l.trim().is_empty()).collect();
+            lines.into_iter().take(12).collect::<Vec<_>>().join("\n")
+        } else {
+            String::new()
+        };
+        let prompt = PROMPTS.into_iter().find(|p| tail.contains(p));
+        let spawn_ms = plan.observer.as_ref().map_or(SPAWN_MS, |o| o.spawn_ms);
+        if spawn_ms > 0
+            && prompt.is_none()
             && pane.alive()
             && !u.done
             && u.calls.is_empty()
             && !u.reported
         {
-            let limit = Duration::from_millis(o.spawn_ms);
+            let limit = Duration::from_millis(spawn_ms);
             if pane.started.elapsed() >= limit && pane.quiet() >= limit {
                 self.lose(plan, mux, i, "observer: never started working", false);
                 return;
@@ -1826,21 +1855,16 @@ impl Units {
         {
             u.done = true;
         }
-        // pi units say themselves when the provider failed them. A program that has
-        // not spoken for itself is read off a still screen, near its end.
+        // pi units say themselves when the provider failed them.
         let reported = u.trouble.clone();
-        let spoke = is_pi(&house.run) && !u.doing.is_empty();
-        let shown = (!spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10))
-            .then(|| {
-                let text = pane.text().to_lowercase();
-                let tail: Vec<&str> = text.lines().rev().take(8).collect();
-                house
-                    .fail
-                    .iter()
-                    .find(|f| tail.iter().any(|l| l.contains(&f.to_lowercase())))
-                    .map(String::as_str)
+        let shown = house
+            .fail
+            .iter()
+            .find(|f| {
+                let last: Vec<&str> = tail.lines().take(8).collect();
+                last.iter().any(|l| l.contains(&f.to_lowercase()))
             })
-            .flatten();
+            .map(String::as_str);
         let trouble = reported.as_deref().or(shown);
         let calls: Vec<Call> = u
             .calls
@@ -1857,6 +1881,8 @@ impl Units {
                 tokens: u.tokens,
                 compacted: u.compacted,
                 trouble,
+                prompt,
+                silent: (u.reported && u.doing == "working").then(|| u.heard.elapsed()),
                 calls: &calls,
             },
             &Limits {
@@ -1866,8 +1892,17 @@ impl Units {
                 drift: a.drift,
             },
         );
+        if !matches!(verdict, Verdict::Owner(_)) && u.note.starts_with("waiting on the owner") {
+            u.note.clear();
+        }
         match verdict {
             Verdict::Keep => {}
+            Verdict::Owner(why) => {
+                if u.note != why {
+                    u.note = why.clone();
+                    mux.event("owner", &u.name, why);
+                }
+            }
             Verdict::Done => self.win(plan, mux, i, "objective met"),
             Verdict::Compact => {
                 let used = u.tokens.unwrap_or(0);

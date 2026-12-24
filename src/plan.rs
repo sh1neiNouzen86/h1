@@ -714,6 +714,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     "Connection error",
                     "fetch failed",
                     "ECONNREFUSED",
+                    "Unknown provider",
                 ]
                 .map(String::from)
                 .to_vec()

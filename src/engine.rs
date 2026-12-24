@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 const EARLY: Duration = Duration::from_secs(20);
 /// Trouble text must have sat on a still screen this long.
 const TROUBLE_QUIET: Duration = Duration::from_secs(15);
+/// A reporting unit this long without a word from its model has a hung request.
+const HANG: Duration = Duration::from_secs(720);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -38,6 +40,10 @@ pub struct Seen<'a> {
     pub compacted: bool,
     /// The house's failure text found on the screen.
     pub trouble: Option<&'a str>,
+    /// A question only the owner may answer, found on the screen.
+    pub prompt: Option<&'a str>,
+    /// Time since a unit that reports itself, and says it is working, last did.
+    pub silent: Option<Duration>,
     /// Recent finished calls, oldest first.
     pub calls: &'a [Call<'a>],
 }
@@ -52,6 +58,8 @@ pub enum Verdict {
     Kia(String),
     /// The provider failed: rest the house and go to the next one.
     HouseDown(String),
+    /// Stopped at a question: leave it running and show it. h1 never answers.
+    Owner(String),
 }
 
 pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
@@ -66,6 +74,11 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
             }
             None => Verdict::Kia(format!("exited with code {code} before it was done")),
         };
+    }
+    if let Some(text) = seen.prompt
+        && seen.quiet >= TROUBLE_QUIET
+    {
+        return Verdict::Owner(format!("waiting on the owner: \"{text}\""));
     }
     if let Some(text) = seen.trouble
         && seen.quiet >= TROUBLE_QUIET
@@ -104,6 +117,11 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
                 "drifting: {drift} tool calls with no edit or write"
             ));
         }
+    }
+    if let Some(silent) = seen.silent
+        && silent >= limits.stall.max(HANG)
+    {
+        return Verdict::HouseDown(format!("no reply for {}s", silent.as_secs()));
     }
     if seen.quiet >= limits.stall {
         return Verdict::Kia(format!("stalled: nothing for {}s", seen.quiet.as_secs()));
