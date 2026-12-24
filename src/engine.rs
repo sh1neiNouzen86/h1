@@ -335,7 +335,7 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
             }
         }
     }
-    for trigger in ["resets", "reset"] {
+    for trigger in ["resets", "reset", "try again at", "available again at"] {
         for (at, _) in text.match_indices(trigger) {
             if let Some(wait) =
                 parse_reset_clock(&text[at + trigger.len()..], now_local_secs_of_day)
@@ -451,6 +451,26 @@ mod reset_in_tests {
             Some(Duration::from_secs(3 * 3600))
         );
         assert_eq!(reset_in("resets 3 files", noon), None);
+    }
+
+    #[test]
+    fn reads_provider_clock_wordings() {
+        assert_eq!(
+            reset_in("try again at 5:30 PM", 16 * 3600),
+            Some(Duration::from_secs(5_400))
+        );
+        assert_eq!(
+            reset_in("available again at 14:05", 13 * 3600),
+            Some(Duration::from_secs(3_900))
+        );
+        assert_eq!(
+            reset_in("Resets at 9pm (Europe/London)", 20 * 3600),
+            Some(Duration::from_secs(3_600))
+        );
+        assert_eq!(
+            reset_in("resets 12am", 23 * 3600),
+            Some(Duration::from_secs(3_600))
+        );
     }
 
     #[test]
