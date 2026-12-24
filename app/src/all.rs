@@ -1021,24 +1021,28 @@ impl All {
         }
         match self.keys.clone() {
             Keys::View => {
-                if matches!(k.key.as_str(), "f" | "escape") {
+                if matches!(k.key.as_str(), "f" | "escape") && !k.modifiers.alt {
                     self.touched = false;
                     self.fit();
                 }
             }
             Keys::Say => match k.key.as_str() {
-                "enter" => self.say(),
-                "backspace" => {
+                "enter" if !k.modifiers.control && !k.modifiers.alt => self.say(),
+                "backspace" if !k.modifiers.control && !k.modifiers.alt => {
                     self.draft.pop();
                 }
-                "escape" => self.keys = Keys::View,
+                "escape" if !k.modifiers.control && !k.modifiers.alt => self.keys = Keys::View,
                 "v" if k.modifiers.control => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         self.draft.push_str(&text.replace('\n', " "));
                     }
                 }
                 _ => {
-                    if let Some(text) = k.key_char.as_ref().filter(|_| !k.modifiers.control) {
+                    if let Some(text) = k
+                        .key_char
+                        .as_ref()
+                        .filter(|_| !k.modifiers.control && !k.modifiers.alt)
+                    {
                         self.draft.push_str(text);
                     }
                 }
@@ -1053,6 +1057,11 @@ impl All {
                     "down" => Some("\x1b[B"),
                     "right" => Some("\x1b[C"),
                     "left" => Some("\x1b[D"),
+                    "delete" => Some("\x1b[3~"),
+                    "home" => Some("\x1b[H"),
+                    "end" => Some("\x1b[F"),
+                    "pageup" => Some("\x1b[5~"),
+                    "pagedown" => Some("\x1b[6~"),
                     _ => None,
                 };
                 let data = match named {
