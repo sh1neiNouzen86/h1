@@ -3,7 +3,6 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[path = "../library.rs"]
 mod library;
 
 /// What library.rs expects from the crate; `account` is private there.
