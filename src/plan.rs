@@ -715,6 +715,17 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     "fetch failed",
                     "ECONNREFUSED",
                     "Unknown provider",
+                    "usage limit reached",
+                    "hit your usage limit",
+                    "credit limit reached",
+                    "out of credits",
+                    "server overloaded",
+                    "api overloaded",
+                    "overloaded_error",
+                    "rate_limit",
+                    "invalid api key",
+                    "oauth token expired",
+                    "401 unauthorized",
                 ]
                 .map(String::from)
                 .to_vec()

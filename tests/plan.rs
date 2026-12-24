@@ -214,7 +214,7 @@ fn broken_plans_name_their_line() {
         (r#"env { tools = ["no-such-h1"] }"#, "not on PATH"),
     ];
     for (broken, reason) in cases {
-        let bp = format!("battleplan 1\nhouse \"h\" {{ run = [\"cat\"] }}\n{broken}\n");
+        let bp = "house \u{22}h\u{22} { run = [\u{22}cat\u{22}] } production \u{22}w\u{22} { houses = [\u{22}h\u{22}] brief = \u{22}job\u{22} }";
         let problems = built(&bp, &[]).expect_err(broken);
         assert!(
             problems
@@ -334,4 +334,29 @@ fn observer_rounds_out_of_range_is_an_error() {
         problems.iter().any(|p| p.contains("`rounds` is 1 to 3")),
         "{problems:?}"
     );
+}
+
+#[test]
+fn default_fail_strings_cover_real_provider_messages() {
+    let bp = "house \u{22}h\u{22} { run = [\u{22}cat\u{22}] } production \u{22}w\u{22} { houses = [\u{22}h\u{22}] brief = \u{22}job\u{22} }";
+    let plan = built(bp, &[]).unwrap();
+    let fail = &plan.houses[0].fail;
+    for screen in [
+        "hit your usage limit",
+        "Server overloaded",
+        "out of credits",
+        "Claude usage limit reached",
+        "usage credit limit reached",
+        "API overloaded",
+        "Invalid API key",
+        "OAuth token expired",
+        "401 Unauthorized",
+        "rate_limit_error",
+    ] {
+        assert!(
+            fail.iter()
+                .any(|f| screen.to_lowercase().contains(&f.to_lowercase())),
+            "no match: {screen}"
+        );
+    }
 }
