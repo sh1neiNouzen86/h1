@@ -805,6 +805,7 @@ impl Units {
             return Some(plan.productions[first].name.clone());
         }
         plan.productions[at].after.iter().find(|dep| {
+            let dep = *dep;
             if plan
                 .productions
                 .iter()
@@ -823,7 +824,7 @@ impl Units {
             } else {
                 !services.is_healthy(dep)
             }
-        }).cloned()
+        }).map(|dep| dep.clone())
     }
 
     fn notes(&self, plan: &Plan, u: &Unit) -> Notes {
