@@ -143,7 +143,7 @@ impl Agents {
             Out::Tool {
                 id,
                 title,
-                kind: _,
+                kind,
                 status,
             } => {
                 let Some(entry) = self.owners.get_mut(owner) else {
@@ -156,7 +156,13 @@ impl Agents {
                 if entry.shown.get(&id) == Some(&status) {
                     return Vec::new();
                 }
-                let report = tool_report(&unit, &id, &status);
+                let mut report = tool_report(&unit, &id, &status);
+                // The kind is one of a few fixed words and names what a
+                // version was taken after. The title is never passed on: it
+                // can hold paths and commands.
+                if report["kind"] == "tool_done" && !kind.is_empty() {
+                    report["tool"] = json!(kind);
+                }
                 mux.feed(entry.pane, &format!("\n> {title} [{status}]\n"));
                 entry.shown.insert(id, status);
                 vec![(unit, report)]
@@ -306,12 +312,17 @@ mod tests {
         let tool = |status: &str| Out::Tool {
             id: "call-1".into(),
             title: "bash".into(),
-            kind: String::new(),
+            kind: "edit".into(),
             status: status.into(),
         };
         let reports = agents.handle(&mut mux, "unit-a.1", tool("in_progress"));
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].1["kind"], "tool");
+        assert!(reports[0].1.get("tool").is_none());
+        let done = agents.handle(&mut mux, "unit-a.1", tool("completed"));
+        assert_eq!(done[0].1["tool"], "edit", "names the version");
+        let reports = agents.handle(&mut mux, "unit-a.1", tool("in_progress"));
+        assert_eq!(reports.len(), 1);
         // The completed update never arrives and the turn ends in error:
         // the open tool is closed before the trouble report, so the unit
         // does not count as tool-running for ever.
