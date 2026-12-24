@@ -641,6 +641,14 @@ impl Units {
             .filter(|u| u.state == State::Done)
             .map(|u| u.name.clone())
             .collect();
+        // A done job whose file was gone at this restart has no unit in
+        // the list, but its name must survive to the next restart too:
+        // the file put back later is still the same finished job.
+        for name in &self.done_before {
+            if !name.starts_with('@') && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
         if self.round > 1 {
             names.push(format!("@round-{}", self.round));
         }

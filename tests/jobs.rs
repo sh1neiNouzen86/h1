@@ -63,19 +63,32 @@ fn files_become_jobs_while_the_run_is_going_and_are_done_once() {
     );
 
     // A killed daemon resumes the run and does no job twice.
-    std::thread::sleep(Duration::from_millis(500));
-    let state = std::fs::read_dir(dir.join("home/scopes")).unwrap();
-    let state = state.flatten().next().unwrap().path();
-    let info = std::fs::read_to_string(state.join("daemon.json")).unwrap();
-    let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-    let killed = Command::new("kill")
-        .args(["-9", &info["pid"].to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    std::thread::sleep(Duration::from_millis(500));
+    let kill_daemon = || {
+        std::thread::sleep(Duration::from_millis(500));
+        let state = std::fs::read_dir(dir.join("home/scopes")).unwrap();
+        let state = state.flatten().next().unwrap().path();
+        let info = std::fs::read_to_string(state.join("daemon.json")).unwrap();
+        let info: serde_json::Value = serde_json::from_str(&info).unwrap();
+        let killed = Command::new("kill")
+            .args(["-9", &info["pid"].to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    kill_daemon();
     std::fs::write(dir.join("inbox/third.md"), "the third task\n").unwrap();
     wait("w-third");
+    wait("w-first");
+    assert_eq!(seen("w-first").matches("the first task").count(), 1);
+
+    // A done job removed while the daemon is dead, put back after a
+    // restart that never saw the file, is still done: not run again.
+    kill_daemon();
+    std::fs::remove_file(dir.join("inbox/first.md")).unwrap();
+    h1(&["status"]);
+    kill_daemon();
+    std::fs::write(dir.join("inbox/first.md"), "the first task\n").unwrap();
     wait("w-first");
     assert_eq!(seen("w-first").matches("the first task").count(), 1);
     h1(&["down"]);
