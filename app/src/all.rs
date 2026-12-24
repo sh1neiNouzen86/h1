@@ -346,6 +346,42 @@ fn pack(sizes: &[(f32, f32)], view: (f32, f32)) -> (Vec<(f32, f32)>, (f32, f32))
     best
 }
 
+/// Where the unmoved runs' packed block can go without covering a moved run.
+fn free_origin(held: (f32, f32), moved: &[(f32, f32, f32, f32)]) -> (f32, f32) {
+    if moved.is_empty() {
+        return (0.0, 0.0);
+    }
+    let right = moved
+        .iter()
+        .map(|&(x, _, w, _)| x + w)
+        .fold(f32::MIN, f32::max)
+        + GAP;
+    let below = moved
+        .iter()
+        .map(|&(_, y, _, h)| y + h)
+        .fold(f32::MIN, f32::max)
+        + GAP;
+    let mut origins = vec![(0.0, 0.0), (right, 0.0), (0.0, below)];
+    for &(x, y, w, h) in moved {
+        origins.push((x + w + GAP, 0.0));
+        origins.push((0.0, y + h + GAP));
+        origins.push((x + w + GAP, y + h + GAP));
+    }
+    origins.sort_by(|a, b| {
+        (a.0 + a.1)
+            .total_cmp(&(b.0 + b.1))
+            .then_with(|| a.0.total_cmp(&b.0))
+    });
+    origins
+        .into_iter()
+        .find(|&(x, y)| {
+            moved.iter().all(|&(mx, my, mw, mh)| {
+                x + held.0 <= mx || mx + mw <= x || y + held.1 <= my || my + mh <= y
+            })
+        })
+        .unwrap_or((0.0, below))
+}
+
 fn front(live: &Live, terminals: bool, cell: f32) -> Front {
     let agents: Vec<&Value> = live
         .list("productions")
@@ -658,6 +694,19 @@ impl All {
             .iter()
             .map(|l| front(l, self.terminals, self.cell))
             .collect();
+        let scopes: HashSet<&str> = self.fronts.iter().map(|f| f.scope.as_str()).collect();
+        self.places
+            .retain(|scope, _| scopes.contains(scope.as_str()));
+        self.moved.retain(|scope| scopes.contains(scope.as_str()));
+        let moved: Vec<_> = self
+            .fronts
+            .iter()
+            .filter(|f| self.moved.contains(&f.scope))
+            .map(|f| {
+                let (x, y) = self.place(f);
+                (x, y, f.size.0, f.size.1)
+            })
+            .collect();
         let free: Vec<&Front> = self
             .fronts
             .iter()
@@ -665,9 +714,11 @@ impl All {
             .collect();
         let sizes: Vec<_> = free.iter().map(|f| f.size).collect();
         let (_, room_w, room_h) = self.room();
-        let (put, _) = pack(&sizes, (room_w, room_h));
+        let (put, held) = pack(&sizes, (room_w, room_h));
+        let origin = free_origin(held, &moved);
         for (front, at) in free.iter().zip(put) {
-            self.places.insert(front.scope.clone(), at);
+            self.places
+                .insert(front.scope.clone(), (at.0 + origin.0, at.1 + origin.1));
         }
         if !self.touched {
             self.fit();
