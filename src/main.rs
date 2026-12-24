@@ -969,8 +969,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .iter()
                 .map(|path| std::path::absolute(path).map_err(|e| e.to_string()))
                 .collect::<Result<_, _>>()?;
-            version_store(&scope)?.restore(&VersionId(id.clone()), &paths)?;
+            let store = version_store(&scope)?;
+            let id = VersionId(id);
+            // What is here now, so that a restore can be undone.
+            let before =
+                store.snapshot(&Who::shared(), h1::versions::Paths::All, "before restore")?;
+            store.restore(&id, &paths)?;
             println!("restored from {id}");
+            println!("what was here is version {before}");
+            if paths.is_empty() {
+                let left = store.added(&id, &before)?;
+                if !left.is_empty() {
+                    println!("newer files left in place (name them to remove them):");
+                    println!("  h1 restore {id} -- {}", left.join(" "));
+                }
+            }
         }
         Cmd::Fork { id, dir } => {
             if std::env::var_os("H1_UNIT").is_some() {

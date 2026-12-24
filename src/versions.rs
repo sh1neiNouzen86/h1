@@ -541,6 +541,28 @@ impl GitVersions {
         Ok(fork)
     }
 
+    /// Files `later` has that `earlier` did not: what restoring `earlier`
+    /// over `later` leaves where they are.
+    pub fn added(&self, earlier: &VersionId, later: &VersionId) -> Result<Vec<String>, String> {
+        let (earlier, later) = (self.resolve(earlier)?, self.resolve(later)?);
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-only",
+            "--diff-filter=A",
+            &earlier.0,
+            &later.0,
+        ];
+        let out = self.git(&args, None, None)?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
+    }
+
     /// Keep a finished unit's transcript under a ref, secrets masked.
     pub fn transcript(&self, who: &Who, text: &str) -> Result<BlobId, String> {
         let _guard = self
