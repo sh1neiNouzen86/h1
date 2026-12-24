@@ -33,6 +33,7 @@ pub mod sessions;
 pub mod signin;
 #[cfg(feature = "usage")]
 pub mod tracker;
+pub mod trust;
 pub mod units;
 #[cfg(feature = "usage")]
 pub mod usage;
