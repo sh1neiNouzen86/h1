@@ -520,7 +520,7 @@ fn a_kept_passphrase_opens_the_store_unasked() {
     let script = home.join("sealer.sh");
     std::fs::write(
         &script,
-        "while [ $# -gt 0 ]; do case $1 in encrypt) exec base64 ;; decrypt) exec base64 -d \"$2\" ;; esac; shift; done\nexit 1\n",
+        "while [ $# -gt 0 ]; do case $1 in encrypt) exec base64 ;; decrypt) exec base64 -d < \"$2\" ;; esac; shift; done\nexit 1\n",
     )
     .unwrap();
     let store = Store::at(&home).sealed_by(&["sh", script.to_str().unwrap()]);
