@@ -1124,3 +1124,30 @@ fn long_tools_live_and_nothing_waits_for_ever() {
     };
     assert!(matches!(decide(&spinning_screen, &limits), Verdict::Kia(_)));
 }
+
+#[test]
+fn why_waiting_names_the_blocking_house() {
+    let now = Instant::now();
+    let slot = |name: &str, busy, down_until, ready| Slot {
+        name: name.into(),
+        slots: 1,
+        busy,
+        down_until,
+        ready,
+    };
+    let ladder = vec!["a".to_string(), "b".to_string()];
+    let cooling = Houses(vec![
+        slot("a", 1, Some(now + secs(90)), true),
+        slot("b", 1, None, true),
+    ]);
+    assert_eq!(
+        cooling.why_waiting(&ladder, now),
+        "waiting: house a cooling 90s"
+    );
+    let full = Houses(vec![slot("a", 1, None, true), slot("b", 0, None, false)]);
+    assert_eq!(full.why_waiting(&ladder, now), "waiting: house a full");
+    assert_eq!(
+        full.why_waiting(&ladder[1..], now),
+        "waiting: house b not ready"
+    );
+}

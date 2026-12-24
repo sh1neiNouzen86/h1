@@ -792,26 +792,26 @@ impl Units {
         dep.cloned()
     }
 
-    /// Whether every production this one waits for is in place. A
-    /// decide line is in place only once asking has stopped; a
+    /// First dependency this production still waits for, for its note.
+    /// A decide line is in place only once asking has stopped; a
     /// failed ask unit means no, it does not fail the line.
-    fn open(&self, plan: &Plan, at: usize, services: &Services) -> bool {
+    fn waiting_dep(&self, plan: &Plan, at: usize, services: &Services) -> Option<String> {
         if !self.validated
             && let Some(first) = first_line(plan)
             && plan.productions[at]
                 .after
                 .contains(&plan.productions[first].name)
         {
-            return false;
+            return Some(plan.productions[first].name.clone());
         }
-        plan.productions[at].after.iter().all(|dep| {
+        plan.productions[at].after.iter().find(|dep| {
             if plan
                 .productions
                 .iter()
                 .position(|p| &p.name == dep)
                 .is_some_and(|pos| self.asking.contains(&pos))
             {
-                return false;
+                return true;
             }
             let mut units = self
                 .list
@@ -819,11 +819,11 @@ impl Units {
                 .filter(|u| &u.production == dep && !u.decision)
                 .peekable();
             if units.peek().is_some() {
-                units.all(|u| u.state == State::Done)
+                !units.all(|u| u.state == State::Done)
             } else {
-                services.is_healthy(dep)
+                !services.is_healthy(dep)
             }
-        })
+        }).cloned()
     }
 
     fn notes(&self, plan: &Plan, u: &Unit) -> Notes {
@@ -2047,9 +2047,15 @@ impl Units {
                         continue;
                     }
                     // Services are healthy before any agent spawns.
-                    if !services.all_healthy()
-                        || (!self.list[i].watch && !self.open(plan, at, services))
+                    if !services.all_healthy() {
+                        let svc = services.first_unhealthy().unwrap_or("");
+                        self.list[i].note = format!("waiting: service {svc} not healthy");
+                        continue;
+                    }
+                    if !self.list[i].watch
+                        && let Some(dep) = self.waiting_dep(plan, at, services)
                     {
+                        self.list[i].note = format!("waiting: after {dep}");
                         continue;
                     }
                     if !self.list[i].checked {
@@ -2060,6 +2066,7 @@ impl Units {
                             self.list[i].asked_done = now;
                             jobs.push(job);
                         }
+                        self.list[i].note = "waiting: done check".into();
                         continue;
                     }
                     // The old terminal may still be dying (it ignored the
@@ -2071,12 +2078,16 @@ impl Units {
                         .iter()
                         .any(|p| p.name == self.list[i].name && p.alive())
                     {
+                        self.list[i].note = "waiting: old terminal still dying".into();
                         continue;
                     }
                     if self.disk_blocked(plan, mux) {
+                        self.list[i].note =
+                            format!("waiting: low disk, under {} MB free", self.min_free_mb);
                         continue;
                     }
                     if now < self.next_spawn {
+                        self.list[i].note = "waiting: next spawn slot".into();
                         continue;
                     }
                     let only;
@@ -2094,13 +2105,15 @@ impl Units {
                         &a.houses
                     };
                     let Some(house) = self.houses.take(ladder, now) else {
+                        self.list[i].note = self.houses.why_waiting(ladder, now);
                         continue;
                     };
                     self.next_spawn = now + Duration::from_millis(plan.spawn_every_ms);
                     self.spawn(plan, mux, i, house);
                 }
                 State::Running => self.watch(plan, mux, i, jobs, now),
-                State::Queued | State::Done | State::Failed => {}
+                State::Queued => self.list[i].note = "waiting: in queue".into(),
+                State::Done | State::Failed => {}
             }
         }
         if !self.complete && !self.list.is_empty() && self.finished() {
