@@ -13,9 +13,21 @@ use std::time::Instant;
 
 /// The result of a check that ran off the daemon thread.
 pub enum Probed {
-    Service { index: usize, pane: u64, ok: bool },
-    Done { unit: usize, ok: bool },
-    House { name: String, ok: bool },
+    Service {
+        index: usize,
+        pane: u64,
+        ok: bool,
+    },
+    /// `tail` is what the check last printed, secret values masked.
+    Done {
+        unit: usize,
+        ok: bool,
+        tail: String,
+    },
+    House {
+        name: String,
+        ok: bool,
+    },
 }
 
 pub type ProbeSink = Arc<dyn Fn(Probed) + Send + Sync>;
@@ -63,11 +75,22 @@ impl Run {
             std::thread::spawn(move || {
                 sink(match job {
                     Job::Done {
-                        unit, check, cwd, ..
-                    } => Probed::Done {
                         unit,
-                        ok: probe::run(&check, &cwd, &env, probe::DONE_LIMIT).ok,
-                    },
+                        check,
+                        cwd,
+                        secrets,
+                    } => {
+                        let said = probe::run(&check, &cwd, &env, probe::DONE_LIMIT);
+                        let values: Vec<String> = secrets
+                            .iter()
+                            .filter_map(|name| env.get(name).cloned())
+                            .collect();
+                        Probed::Done {
+                            unit,
+                            ok: said.ok,
+                            tail: crate::versions::mask(&said.tail, &values),
+                        }
+                    }
                     Job::House { name, check, .. } => Probed::House {
                         ok: probe::run(&check, &scope, &env, probe::LIMIT).ok,
                         name,
@@ -80,7 +103,16 @@ impl Run {
     pub fn probed(&mut self, mux: &mut Mux, result: Probed) {
         match result {
             Probed::Service { index, pane, ok } => self.services.probed(mux, index, pane, ok),
-            Probed::Done { unit, ok } => self.units.done_probed(unit, ok),
+            Probed::Done { unit, ok, tail } => {
+                if let Some((name, text)) = self.units.done_probed(&self.plan, unit, ok, &tail) {
+                    // Typed as `h1 send` types it; a unit that just left
+                    // has no one to tell.
+                    if mux.send(&name, text.as_bytes()).is_ok() {
+                        let _ = mux.send(&name, b"\r");
+                    }
+                    mux.event("not_done", &name, text);
+                }
+            }
             Probed::House { name, ok } => self.units.house_probed(&self.plan, mux, &name, ok),
         }
     }

@@ -64,6 +64,9 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 tracker stop
 
 Inside a unit, `h1 done` reports the objective complete.
+With a `done` check in the plan, the check decides. If it fails after a unit
+said it was done, H1 types why into the unit, once: what the command last
+printed, or that the file does not exist.
 
 ## Folder trust
 

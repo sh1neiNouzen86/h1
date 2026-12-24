@@ -311,6 +311,9 @@ pub struct Unit {
     limit_deaths: u32,
     #[serde(skip)]
     compacted: bool,
+    /// When the unit last said it was done, until a check has answered.
+    #[serde(skip)]
+    claimed: Option<Instant>,
     /// The done check passed, or the unit said so and there is no check.
     #[serde(skip)]
     done: bool,
@@ -511,6 +514,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         house_deaths: 0,
         limit_deaths: 0,
         compacted: false,
+        claimed: None,
         done: false,
         checked,
         redo: false,
@@ -1732,6 +1736,7 @@ impl Units {
             }
             Some(_) => {
                 u.next_done = Instant::now();
+                u.claimed = Some(Instant::now());
                 Ok("noted; the plan's done check decides".into())
             }
         }
@@ -1831,10 +1836,22 @@ impl Units {
         }
     }
 
-    pub fn done_probed(&mut self, unit: usize, ok: bool) {
-        let Some(u) = self.list.get_mut(unit) else {
-            return;
-        };
+    /// Take a done check's answer. When it fails after the unit said it was
+    /// done, returns the unit's name and what to tell it, once per claim.
+    pub fn done_probed(
+        &mut self,
+        plan: &Plan,
+        unit: usize,
+        ok: bool,
+        tail: &str,
+    ) -> Option<(String, String)> {
+        let message = (!ok).then(|| self.not_done(plan, unit, tail)).flatten();
+        let u = self.list.get_mut(unit)?;
+        // A check that began before the claim does not answer it.
+        let answered = u.claimed.is_some_and(|at| u.asked_done >= at);
+        if answered {
+            u.claimed = None;
+        }
         u.probing = false;
         u.next_done = Instant::now() + DONE_EVERY + u.asked_done.elapsed() * 2;
         if !u.checked {
@@ -1845,6 +1862,33 @@ impl Units {
         } else if ok && u.state == State::Running {
             u.done = true;
         }
+        (answered && u.state == State::Running)
+            .then_some(message)
+            .flatten()
+            .map(|text| (u.name.clone(), text))
+    }
+
+    /// Why a unit's done check failed, on one line: what is typed into a
+    /// terminal must not press keys of its own.
+    fn not_done(&self, plan: &Plan, unit: usize, tail: &str) -> Option<String> {
+        let Some(Job::Done { check, .. }) = self.check_job(plan, unit) else {
+            return None;
+        };
+        let why = match check {
+            Check::File(f) => format!("the file {} does not exist.", f.display()),
+            Check::Cmd(c) => format!("`{c}` failed: {}", tail.trim()),
+            _ => "the done check failed.".to_owned(),
+        };
+        let why: String = why
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" / ")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        Some(format!(
+            "h1: not done yet: {why} Fix it, then run h1 done again."
+        ))
     }
 
     pub fn acp(&mut self, mux: &mut Mux, owner: &str, out: crate::acp::Out) {
