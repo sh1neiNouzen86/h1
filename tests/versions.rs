@@ -54,6 +54,35 @@ fn restore_brings_back_a_file_or_all_of_them() {
 }
 
 #[test]
+fn exact_restore_removes_newer_files_and_undo_brings_them_back() {
+    let dir = folder("restore-exact");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    fs::write(scope.join("b.txt"), "new\n").unwrap();
+    fs::create_dir_all(scope.join("sub")).unwrap();
+    fs::write(scope.join("sub/c.txt"), "deep\n").unwrap();
+    let before = take(&store, "u", "before restore");
+    // Not held by `before`, so an exact restore must leave it alone:
+    // restoring `before` could not bring it back.
+    fs::write(scope.join("untracked.txt"), "keep\n").unwrap();
+
+    let removed = store.restore_exact(&start, &before).unwrap();
+    assert_eq!(removed, ["b.txt", "sub/c.txt"]);
+    assert_eq!(read(&scope.join("a.txt")), "one\n");
+    assert!(!scope.join("b.txt").exists());
+    assert!(!scope.join("sub/c.txt").exists());
+    assert_eq!(read(&scope.join("untracked.txt")), "keep\n");
+
+    // Undo: the removed files were in the before version.
+    store.restore(&before, &[]).unwrap();
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&scope.join("b.txt")), "new\n");
+    assert_eq!(read(&scope.join("sub/c.txt")), "deep\n");
+}
+
+#[test]
 fn a_fork_goes_its_own_way() {
     let dir = folder("fork");
     let (store, scope) = open(&dir);
@@ -77,7 +106,7 @@ fn a_fork_goes_its_own_way() {
 }
 
 #[test]
-fn each_new_version_is_told_with_its_action_and_files() {
+fn each_snapshot_is_told_with_its_action_and_files() {
     let dir = folder("made");
     let (store, scope) = open(&dir);
     let (tell, made) = mpsc::channel::<Made>();
@@ -92,18 +121,32 @@ fn each_new_version_is_told_with_its_action_and_files() {
     writer
         .snapshot_wait(Who::new("u", 1), Paths::All, "tool edit")
         .unwrap();
-    // An action that changed nothing makes no version.
+    // An action that changed nothing makes no version, but is still
+    // told, against the version that already holds its state.
     writer
         .snapshot_wait(Who::new("u", 1), Paths::All, "tool bash")
+        .unwrap();
+    // Start and end snapshots that changed nothing stay silent.
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "start")
+        .unwrap();
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "end")
         .unwrap();
     writer.flush();
 
     let got: Vec<Made> = made.try_iter().collect();
-    assert_eq!(got.len(), 2);
+    assert_eq!(got.len(), 3);
     assert_eq!(got[0].why, "start");
+    assert!(got[0].new);
     assert!(got[0].diff.is_none());
     assert_eq!(got[1].why, "tool edit: a.txt");
+    assert!(got[1].new);
     assert!(got[1].diff.as_deref().unwrap().contains("+two"));
+    assert_eq!(got[2].why, "tool bash");
+    assert!(!got[2].new);
+    assert_eq!(got[2].id, got[1].id);
+    assert!(got[2].diff.is_none());
 }
 
 #[test]
@@ -123,4 +166,29 @@ fn versions_of_the_same_second_are_listed_newest_first() {
         .map(|v| v.id)
         .collect();
     assert_eq!(listed, taken.into_iter().rev().collect::<Vec<_>>());
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_never_writes_or_removes_through_a_link() {
+    let dir = folder("restore-link");
+    let (store, scope) = open(&dir);
+    fs::create_dir_all(scope.join("d")).unwrap();
+    fs::write(scope.join("d/x"), "versioned\n").unwrap();
+    let start = take(&store, "u", "start");
+
+    // The folder is swapped for a link leading out of the scope.
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("x"), "mine\n").unwrap();
+    fs::write(outside.join("y"), "mine too\n").unwrap();
+    fs::remove_dir_all(scope.join("d")).unwrap();
+    std::os::unix::fs::symlink(&outside, scope.join("d")).unwrap();
+
+    assert!(store.restore(&start, &[]).is_err());
+    assert!(store.restore(&start, &[scope.join("d/x")]).is_err());
+    // Not in the version: restoring that path would remove it.
+    assert!(store.restore(&start, &[scope.join("d/y")]).is_err());
+    assert_eq!(read(&outside.join("x")), "mine\n");
+    assert_eq!(read(&outside.join("y")), "mine too\n");
 }

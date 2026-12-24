@@ -81,6 +81,9 @@ pub struct Agent {
     /// Ask a model in this house whether to spawn one more unit.
     #[serde(default)]
     pub decide: Option<Decide>,
+    /// Folder whose `*.md` files are jobs, one unit per file, forever.
+    #[serde(default)]
+    pub jobs: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -898,6 +901,23 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                         .cloned()
                         .unwrap_or_else(|| "Spawn more?".into()),
                 });
+                let has_decide = decide.is_some();
+                let jobs = f
+                    .take("jobs", "a string", &mut problems, string)
+                    .and_then(|dir| {
+                        if dir.trim().is_empty() {
+                            problems.push(format!("{what}: `jobs` is empty"));
+                            None
+                        } else {
+                            Some(input.file.parent().unwrap_or(input.scope).join(dir))
+                        }
+                    });
+                if jobs.is_some() && has_units {
+                    problems.push(format!("{what}: give it `units` or `jobs`, not both"));
+                }
+                if jobs.is_some() && has_decide {
+                    problems.push(format!("{what}: give it `decide` or `jobs`, not both"));
+                }
                 if let Some(d) = &decide {
                     if has_units {
                         problems.push(format!("{what}: give it `units` or `decide`, not both"));
@@ -922,10 +942,10 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     v.as_num().ok().map(|n| n as u64)
                 });
                 let respawn = f.take("respawn", "a number", &mut problems, number);
-                if brief.trim().is_empty() {
+                if brief.trim().is_empty() && jobs.is_none() {
                     problems.push(format!("{what}: units need a `brief`"));
                 }
-                if units == 0 || units > MAX_UNITS {
+                if jobs.is_none() && (units == 0 || units > MAX_UNITS) {
                     problems.push(format!("{what}: `units` must be 1 to {MAX_UNITS}"));
                 }
                 if queue.is_some_and(|q| q == 0 || q > MAX_UNITS) {
@@ -954,7 +974,13 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 let checked = done.is_some();
                 Kind::Agent(Agent {
                     houses: ladder,
-                    units: if decide.is_some() { 1 } else { units },
+                    units: if jobs.is_some() {
+                        0
+                    } else if decide.is_some() {
+                        1
+                    } else {
+                        units
+                    },
                     queue: queue.unwrap_or_else(default_queue),
                     brief,
                     done,
@@ -965,6 +991,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     // With a check, units keep coming until it passes, up to a safety cap.
                     respawn: respawn.unwrap_or(if checked { 20 } else { 2 }),
                     decide,
+                    jobs,
                 })
             }
             _ => {
@@ -1016,6 +1043,15 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         if !(1..=3).contains(&rounds) {
             problems.push(format!("line {}: observer: `rounds` is 1 to 3", block.line));
         }
+        if productions
+            .iter()
+            .any(|p| matches!(&p.kind, Kind::Agent(a) if a.jobs.is_some()))
+        {
+            problems.push(format!(
+                "line {}: observer: a `jobs` production never finishes, so there is nothing to judge",
+                block.line
+            ));
+        }
         observer = Some(Observer {
             house,
             question,
@@ -1048,6 +1084,12 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         for a in &p.after {
             match productions.iter().find(|x| &x.name == a) {
                 None => problems.push(format!("production \"{}\": no production \"{a}\"", p.name)),
+                Some(x) if matches!(&x.kind, Kind::Agent(a) if a.jobs.is_some()) => {
+                    problems.push(format!(
+                        "production \"{}\": `after` cannot name \"{a}\", a `jobs` production never finishes",
+                        p.name
+                    ));
+                }
                 Some(x)
                     if matches!(p.kind, Kind::Service(_)) && matches!(x.kind, Kind::Agent(_)) =>
                 {

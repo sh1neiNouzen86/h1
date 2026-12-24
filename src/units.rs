@@ -344,6 +344,8 @@ pub struct Unit {
     decision: bool,
     #[serde(skip)]
     watch: bool,
+    /// The text of the job file this unit was made from, else empty.
+    pub job: String,
 }
 
 /// A check to run off the daemon thread.
@@ -388,6 +390,12 @@ pub struct Units {
     pub checks: Vec<serde_json::Value>,
     validated: bool,
     has_validate: bool,
+    /// The plan has a `jobs` production, so the run never finishes.
+    endless: bool,
+    jobs_next: Instant,
+    /// Names won before a restart, for job files read again after it.
+    done_before: std::collections::BTreeSet<String>,
+    jobs_skipped: std::collections::BTreeSet<String>,
     tries: u32,
     objection: String,
     /// Free MB a spawn needs; see `min_free_mb`.
@@ -516,7 +524,36 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         signin_keys: Vec::new(),
         decision: false,
         watch: false,
+        job: String::new(),
     }
+}
+
+/// The `*.md` files of a jobs folder as (stem, path), in name order.
+fn job_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "md") && path.is_file())
+        // A file still being written is read on a later look.
+        .filter(|path| {
+            let age = path.metadata().and_then(|m| m.modified()).ok();
+            age.and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age >= Duration::from_secs(1))
+        })
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// A job file's stem becomes part of a unit name, a folder and a ref.
+fn safe_stem(stem: &str) -> bool {
+    stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 fn first_units(plan: &Plan) -> Vec<Unit> {
@@ -583,6 +620,11 @@ impl Units {
             checks: Vec::new(),
             validated: plan.observer.as_ref().is_none_or(|o| o.validate.is_none()),
             has_validate: plan.observer.as_ref().is_some_and(|o| o.validate.is_some()),
+            endless: (0..plan.productions.len())
+                .any(|at| agent(plan, at).is_some_and(|a| a.jobs.is_some())),
+            jobs_next: now,
+            done_before: Default::default(),
+            jobs_skipped: Default::default(),
             tries: 0,
             objection: String::new(),
             min_free_mb: min_free_mb(),
@@ -746,6 +788,7 @@ impl Units {
     /// line's added workers and ask units are rebuilt from their
     /// names, so the count survives the restart.
     pub fn restore(&mut self, done: &[String]) {
+        self.done_before = done.iter().cloned().collect();
         for name in done {
             if let Some(round) = name
                 .strip_prefix("@round-")
@@ -802,8 +845,61 @@ impl Units {
         }
     }
 
+    /// Make a unit for each new file of every `jobs` folder, looking at
+    /// most every two seconds. A file changed or removed later changes
+    /// nothing already taken.
+    fn take_jobs(&mut self, plan: &Plan, mux: &mut Mux) {
+        let now = Instant::now();
+        if !self.endless || now < self.jobs_next {
+            return;
+        }
+        self.jobs_next = now + Duration::from_secs(2);
+        for (at, p) in plan.productions.iter().enumerate() {
+            let Some(a) = agent(plan, at) else { continue };
+            let Some(dir) = &a.jobs else { continue };
+            for (stem, path) in job_files(dir) {
+                let name = format!("{}-{stem}", p.name);
+                if self.list.iter().any(|u| u.at == at && u.name == name) {
+                    continue;
+                }
+                let why = if !safe_stem(&stem) {
+                    Some("name it with letters, digits, - or _")
+                } else if self.list.iter().any(|u| u.name == name) {
+                    Some("a unit already has that name")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    if self.jobs_skipped.insert(name) {
+                        let text = format!("skipped {}: {why}", path.display());
+                        mux.event("job", &p.name, text);
+                    }
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let index = 1 + self.list.iter().filter(|u| u.at == at).count() as u32;
+                let mut unit = blank_unit(name, p.name.clone(), index, at, a.done.is_none());
+                unit.job = text;
+                if self.done_before.contains(&unit.name) {
+                    unit.state = State::Done;
+                    unit.note = "done before the restart".into();
+                } else {
+                    unit.state = State::Queued;
+                    mux.event("job", &unit.name, format!("taken from {}", path.display()));
+                }
+                self.list.push(unit);
+            }
+        }
+    }
+
     pub fn finished(&self) -> bool {
-        !self.watching
+        !self.endless
+            && !self.watching
             && self.asking.is_empty()
             && self
                 .list
@@ -876,7 +972,7 @@ impl Units {
             _ if u.decision => a.brief.clone(),
             Some(Check::File(f)) => f.display().to_string(),
             Some(Check::Cmd(c)) => c.clone(),
-            _ => a.brief.clone(),
+            _ => format!("{}{}", a.brief, u.job),
         });
         let state = self.dir.parent().unwrap_or(&self.dir);
         Notes::of(state, &u.name, &job)
@@ -984,6 +1080,16 @@ impl Units {
                 u.name,
             );
         }
+        let task = match (a.brief.trim().is_empty(), u.job.is_empty()) {
+            (_, true) => own(&a.brief),
+            (true, false) => own(&u.job),
+            (false, false) => format!("{}\n\n{}", own(&a.brief), own(&u.job)),
+        };
+        let of = if a.jobs.is_some() {
+            self.list.iter().filter(|x| x.at == u.at).count() as u32
+        } else {
+            a.units
+        };
         let done = match &a.done {
             Some(Check::File(f)) => format!("the file {} exists", own(&f.display().to_string())),
             Some(Check::Cmd(c)) => format!("`{}` exits 0", own(c)),
@@ -998,10 +1104,10 @@ impl Units {
              Tools on this host: {}\n\
              For any other command, `h1 tools WORD` searches everything on your PATH by \
              name and by what it does.\n{}",
-            own(&a.brief),
+            task,
             u.name,
             u.index,
-            a.units,
+            of,
             u.production,
             plan.scope.display(),
             cwd.display(),
@@ -2087,6 +2193,7 @@ impl Units {
         if let Some(a) = &mut self.agents {
             a.tick(mux);
         }
+        self.take_jobs(plan, mux);
         self.admit(plan);
         self.ask(plan, mux);
         self.observe(plan, mux);

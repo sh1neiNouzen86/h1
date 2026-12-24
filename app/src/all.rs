@@ -3,21 +3,21 @@
 //! Runs are found as `h1 canvas --all` finds them: from the daemon records
 //! under H1's state folder. Looking never starts a daemon.
 
-use crate::daemon::{Daemon, Pane, panes};
+use crate::daemon::{Daemon, Pane, output, panes};
 use crate::{MONO, line, plain, x_y};
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas,
-    div, fill, font, point, prelude::*, px, quad, relative, rgb, size,
+    AnyElement, App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, Div, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful,
+    Window, canvas, div, fill, font, point, prelude::*, px, quad, relative, rgb, size,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAD: f32 = 6.0;
 const HEAD: f32 = 26.0;
@@ -773,6 +773,124 @@ fn feed_follows(was: bool, by: Pixels, offset: Pixels, max_offset: Pixels) -> bo
     }
 }
 
+/// One version as `h1 log NAME` prints it, newest first:
+/// `id  YYYY-MM-DD HH:MM:SSZ  unit/attempt  what` (two spaces between
+/// fields; the time itself holds one space, and `what` may hold more).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VersionRow {
+    id: String,
+    when: String,
+    who: String,
+    what: String,
+}
+
+/// Parse `h1 log` output into rows, keeping its newest-first order.
+/// `no versions yet`, blank lines and malformed lines yield no row.
+fn parse_versions(text: &str) -> Vec<VersionRow> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.trim_end().splitn(4, "  ");
+            let id = parts.next()?.trim();
+            let when = parts.next()?.trim();
+            let who = parts.next()?.trim();
+            let what = parts.next()?.trim();
+            let (unit, attempt) = who.rsplit_once('/')?;
+            if id.is_empty()
+                || id.contains(char::is_whitespace)
+                || when.is_empty()
+                || unit.is_empty()
+                || attempt.parse::<u32>().is_err()
+            {
+                return None;
+            }
+            Some(VersionRow {
+                id: id.to_owned(),
+                when: when.to_owned(),
+                who: who.to_owned(),
+                what: what.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The version before `id` in newest-first rows: the next row down.
+fn version_before<'a>(rows: &'a [VersionRow], id: &str) -> Option<&'a str> {
+    rows.iter()
+        .position(|row| row.id == id)
+        .and_then(|at| rows.get(at + 1))
+        .map(|row| row.id.as_str())
+}
+
+/// The line a person copies to bring a version back; the app never runs it.
+fn restore_line(id: &str) -> String {
+    format!("h1 restore {id}")
+}
+
+/// The versions of the picked unit, as last read.
+struct Shown {
+    unit: Unit,
+    rows: Vec<VersionRow>,
+    error: Option<String>,
+    /// The version whose changes are shown.
+    open: Option<String>,
+    diff: String,
+    asked: Option<Instant>,
+    closed: bool,
+}
+
+impl Shown {
+    fn new(unit: Unit) -> Shown {
+        Shown {
+            unit,
+            rows: Vec::new(),
+            error: None,
+            open: None,
+            diff: String::new(),
+            asked: None,
+            closed: false,
+        }
+    }
+}
+
+/// What one read of the version store gave.
+struct Loaded {
+    rows: Vec<VersionRow>,
+    diff: String,
+}
+
+const VERSIONS_EVERY: Duration = Duration::from_secs(3);
+/// The most lines of a diff shown; `h1 diff` has the rest.
+const DIFF_LINES: usize = 200;
+
+/// Ask h1 for a unit's versions and, for an opened one, what it changed.
+/// Only reads: it needs no daemon.
+fn load_versions(h1: &str, scope: &str, name: &str, open: Option<&str>) -> Result<Loaded, String> {
+    let ask = |args: &[&str]| {
+        let (out, err) = output(h1, Path::new(scope), args, Duration::from_secs(10))?;
+        let out = String::from_utf8_lossy(&out).into_owned();
+        if out.is_empty() && !err.is_empty() {
+            return Err(String::from_utf8_lossy(&err).trim().to_owned());
+        }
+        Ok(out)
+    };
+    let rows = parse_versions(&ask(&["log", name])?);
+    let diff = match open {
+        None => String::new(),
+        Some(id) => match version_before(&rows, id) {
+            None => "the first version: there is nothing before it".to_owned(),
+            Some(before) => {
+                let all = ask(&["diff", before, id])?;
+                let mut shown: Vec<&str> = all.lines().take(DIFF_LINES).collect();
+                if all.lines().count() > DIFF_LINES {
+                    shown.push("… more: h1 diff");
+                }
+                shown.join("\n")
+            }
+        },
+    };
+    Ok(Loaded { rows, diff })
+}
+
 struct Drag {
     scope: Option<String>,
     from: (f32, f32),
@@ -795,6 +913,9 @@ pub struct All {
     list: bool,
     keys: Keys,
     target: Option<Unit>,
+    shown: Option<Shown>,
+    /// The h1 program asked for versions.
+    h1: String,
     info: String,
     draft: String,
     filter: String,
@@ -810,7 +931,7 @@ pub struct All {
 }
 
 impl All {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> All {
+    pub fn new(h1: String, window: &mut Window, cx: &mut Context<Self>) -> All {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let sample = "MMMMMMMMMMMMMMMMMMMM";
@@ -843,6 +964,34 @@ impl All {
                 }
             }
         });
+        // The picked unit's versions, read away from the window's thread.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let Ok(due) = this.update(cx, |v, _| v.versions_due()) else {
+                    break;
+                };
+                let Some((h1, (scope, name), open)) = due else {
+                    continue;
+                };
+                let unit = (scope.clone(), name.clone());
+                let asked = open.clone();
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move { load_versions(&h1, &scope, &name, asked.as_deref()) })
+                    .await;
+                let done = this.update(cx, |v, cx| {
+                    v.versions_loaded(&unit, open, loaded);
+                    cx.notify();
+                });
+                if done.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // Send results land in the info box as they arrive.
         cx.spawn(async move |this, cx| {
             loop {
@@ -909,6 +1058,8 @@ impl All {
             list: false,
             keys: Keys::View,
             target: None,
+            shown: None,
+            h1,
             info: String::new(),
             draft: String::new(),
             filter: String::new(),
@@ -1043,9 +1194,163 @@ impl All {
         Hit::Nothing
     }
 
+    /// What to read now, if the panel is open and its copy is old.
+    #[allow(clippy::type_complexity)]
+    fn versions_due(&mut self) -> Option<(String, Unit, Option<String>)> {
+        let Some(target) = self.target.clone() else {
+            self.shown = None;
+            return None;
+        };
+        if self.shown.as_ref().is_none_or(|s| s.unit != target) {
+            self.shown = Some(Shown::new(target));
+        }
+        let shown = self.shown.as_mut()?;
+        if shown.closed || shown.asked.is_some_and(|t| t.elapsed() < VERSIONS_EVERY) {
+            return None;
+        }
+        shown.asked = Some(Instant::now());
+        Some((self.h1.clone(), shown.unit.clone(), shown.open.clone()))
+    }
+
+    /// Keep an answer only if the panel still asks the same thing.
+    fn versions_loaded(
+        &mut self,
+        unit: &Unit,
+        open: Option<String>,
+        loaded: Result<Loaded, String>,
+    ) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        if &shown.unit != unit || shown.open != open {
+            return;
+        }
+        match loaded {
+            Ok(loaded) => {
+                shown.rows = loaded.rows;
+                shown.diff = loaded.diff;
+                shown.error = None;
+            }
+            Err(e) => shown.error = Some(e),
+        }
+    }
+
+    fn versions(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let small = |text: String| {
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(look.muted))
+                .child(text)
+        };
+        let rows = shown.rows.iter().enumerate().map(|(i, row)| {
+            let id = row.id.clone();
+            let open = shown.open.as_deref() == Some(row.id.as_str());
+            div()
+                .id(("version", i))
+                .flex_none()
+                .px_2()
+                .py_1()
+                .rounded(px(7.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(look.card())))
+                .when(open, |d| d.bg(rgb(look.selection)))
+                .child(div().truncate().child(row.what.clone()))
+                .child(small(format!("{}  {}  {}", row.id, row.when, row.who)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(s) = v.shown.as_mut() {
+                        s.open = (s.open.as_deref() != Some(id.as_str())).then(|| id.clone());
+                        s.diff = "reading…".to_owned();
+                        s.asked = None;
+                        cx.notify();
+                    }
+                }))
+        });
+        let restore = shown.open.as_deref().map(restore_line);
+        div()
+            .absolute()
+            .left(px(if self.list { LIST + 14.0 } else { 14.0 }))
+            .bottom(px(14.0))
+            .w(px(460.0))
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(16.0))
+            .bg(rgb(look.side()))
+            .border_1()
+            .border_color(rgb(look.line()))
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Versions of {}", shown.unit.1)),
+                    )
+                    .child(self.button("close-versions", "Close").on_click(cx.listener(
+                        |v, _, _, cx| {
+                            if let Some(s) = v.shown.as_mut() {
+                                s.closed = true;
+                                cx.notify();
+                            }
+                        },
+                    ))),
+            )
+            .when_some(shown.error.clone(), |d, e| d.child(small(e)))
+            .when(shown.rows.is_empty() && shown.error.is_none(), |d| {
+                d.child(small("no versions yet".to_owned()))
+            })
+            .child(
+                div()
+                    .id("versions")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(220.0))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .when_some(restore, |d, line| {
+                let copied = line.clone();
+                d.child(
+                    div()
+                        .id("diff")
+                        .max_h(px(300.0))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .rounded(px(10.0))
+                        .bg(rgb(look.card()))
+                        .font_family(MONO)
+                        .text_size(px(11.0))
+                        .child(shown.diff.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().font_family(MONO).child(line))
+                        .child(self.button("copy-restore", "Copy").on_click(cx.listener(
+                            move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                            },
+                        ))),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Choose a unit: the info box tells about it and messages go to it.
     fn pick(&mut self, scope: &str, name: &str) {
         self.target = Some((scope.to_owned(), name.to_owned()));
+        // Picking again reopens a closed panel.
+        if self.shown.as_ref().is_some_and(|s| s.closed) {
+            self.shown = None;
+        }
         let Some(live) = self.lives.iter().find(|l| l.scope == scope) else {
             return;
         };
@@ -2051,6 +2356,9 @@ impl Render for All {
                         .child(self.info.clone()),
                 )
             })
+            .when_some(self.shown.as_ref().filter(|s| !s.closed), |d, shown| {
+                d.child(self.versions(shown, cx))
+            })
             .when(self.chat, |d| d.child(self.feed(cx)))
     }
 }
@@ -2058,8 +2366,8 @@ impl Render for All {
 #[cfg(test)]
 mod tests {
     use super::{
-        Live, cells, clip, feed_follows, feed_keep, feed_matches, feed_sticks, front, key_bytes,
-        pack, px, shelve, short,
+        Live, VersionRow, cells, clip, feed_follows, feed_keep, feed_matches, feed_sticks, front,
+        key_bytes, pack, parse_versions, px, restore_line, shelve, short, version_before,
     };
     use crate::daemon::Pane;
     use serde_json::json;
@@ -2088,6 +2396,49 @@ mod tests {
             screen: Arc::new(Vec::new()),
             used,
         }
+    }
+
+    #[test]
+    fn parse_versions_reads_h1_log_rows_newest_first() {
+        let text = "b2  2026-12-25 04:01:02Z  ada/2  tool edit  src/x.rs\na1  2026-12-25 03:59:00Z  ada/2  start\n";
+        assert_eq!(
+            parse_versions(text),
+            vec![
+                VersionRow {
+                    id: "b2".to_owned(),
+                    when: "2026-12-25 04:01:02Z".to_owned(),
+                    who: "ada/2".to_owned(),
+                    what: "tool edit  src/x.rs".to_owned(),
+                },
+                VersionRow {
+                    id: "a1".to_owned(),
+                    when: "2026-12-25 03:59:00Z".to_owned(),
+                    who: "ada/2".to_owned(),
+                    what: "start".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_versions_skips_empty_and_malformed_lines() {
+        assert!(parse_versions("").is_empty());
+        assert!(parse_versions("no versions yet\n").is_empty());
+        assert!(parse_versions("\n  \nnot a row\n").is_empty());
+        assert!(parse_versions("x  2026-12-25 04:00:00Z  ada  start\n").is_empty());
+        assert!(parse_versions("x  2026-12-25 04:00:00Z  ada/no  start\n").is_empty());
+    }
+
+    #[test]
+    fn version_before_is_the_next_row_down() {
+        let rows = parse_versions(
+            "c  2026-12-25 04:02:00Z  ada/1  end\nb  2026-12-25 04:01:00Z  ada/1  edit\na  2026-12-25 04:00:00Z  ada/1  start\n",
+        );
+        assert_eq!(version_before(&rows, "c"), Some("b"));
+        assert_eq!(version_before(&rows, "b"), Some("a"));
+        assert_eq!(version_before(&rows, "a"), None);
+        assert_eq!(version_before(&rows, "missing"), None);
+        assert_eq!(restore_line("b"), "h1 restore b");
     }
 
     #[test]

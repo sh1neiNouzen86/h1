@@ -1581,7 +1581,7 @@ fn main() {
             }
         }
     }
-    let daemon = Daemon::new(h1, scope);
+    let daemon = Daemon::new(h1.clone(), scope);
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -1605,8 +1605,9 @@ fn main() {
             ..Default::default()
         };
         let task = if all {
-            let opening =
-                cx.open_window(options, |window, cx| cx.new(|cx| all::All::new(window, cx)));
+            let opening = cx.open_window(options, |window, cx| {
+                cx.new(|cx| all::All::new(h1, window, cx))
+            });
             cx.spawn(async move |_| opening.await.map(|_| ()))
         } else {
             let opening = cx.open_window(options, move |window, cx| {
