@@ -214,7 +214,7 @@ fn broken_plans_name_their_line() {
         (r#"env { tools = ["no-such-h1"] }"#, "not on PATH"),
     ];
     for (broken, reason) in cases {
-        let bp = "house \u{22}h\u{22} { run = [\u{22}cat\u{22}] } production \u{22}w\u{22} { houses = [\u{22}h\u{22}] brief = \u{22}job\u{22} }";
+        let bp = format!("battleplan 1\nhouse \"h\" {{ run = [\"cat\"] }}\n{broken}\n");
         let problems = built(&bp, &[]).expect_err(broken);
         assert!(
             problems
