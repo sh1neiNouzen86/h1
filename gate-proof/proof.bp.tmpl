@@ -1,0 +1,44 @@
+battleplan 1
+// Fake-agent mirror of evolve-gated.bp: leads have no done check,
+// builders are after both leads, fusion after the builders.
+// @ stands for a double quote; run.sh converts it (harness quoting).
+defaults { spawn_every = @50ms@ }
+house @fake@ { run = [@sh@, @agent.sh@] slots = 10 }
+production @jason@ {
+  houses = [@fake@]
+  brief = @lead: write the plan, review it, then h1 done@
+  stall = @60s@
+}
+production @lucia@ {
+  houses = [@fake@]
+  brief = @partner: review the plan, then h1 done@
+  stall = @60s@
+}
+production @barracks@ {
+  houses = [@fake@]
+  after = [@jason@, @lucia@]
+  brief = @build barracks@
+  done = @cmd:sh plan/round-1/barracks.check@
+  stall = @60s@
+}
+production @factory@ {
+  houses = [@fake@]
+  after = [@jason@, @lucia@]
+  brief = @build factory@
+  done = @cmd:sh plan/round-1/factory.check@
+  stall = @60s@
+}
+production @starport@ {
+  houses = [@fake@]
+  after = [@jason@, @lucia@]
+  brief = @build starport@
+  done = @cmd:sh plan/round-1/starport.check@
+  stall = @60s@
+}
+production @fusion_core@ {
+  houses = [@fake@]
+  after = [@barracks@, @factory@, @starport@]
+  brief = @merge@
+  done = @cmd:sh plan/round-1/fusion.check@
+  stall = @60s@
+}
