@@ -55,3 +55,29 @@ fn recap_over_a_real_store() {
     // Same records, same text.
     assert_eq!(text, recap::recap(&events, &versions, &Who::new("", 0)));
 }
+
+#[test]
+fn recap_keeps_file_names_with_spaces_commas_and_non_ascii() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("recap-names");
+    let _ = fs::remove_dir_all(&dir);
+    let scope = dir.join("scope");
+    fs::create_dir_all(&scope).unwrap();
+    let store = GitVersions::new(&scope, &dir.join("state"), Vec::new()).unwrap();
+    fs::write(scope.join("base.txt"), "one\n").unwrap();
+    store
+        .snapshot(&Who::new("alpha", 1), Paths::All, "start")
+        .unwrap();
+    fs::write(scope.join("a file.txt"), "a\n").unwrap();
+    fs::write(scope.join("b, c.txt"), "b\n").unwrap();
+    fs::write(scope.join("café.txt"), "c\n").unwrap();
+    store
+        .snapshot(&Who::new("alpha", 1), Paths::All, "end")
+        .unwrap();
+    let versions = store.log(&Who::new("", 0)).unwrap();
+    let events = [event(1, "done", "alpha", "objective met")];
+    let text = recap::recap(&events, &versions, &Who::new("", 0));
+    assert!(
+        text.contains("- Files changed: `a file.txt`, `b, c.txt`, `café.txt`"),
+        "{text}"
+    );
+}

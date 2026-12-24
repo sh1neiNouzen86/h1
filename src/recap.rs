@@ -45,31 +45,93 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// One name from a `why` file list: plain, or quoted as the store
+/// writes names holding a space, comma or quote.
+fn file_name(token: &str) -> Option<String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    if !token.starts_with('"') {
+        let plain = !token.chars().any(|c| c.is_whitespace() || c == '"');
+        return plain.then(|| token.to_owned());
+    }
+    let inner = token.strip_prefix('"')?.strip_suffix('"')?;
+    let mut name = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            name.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => name.push('\n'),
+            'r' => name.push('\r'),
+            't' => name.push('\t'),
+            '0' => name.push('\0'),
+            'u' => {
+                let hex: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                let hex = hex.strip_prefix('{')?;
+                name.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
+            }
+            other => name.push(other),
+        }
+    }
+    Some(name)
+}
+
+/// A whole file list, split on commas outside quotes.
+fn file_list(tail: &str) -> Option<Vec<String>> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut token = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut chars = tail.chars().peekable();
+    while let Some(c) = chars.next() {
+        if escaped {
+            token.push(c);
+            escaped = false;
+        } else if quoted && c == '\\' {
+            token.push(c);
+            escaped = true;
+        } else if c == '"' {
+            token.push(c);
+            quoted = !quoted;
+        } else if !quoted && c == ',' && chars.peek() == Some(&' ') {
+            chars.next();
+            tokens.push(std::mem::take(&mut token));
+        } else {
+            token.push(c);
+        }
+    }
+    if quoted {
+        return None;
+    }
+    tokens.push(token);
+    tokens.iter().map(|t| file_name(t)).collect()
+}
+
 /// Files a version changed, as recorded in its `why`: the store appends
 /// `: file, file +N more` (first few names only) when a parent exists.
 fn files_in_why(why: &str) -> (Vec<String>, bool) {
     let (why, more) = match why.rsplit_once(" +") {
-        Some((head, tail)) if tail.ends_with(" more") => (head, true),
+        Some((head, tail))
+            if tail
+                .strip_suffix(" more")
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) =>
+        {
+            (head, true)
+        }
         _ => (why, false),
     };
-    let Some((_, tail)) = why.rsplit_once(": ") else {
-        return (Vec::new(), more);
-    };
-    let files: Vec<String> = tail
-        .split(", ")
-        .map(str::trim)
-        .filter(|name| {
-            !name.is_empty()
-                && !name.contains(char::is_whitespace)
-                && (name.contains('/') || name.contains('.'))
-        })
-        .map(str::to_owned)
-        .collect();
-    if files.is_empty() {
-        (files, false)
-    } else {
-        (files, more)
+    // The action itself may hold a colon; take the first split whose
+    // tail is a whole file list, quoted names and all.
+    for (at, _) in why.match_indices(": ") {
+        if let Some(files) = file_list(&why[at + 2..]) {
+            return (files, more);
+        }
     }
+    (Vec::new(), more)
 }
 
 /// `gave up after N tries`, as written into the `failed` event detail.

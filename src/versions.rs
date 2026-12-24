@@ -81,23 +81,48 @@ pub struct Made {
     pub diff: Option<String>,
 }
 
-/// `why`, then the first few names, on one line that fits.
+/// `why`, then the first few names, on one line that fits. A name
+/// with a space, comma or quote is quoted, so recap can read the
+/// exact names back instead of guessing where one ends.
 fn describe(why: &str, files: &[String]) -> String {
     if files.is_empty() {
         return why.to_owned();
     }
-    let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
+    let mut shown: Vec<String> = Vec::new();
+    for file in files.iter().take(3) {
+        let plain = !file.is_empty()
+            && !file
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ',' | '"' | '\\'));
+        let name = if plain {
+            file.clone()
+        } else {
+            format!("{file:?}")
+        };
+        let more = files.len() - shown.len() - 1;
+        let tail = if more > 0 {
+            format!(" +{more} more").chars().count()
+        } else {
+            0
+        };
+        let joined: usize = shown.iter().map(|s| s.chars().count() + 2).sum();
+        let len = why.chars().count() + 2 + joined + name.chars().count() + tail;
+        if len > 110 {
+            break;
+        }
+        shown.push(name);
+    }
     let more = files.len() - shown.len();
     let tail = if more > 0 {
         format!(" +{more} more")
     } else {
         String::new()
     };
-    let text: String = format!("{why}: {}", shown.join(", "))
-        .chars()
-        .take(110)
-        .collect();
-    format!("{text}{tail}")
+    if shown.is_empty() {
+        let text: String = format!("{why}: +{more} more").chars().take(110).collect();
+        return text;
+    }
+    format!("{why}: {}{tail}", shown.join(", "))
 }
 
 /// The only interface the rest of H1 talks to, so the engine can be swapped.
