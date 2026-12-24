@@ -367,6 +367,62 @@ fn low_disk_holds_spawns_until_space_is_back() {
     mux.kill_all();
 }
 
+/// A waiting unit's note names why it waits: dependency, disk, cooling.
+#[test]
+fn waiting_note_names_the_reason() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-why-waiting");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bp = r#"
+        defaults { spawn_every = "1ms" }
+        house "good" { run = ["sh", "-c", "sleep 60"] slots = 3 }
+        production "a" { houses = ["good"] units = 1 brief = "a" }
+        production "b" { houses = ["good"] units = 1 brief = "b" after = ["a"] }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, _inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    run.tick(&mut mux);
+    mux.tick();
+    assert_eq!(run.units.list[1].note, "waiting: a not done");
+    run.units.list[0].state = State::Done;
+    run.units.min_free_mb = 1 << 40;
+    std::thread::sleep(Duration::from_millis(5));
+    run.tick(&mut mux);
+    mux.tick();
+    assert_eq!(run.units.list[1].note, "waiting: low disk");
+    run.units.min_free_mb = 0;
+    run.units.houses.rest("good", Instant::now() + secs(60));
+    std::thread::sleep(Duration::from_millis(5));
+    run.tick(&mut mux);
+    mux.tick();
+    assert!(
+        run.units.list[1].note.starts_with("waiting: house good cooling"),
+        "{:?}",
+        run.units.list[1].note
+    );
+    mux.kill_all();
+}
+
 /// A stalled unit whose terminal ignores SIGTERM/SIGHUP: the replacement
 /// waits for the old pane to actually die instead of being refused as a
 /// duplicate name (which counted a try and a house death, forever).
