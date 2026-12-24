@@ -480,18 +480,14 @@ mod tests {
         )
     }
 
-    /// A fake `h1` script in a fresh folder: the folder, and the script.
+    /// A fake `h1` in a fresh folder: the folder, and the program to run.
+    /// The program is `sh`, which reads the script `canvas` from the folder:
+    /// running a file only just written can fail with "text file busy".
     fn fake_h1(name: &str, body: &str) -> (PathBuf, String) {
         let dir = std::env::temp_dir().join(format!("h1-app-net-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("h1");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        (dir, script.to_string_lossy().into_owned())
+        std::fs::write(dir.join("canvas"), format!("{body}\n")).unwrap();
+        (dir, "sh".to_owned())
     }
 
     #[test]
