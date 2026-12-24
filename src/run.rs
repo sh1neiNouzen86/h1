@@ -123,13 +123,17 @@ impl Run {
             .productions
             .iter()
             .map(|p| {
-                let (kind, houses, units, queue) = match &p.kind {
-                    Kind::Service(_) => ("service", Vec::new(), 0, 0),
-                    Kind::Agent(a) => ("agent", a.houses.clone(), a.units, a.queue),
+                let (kind, houses, units, queue, decide) = match &p.kind {
+                    Kind::Service(_) => ("service", Vec::new(), 0, 0, false),
+                    Kind::Agent(a) => {
+                        let decide = a.decide.is_some();
+                        ("agent", a.houses.clone(), a.units, a.queue, decide)
+                    }
                 };
                 json!({
                     "name": p.name, "kind": kind, "after": p.after,
                     "houses": houses, "units": units, "part": p.part, "queue": queue,
+                    "decide": decide,
                 })
             })
             .collect();
