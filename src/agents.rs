@@ -124,11 +124,15 @@ impl Agents {
             } => {
                 let entry = self.owners.get_mut(owner)?;
                 let unit = entry.unit.clone();
-                let report = tool_report(&unit, &id, &status);
-                if entry.shown.get(&id) != Some(&status) {
-                    mux.feed(entry.pane, &format!("\n> {title} [{status}]\n"));
-                    entry.shown.insert(id, status);
+                // Same status again is progress noise, not a new signal:
+                // reporting it would reset the heard clock, and a tool
+                // could run past its limit on updates alone.
+                if entry.shown.get(&id) == Some(&status) {
+                    return None;
                 }
+                let report = tool_report(&unit, &id, &status);
+                mux.feed(entry.pane, &format!("\n> {title} [{status}]\n"));
+                entry.shown.insert(id, status);
                 Some((unit, report))
             }
             Out::Tokens(tokens) => {

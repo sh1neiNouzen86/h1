@@ -447,9 +447,11 @@ impl Units {
             }
             "compacted" => (true, text),
             "tool" => {
-                // ACP units report no separate working; a running tool is
-                // working, so the hang clock runs once the tool ends.
+                // ACP units report no separate working or tokens; a running
+                // tool is working and reporting, so the tool limit runs
+                // during it and the hang clock runs once it ends.
                 u.doing = "working".into();
+                u.reported = true;
                 if !text.is_empty() {
                     u.tools.insert(text);
                 }
