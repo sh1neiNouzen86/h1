@@ -731,7 +731,8 @@ impl Versions for GitVersions {
         }
         let sep = char::from(31).to_string();
         let fmt = format!("--format=%H{sep}%P{sep}%ct{sep}%B{sep}");
-        let mut args: Vec<&str> = vec!["log", &fmt];
+        // A parent is never listed before its child, even within one second.
+        let mut args: Vec<&str> = vec!["log", "--date-order", &fmt];
         args.extend(tips);
         let out = self.git(&args, None, None)?;
         let text = String::from_utf8_lossy(&out).into_owned();

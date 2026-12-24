@@ -105,3 +105,22 @@ fn each_new_version_is_told_with_its_action_and_files() {
     assert_eq!(got[1].why, "tool edit: a.txt");
     assert!(got[1].diff.as_deref().unwrap().contains("+two"));
 }
+
+#[test]
+fn versions_of_the_same_second_are_listed_newest_first() {
+    let dir = folder("order");
+    let (store, scope) = open(&dir);
+    let taken: Vec<VersionId> = (0..6)
+        .map(|n| {
+            fs::write(scope.join("a.txt"), format!("{n}\n")).unwrap();
+            take(&store, "u", "tool edit")
+        })
+        .collect();
+    let listed: Vec<VersionId> = store
+        .log(&Who::new("u", 0))
+        .unwrap()
+        .into_iter()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(listed, taken.into_iter().rev().collect::<Vec<_>>());
+}
