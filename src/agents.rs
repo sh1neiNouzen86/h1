@@ -31,6 +31,21 @@ struct Owner {
     servers: Vec<String>,
 }
 
+/// The report a tool-call update becomes. ACP statuses are pending,
+/// in_progress, completed and failed; anything not finished (including
+/// no status yet) may still be running, so it feeds the same tool signal
+/// pi units send, and stall/hang checks wait for the tool instead.
+fn tool_report(unit: &str, id: &str, status: &str) -> Value {
+    if id.is_empty() {
+        return json!({ "unit": unit, "kind": "working" });
+    }
+    let kind = match status {
+        "completed" | "failed" => "tool_done",
+        _ => "tool",
+    };
+    json!({ "unit": unit, "kind": kind, "text": id })
+}
+
 pub struct Agents {
     tx: Sender<(String, Out)>,
     houses: BTreeMap<String, Vec<Agent>>,
@@ -108,14 +123,13 @@ impl Agents {
                 status,
             } => {
                 let entry = self.owners.get_mut(owner)?;
+                let unit = entry.unit.clone();
+                let report = tool_report(&unit, &id, &status);
                 if entry.shown.get(&id) != Some(&status) {
                     mux.feed(entry.pane, &format!("\n> {title} [{status}]\n"));
                     entry.shown.insert(id, status);
                 }
-                Some((
-                    entry.unit.clone(),
-                    json!({ "unit": entry.unit.clone(), "kind": "working" }),
-                ))
+                Some((unit, report))
             }
             Out::Tokens(tokens) => {
                 let entry = self.owners.get(owner)?;
@@ -208,5 +222,27 @@ impl Agents {
             .values()
             .flat_map(|agents| agents.iter().map(|agent| agent.pid()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_report;
+
+    #[test]
+    fn acp_tool_status_feeds_the_tool_running_signal() {
+        for status in ["pending", "in_progress", ""] {
+            let report = tool_report("unit-a", "call-1", status);
+            assert_eq!(report["unit"], "unit-a", "{status}");
+            assert_eq!(report["kind"], "tool", "{status}");
+            assert_eq!(report["text"], "call-1", "{status}");
+        }
+        for status in ["completed", "failed"] {
+            let report = tool_report("unit-a", "call-1", status);
+            assert_eq!(report["kind"], "tool_done", "{status}");
+            assert_eq!(report["text"], "call-1", "{status}");
+        }
+        // No id to track: keep the plain working signal.
+        assert_eq!(tool_report("unit-a", "", "in_progress")["kind"], "working");
     }
 }
