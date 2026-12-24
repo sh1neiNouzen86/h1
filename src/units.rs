@@ -643,10 +643,14 @@ impl Units {
             .collect();
         // A done job whose file was gone at this restart has no unit in
         // the list, but its name must survive to the next restart too:
-        // the file put back later is still the same finished job.
-        for name in &self.done_before {
-            if !name.starts_with('@') && !names.contains(name) {
-                names.push(name.clone());
+        // the file put back later is still the same finished job. Only for
+        // such plans: an observer's next round reuses unit names, and those
+        // are new work.
+        if self.endless {
+            for name in &self.done_before {
+                if !name.starts_with('@') && !names.contains(name) {
+                    names.push(name.clone());
+                }
             }
         }
         if self.round > 1 {
