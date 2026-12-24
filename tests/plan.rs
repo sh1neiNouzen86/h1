@@ -360,3 +360,38 @@ fn default_fail_strings_cover_real_provider_messages() {
         );
     }
 }
+
+#[test]
+fn jobs_production_parses_without_units_or_brief() {
+    let plan = built(
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] jobs = \"inbox\" queue = 3 }",
+        &[],
+    )
+    .unwrap();
+    let Kind::Agent(a) = &plan.productions[0].kind else {
+        panic!("not an agent")
+    };
+    assert_eq!(a.units, 0);
+    assert_eq!(a.queue, 3);
+    assert!(
+        a.jobs.as_ref().unwrap().ends_with("plan/inbox"),
+        "{:?}",
+        a.jobs
+    );
+}
+
+#[test]
+fn jobs_conflicts_are_errors() {
+    for bp in [
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] jobs = \"inbox\" units = 2 brief = \"j\" }",
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] jobs = \"inbox\" brief = \"j\" decide = { house = \"h\" } }",
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] jobs = \"\" }",
+        "house \"h\" { run = [\"cat\"] } production \"w\" { houses = [\"h\"] jobs = \"inbox\" } production \"x\" { houses = [\"h\"] brief = \"j\" after = [\"w\"] }",
+    ] {
+        let problems = built(bp, &[]).unwrap_err();
+        assert!(
+            problems.iter().any(|p| p.contains("`jobs`")),
+            "{bp}: {problems:?}"
+        );
+    }
+}

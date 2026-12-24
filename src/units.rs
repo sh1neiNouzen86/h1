@@ -25,6 +25,21 @@ fn secs(name: &str, or: Duration) -> Duration {
     set.map_or(or, Duration::from_secs)
 }
 
+/// Local wall-clock seconds since midnight, for reset clock times.
+fn local_secs_of_day() -> u64 {
+    #[cfg(unix)]
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&t, &mut tm).is_null() {
+            return (tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) as u64;
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() % 86_400)
+}
+
 /// Free space a new spawn needs on the scope and unit filesystems.
 /// `H1_MIN_FREE_MB` overrides it; 0 turns the guard off.
 fn min_free_mb() -> u64 {
@@ -291,8 +306,14 @@ pub struct Unit {
     at: usize,
     #[serde(skip)]
     house_deaths: u32,
+    /// Attempts ended by a named provider limit; nobody's failure.
+    #[serde(skip)]
+    limit_deaths: u32,
     #[serde(skip)]
     compacted: bool,
+    /// When the unit last said it was done, until a check has answered.
+    #[serde(skip)]
+    claimed: Option<Instant>,
     /// The done check passed, or the unit said so and there is no check.
     #[serde(skip)]
     done: bool,
@@ -326,6 +347,8 @@ pub struct Unit {
     decision: bool,
     #[serde(skip)]
     watch: bool,
+    /// The text of the job file this unit was made from, else empty.
+    pub job: String,
 }
 
 /// A check to run off the daemon thread.
@@ -370,6 +393,12 @@ pub struct Units {
     pub checks: Vec<serde_json::Value>,
     validated: bool,
     has_validate: bool,
+    /// The plan has a `jobs` production, so the run never finishes.
+    endless: bool,
+    jobs_next: Instant,
+    /// Names won before a restart, for job files read again after it.
+    done_before: std::collections::BTreeSet<String>,
+    jobs_skipped: std::collections::BTreeSet<String>,
     tries: u32,
     objection: String,
     /// Free MB a spawn needs; see `min_free_mb`.
@@ -483,7 +512,9 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         stalled_in: None,
         at,
         house_deaths: 0,
+        limit_deaths: 0,
         compacted: false,
+        claimed: None,
         done: false,
         checked,
         redo: false,
@@ -497,7 +528,36 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         signin_keys: Vec::new(),
         decision: false,
         watch: false,
+        job: String::new(),
     }
+}
+
+/// The `*.md` files of a jobs folder as (stem, path), in name order.
+fn job_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "md") && path.is_file())
+        // A file still being written is read on a later look.
+        .filter(|path| {
+            let age = path.metadata().and_then(|m| m.modified()).ok();
+            age.and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age >= Duration::from_secs(1))
+        })
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// A job file's stem becomes part of a unit name, a folder and a ref.
+fn safe_stem(stem: &str) -> bool {
+    stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 fn first_units(plan: &Plan) -> Vec<Unit> {
@@ -541,6 +601,7 @@ impl Units {
                 slots: h.slots,
                 busy: 0,
                 down_until: None,
+                failures: 0,
                 ready: h.probe.is_none(),
             })
             .collect();
@@ -563,6 +624,11 @@ impl Units {
             checks: Vec::new(),
             validated: plan.observer.as_ref().is_none_or(|o| o.validate.is_none()),
             has_validate: plan.observer.as_ref().is_some_and(|o| o.validate.is_some()),
+            endless: (0..plan.productions.len())
+                .any(|at| agent(plan, at).is_some_and(|a| a.jobs.is_some())),
+            jobs_next: now,
+            done_before: Default::default(),
+            jobs_skipped: Default::default(),
             tries: 0,
             objection: String::new(),
             min_free_mb: min_free_mb(),
@@ -599,6 +665,18 @@ impl Units {
             .filter(|u| u.state == State::Done)
             .map(|u| u.name.clone())
             .collect();
+        // A done job whose file was gone at this restart has no unit in
+        // the list, but its name must survive to the next restart too:
+        // the file put back later is still the same finished job. Only for
+        // such plans: an observer's next round reuses unit names, and those
+        // are new work.
+        if self.endless {
+            for name in &self.done_before {
+                if !name.starts_with('@') && !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
         if self.round > 1 {
             names.push(format!("@round-{}", self.round));
         }
@@ -726,6 +804,7 @@ impl Units {
     /// line's added workers and ask units are rebuilt from their
     /// names, so the count survives the restart.
     pub fn restore(&mut self, done: &[String]) {
+        self.done_before = done.iter().cloned().collect();
         for name in done {
             if let Some(round) = name
                 .strip_prefix("@round-")
@@ -782,8 +861,72 @@ impl Units {
         }
     }
 
+    /// Make a unit for each new file of every `jobs` folder, looking at
+    /// most every two seconds. A file changed or removed later changes
+    /// nothing already taken.
+    fn take_jobs(&mut self, plan: &Plan, mux: &mut Mux) {
+        let now = Instant::now();
+        if !self.endless || now < self.jobs_next {
+            return;
+        }
+        self.jobs_next = now + Duration::from_secs(2);
+        for (at, p) in plan.productions.iter().enumerate() {
+            let Some(a) = agent(plan, at) else { continue };
+            let Some(dir) = &a.jobs else { continue };
+            for (stem, path) in job_files(dir) {
+                let name = format!("{}-{stem}", p.name);
+                if self.list.iter().any(|u| u.at == at && u.name == name) {
+                    continue;
+                }
+                let why = if !safe_stem(&stem) {
+                    Some("name it with letters, digits, - or _")
+                } else if self.list.iter().any(|u| u.name == name) {
+                    Some("a unit already has that name")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    if self.jobs_skipped.insert(name) {
+                        let text = format!("skipped {}: {why}", path.display());
+                        mux.event("job", &p.name, text);
+                    }
+                    continue;
+                }
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.jobs_skipped.remove(&name);
+                        text
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                        if self.jobs_skipped.insert(name.clone()) {
+                            let text = format!("skipped {}: not UTF-8 text", path.display());
+                            mux.event("job", &p.name, text);
+                        }
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let index = 1 + self.list.iter().filter(|u| u.at == at).count() as u32;
+                let mut unit = blank_unit(name, p.name.clone(), index, at, a.done.is_none());
+                unit.job = text;
+                if self.done_before.contains(&unit.name) {
+                    unit.state = State::Done;
+                    unit.note = "done before the restart".into();
+                } else {
+                    unit.state = State::Queued;
+                    mux.event("job", &unit.name, format!("taken from {}", path.display()));
+                }
+                self.list.push(unit);
+            }
+        }
+    }
+
     pub fn finished(&self) -> bool {
-        !self.watching
+        !self.endless
+            && !self.watching
             && self.asking.is_empty()
             && self
                 .list
@@ -856,7 +999,7 @@ impl Units {
             _ if u.decision => a.brief.clone(),
             Some(Check::File(f)) => f.display().to_string(),
             Some(Check::Cmd(c)) => c.clone(),
-            _ => a.brief.clone(),
+            _ => format!("{}{}", a.brief, u.job),
         });
         let state = self.dir.parent().unwrap_or(&self.dir);
         Notes::of(state, &u.name, &job)
@@ -964,6 +1107,16 @@ impl Units {
                 u.name,
             );
         }
+        let task = match (a.brief.trim().is_empty(), u.job.is_empty()) {
+            (_, true) => own(&a.brief),
+            (true, false) => own(&u.job),
+            (false, false) => format!("{}\n\n{}", own(&a.brief), own(&u.job)),
+        };
+        let of = if a.jobs.is_some() {
+            self.list.iter().filter(|x| x.at == u.at).count() as u32
+        } else {
+            a.units
+        };
         let done = match &a.done {
             Some(Check::File(f)) => format!("the file {} exists", own(&f.display().to_string())),
             Some(Check::Cmd(c)) => format!("`{}` exits 0", own(c)),
@@ -978,10 +1131,10 @@ impl Units {
              Tools on this host: {}\n\
              For any other command, `h1 tools WORD` searches everything on your PATH by \
              name and by what it does.\n{}",
-            own(&a.brief),
+            task,
             u.name,
             u.index,
-            a.units,
+            of,
             u.production,
             plan.scope.display(),
             cwd.display(),
@@ -1513,7 +1666,9 @@ impl Units {
         let ending = match agent(plan, self.list[i].at) {
             Some(a) => {
                 let house_deaths = self.list[i].house_deaths + u32::from(house_fault);
-                let own_deaths = self.list[i].attempt.saturating_sub(house_deaths);
+                let own_deaths = self.list[i]
+                    .attempt
+                    .saturating_sub(house_deaths + self.list[i].limit_deaths);
                 if own_deaths > a.respawn || house_deaths > HOUSE_DEATHS {
                     "failed"
                 } else {
@@ -1543,7 +1698,7 @@ impl Units {
         let Some(a) = agent(plan, u.at) else { return };
         // It may have finished just before it died: look before replacing it.
         u.checked = u.decision || u.redo || a.done.is_none();
-        let own_deaths = u.attempt.saturating_sub(u.house_deaths);
+        let own_deaths = u.attempt.saturating_sub(u.house_deaths + u.limit_deaths);
         if let Some(endpoint) = &self.endpoint {
             endpoint.drop_unit(&u.name);
         }
@@ -1578,6 +1733,8 @@ impl Units {
             a.end(mux, &u.name);
         }
         u.state = State::Done;
+        // A win in the house ends its row of provider failures.
+        self.houses.clear_failures(&u.house);
         if let Some(endpoint) = &self.endpoint {
             endpoint.drop_unit(&u.name);
         }
@@ -1602,6 +1759,7 @@ impl Units {
             }
             Some(_) => {
                 u.next_done = Instant::now();
+                u.claimed = Some(Instant::now());
                 Ok("noted; the plan's done check decides".into())
             }
         }
@@ -1701,10 +1859,22 @@ impl Units {
         }
     }
 
-    pub fn done_probed(&mut self, unit: usize, ok: bool) {
-        let Some(u) = self.list.get_mut(unit) else {
-            return;
-        };
+    /// Take a done check's answer. When it fails after the unit said it was
+    /// done, returns the unit's name and what to tell it, once per claim.
+    pub fn done_probed(
+        &mut self,
+        plan: &Plan,
+        unit: usize,
+        ok: bool,
+        tail: &str,
+    ) -> Option<(String, String)> {
+        let message = (!ok).then(|| self.not_done(plan, unit, tail)).flatten();
+        let u = self.list.get_mut(unit)?;
+        // A check that began before the claim does not answer it.
+        let answered = u.claimed.is_some_and(|at| u.asked_done >= at);
+        if answered {
+            u.claimed = None;
+        }
         u.probing = false;
         u.next_done = Instant::now() + DONE_EVERY + u.asked_done.elapsed() * 2;
         if !u.checked {
@@ -1715,6 +1885,33 @@ impl Units {
         } else if ok && u.state == State::Running {
             u.done = true;
         }
+        (answered && u.state == State::Running)
+            .then_some(message)
+            .flatten()
+            .map(|text| (u.name.clone(), text))
+    }
+
+    /// Why a unit's done check failed, on one line: what is typed into a
+    /// terminal must not press keys of its own.
+    fn not_done(&self, plan: &Plan, unit: usize, tail: &str) -> Option<String> {
+        let Some(Job::Done { check, .. }) = self.check_job(plan, unit) else {
+            return None;
+        };
+        let why = match check {
+            Check::File(f) => format!("the file {} does not exist.", f.display()),
+            Check::Cmd(c) => format!("`{c}` failed: {}", tail.trim()),
+            _ => "the done check failed.".to_owned(),
+        };
+        let why: String = why
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" / ")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        Some(format!(
+            "h1: not done yet: {why} Fix it, then run h1 done again."
+        ))
     }
 
     pub fn acp(&mut self, mux: &mut Mux, owner: &str, out: crate::acp::Out) {
@@ -2063,6 +2260,7 @@ impl Units {
         if let Some(a) = &mut self.agents {
             a.tick(mux);
         }
+        self.take_jobs(plan, mux);
         self.admit(plan);
         self.ask(plan, mux);
         self.observe(plan, mux);
@@ -2168,11 +2366,24 @@ impl Units {
     }
 
     /// Rest the unit's house and give the job to the next one.
-    fn house_down(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+    fn house_down(
+        &mut self,
+        plan: &Plan,
+        mux: &mut Mux,
+        i: usize,
+        why: &str,
+        now: Instant,
+        screen: &str,
+    ) {
         let name = self.list[i].house.clone();
+        let reset = engine::reset_in(screen, local_secs_of_day());
         if let Some(house) = plan.houses.iter().find(|h| h.name == name) {
-            let until = now + Duration::from_secs(house.cooldown_s);
-            self.houses.rest(&name, until);
+            let cooldown = Duration::from_secs(house.cooldown_s);
+            let rest = self
+                .houses
+                .fail(&name, cooldown, reset, now)
+                .unwrap_or(cooldown);
+            let until = now + rest;
             if house.probe.is_some() {
                 if let Some(slot) = self.houses.get(&name) {
                     slot.ready = false;
@@ -2182,17 +2393,42 @@ impl Units {
                     entry.1 = until;
                 }
             }
-            mux.event("house", &name, format!("down: {why}"));
+            let clock = (local_secs_of_day() + rest.as_secs()) % 86_400;
+            mux.event(
+                "house",
+                &name,
+                format!(
+                    "down: {why}; resting {}s until {:02}:{:02}",
+                    rest.as_secs(),
+                    clock / 3600,
+                    (clock % 3600) / 60
+                ),
+            );
         }
-        self.lose(plan, mux, i, why, true);
+        if reset.is_some() {
+            // A named limit is nobody's failure: it counts toward neither
+            // HOUSE_DEATHS nor the unit's respawn allowance.
+            self.list[i].limit_deaths += 1;
+            self.lose(plan, mux, i, why, false);
+        } else {
+            self.lose(plan, mux, i, why, true);
+        }
     }
 
     /// Quiet once may be the unit; twice running in one house is the house.
-    fn went_quiet(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+    fn went_quiet(
+        &mut self,
+        plan: &Plan,
+        mux: &mut Mux,
+        i: usize,
+        why: &str,
+        now: Instant,
+        screen: &str,
+    ) {
         let u = &mut self.list[i];
         if u.stalled_in.as_ref() == Some(&u.house) {
             u.stalled_in = None;
-            self.house_down(plan, mux, i, why, now);
+            self.house_down(plan, mux, i, why, now, screen);
         } else {
             u.stalled_in = Some(u.house.clone());
             self.lose(plan, mux, i, why, false);
@@ -2264,7 +2500,7 @@ impl Units {
         {
             let limit = Duration::from_millis(spawn_ms);
             if pane.started.elapsed() >= limit && pane.quiet() >= limit {
-                self.went_quiet(plan, mux, i, "observer: never started working", now);
+                self.went_quiet(plan, mux, i, "observer: never started working", now, &tail);
                 return;
             }
         }
@@ -2291,6 +2527,10 @@ impl Units {
             })
             .map(String::as_str);
         let trouble = reported.as_deref().or(shown);
+        // Five good minutes in the house ends its row of failures.
+        if trouble.is_none() && pane.started.elapsed() >= Duration::from_secs(300) {
+            self.houses.clear_failures(&u.house);
+        }
         let calls: Vec<Call> = u
             .calls
             .iter()
@@ -2359,10 +2599,15 @@ impl Units {
                 }
             }
             Verdict::Kia(why) if why.starts_with("stalled") => {
-                self.went_quiet(plan, mux, i, &why, now)
+                // A limit can show as silence: read its reset off the screen.
+                let screen = format!("{}\n{tail}", trouble.unwrap_or(""));
+                self.went_quiet(plan, mux, i, &why, now, &screen)
             }
             Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
-            Verdict::HouseDown(why) => self.house_down(plan, mux, i, &why, now),
+            Verdict::HouseDown(why) => {
+                let screen = format!("{}\n{tail}", trouble.unwrap_or(""));
+                self.house_down(plan, mux, i, &why, now, &screen)
+            }
         }
     }
 }
