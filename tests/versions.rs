@@ -54,6 +54,35 @@ fn restore_brings_back_a_file_or_all_of_them() {
 }
 
 #[test]
+fn exact_restore_removes_newer_files_and_undo_brings_them_back() {
+    let dir = folder("restore-exact");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    fs::write(scope.join("b.txt"), "new\n").unwrap();
+    fs::create_dir_all(scope.join("sub")).unwrap();
+    fs::write(scope.join("sub/c.txt"), "deep\n").unwrap();
+    let before = take(&store, "u", "before restore");
+    // Not held by `before`, so an exact restore must leave it alone:
+    // restoring `before` could not bring it back.
+    fs::write(scope.join("untracked.txt"), "keep\n").unwrap();
+
+    let removed = store.restore_exact(&start, &before).unwrap();
+    assert_eq!(removed, ["b.txt", "sub/c.txt"]);
+    assert_eq!(read(&scope.join("a.txt")), "one\n");
+    assert!(!scope.join("b.txt").exists());
+    assert!(!scope.join("sub/c.txt").exists());
+    assert_eq!(read(&scope.join("untracked.txt")), "keep\n");
+
+    // Undo: the removed files were in the before version.
+    store.restore(&before, &[]).unwrap();
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&scope.join("b.txt")), "new\n");
+    assert_eq!(read(&scope.join("sub/c.txt")), "deep\n");
+}
+
+#[test]
 fn a_fork_goes_its_own_way() {
     let dir = folder("fork");
     let (store, scope) = open(&dir);

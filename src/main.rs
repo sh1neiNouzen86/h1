@@ -220,6 +220,9 @@ enum Cmd {
     /// Bring paths back from a version (no paths: the whole scope)
     Restore {
         id: String,
+        /// Also remove files added since this version
+        #[arg(long)]
+        exact: bool,
         #[arg(last = true)]
         paths: Vec<PathBuf>,
     },
@@ -975,9 +978,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 print!("{diff}");
             }
         }
-        Cmd::Restore { id, paths } => {
+        Cmd::Restore { id, exact, paths } => {
             if std::env::var_os("H1_UNIT").is_some() {
                 return Err("restore is not allowed from a unit".into());
+            }
+            if exact && !paths.is_empty() {
+                return Err("--exact cannot be used with named paths".into());
             }
             let paths: Vec<PathBuf> = paths
                 .iter()
@@ -988,14 +994,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             // What is here now, so that a restore can be undone.
             let before =
                 store.snapshot(&Who::shared(), h1::versions::Paths::All, "before restore")?;
-            store.restore(&id, &paths)?;
-            println!("restored from {id}");
-            println!("what was here is version {before}");
-            if paths.is_empty() {
-                let left = store.added(&id, &before)?;
-                if !left.is_empty() {
-                    println!("newer files left in place (name them to remove them):");
-                    println!("  h1 restore {id} -- {}", left.join(" "));
+            if exact {
+                let removed = store.restore_exact(&id, &before)?;
+                println!("restored from {id}");
+                println!("what was here is version {before}");
+                for path in &removed {
+                    println!("removed {path}");
+                }
+            } else {
+                store.restore(&id, &paths)?;
+                println!("restored from {id}");
+                println!("what was here is version {before}");
+                if paths.is_empty() {
+                    let left = store.added(&id, &before)?;
+                    if !left.is_empty() {
+                        println!("newer files left in place (name them to remove them):");
+                        println!("  h1 restore {id} -- {}", left.join(" "));
+                    }
                 }
             }
         }

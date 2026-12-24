@@ -567,6 +567,19 @@ impl GitVersions {
             .collect())
     }
 
+    /// Restore a version exactly: bring everything it holds back, then
+    /// remove the files `before` has that it does not. Only files held by
+    /// `before` are removed, so restoring `before` brings them back.
+    /// Returns the removed paths, relative to the scope.
+    pub fn restore_exact(&self, id: &VersionId, before: &VersionId) -> Result<Vec<String>, String> {
+        let added = self.added(id, before)?;
+        self.restore(id, &[])?;
+        for path in &added {
+            self.restore(id, &[self.scope.join(path)])?;
+        }
+        Ok(added)
+    }
+
     /// Keep a finished unit's transcript under a ref, secrets masked.
     pub fn transcript(&self, who: &Who, text: &str) -> Result<BlobId, String> {
         let _guard = self
