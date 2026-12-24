@@ -1704,12 +1704,12 @@ impl Units {
             }
             u.said.push_str(&t[..end]);
         }
-        let body = match &mut self.agents {
+        let bodies = match &mut self.agents {
             Some(a) => a.handle(mux, owner, out),
-            None => None,
+            None => Vec::new(),
         };
-        if let Some((_, body)) = body {
-            self.report(mux, &body);
+        for (_, body) in &bodies {
+            self.report(mux, body);
         }
     }
 

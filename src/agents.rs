@@ -46,6 +46,29 @@ fn tool_report(unit: &str, id: &str, status: &str) -> Value {
     json!({ "unit": unit, "kind": kind, "text": id })
 }
 
+/// Reports closing every tool still open when a turn or session ends.
+/// A lost ACP tool_done must not leave the unit counting as tool-running
+/// until the tool limit; clearing `shown` also lets the same tool id
+/// report again next turn.
+fn close_tools(entry: &mut Owner) -> Vec<(String, Value)> {
+    let unit = entry.unit.clone();
+    let mut open: Vec<String> = entry
+        .shown
+        .drain()
+        .filter(|(id, status)| {
+            !id.is_empty() && status.as_str() != "completed" && status.as_str() != "failed"
+        })
+        .map(|(id, _)| id)
+        .collect();
+    open.sort();
+    open.into_iter()
+        .map(|id| {
+            let report = tool_report(&unit, &id, "completed");
+            (unit.clone(), report)
+        })
+        .collect()
+}
+
 pub struct Agents {
     tx: Sender<(String, Out)>,
     houses: BTreeMap<String, Vec<Agent>>,
@@ -108,13 +131,14 @@ impl Agents {
         Ok(pane)
     }
 
-    pub fn handle(&mut self, mux: &mut Mux, owner: &str, out: Out) -> Option<(String, Value)> {
+    pub fn handle(&mut self, mux: &mut Mux, owner: &str, out: Out) -> Vec<(String, Value)> {
         match out {
-            Out::Session(_) => None,
+            Out::Session(_) => Vec::new(),
             Out::Text(text) => {
-                let entry = self.owners.get(owner)?;
-                mux.feed(entry.pane, &text);
-                None
+                if let Some(entry) = self.owners.get(owner) {
+                    mux.feed(entry.pane, &text);
+                }
+                Vec::new()
             }
             Out::Tool {
                 id,
@@ -122,58 +146,69 @@ impl Agents {
                 kind: _,
                 status,
             } => {
-                let entry = self.owners.get_mut(owner)?;
+                let Some(entry) = self.owners.get_mut(owner) else {
+                    return Vec::new();
+                };
                 let unit = entry.unit.clone();
                 // Same status again is progress noise, not a new signal:
                 // reporting it would reset the heard clock, and a tool
                 // could run past its limit on updates alone.
                 if entry.shown.get(&id) == Some(&status) {
-                    return None;
+                    return Vec::new();
                 }
                 let report = tool_report(&unit, &id, &status);
                 mux.feed(entry.pane, &format!("\n> {title} [{status}]\n"));
                 entry.shown.insert(id, status);
-                Some((unit, report))
+                vec![(unit, report)]
             }
             Out::Tokens(tokens) => {
-                let entry = self.owners.get(owner)?;
-                Some((
+                let Some(entry) = self.owners.get(owner) else {
+                    return Vec::new();
+                };
+                vec![(
                     entry.unit.clone(),
                     json!({
                         "unit": entry.unit.clone(),
                         "kind": "tokens",
                         "tokens": tokens,
                     }),
-                ))
+                )]
             }
             Out::Ended(Ok(_)) => {
-                let entry = self.owners.get(owner)?;
+                let Some(entry) = self.owners.get_mut(owner) else {
+                    return Vec::new();
+                };
                 mux.feed(entry.pane, "\n");
-                Some((
-                    entry.unit.clone(),
-                    json!({ "unit": entry.unit.clone(), "kind": "idle" }),
-                ))
+                let unit = entry.unit.clone();
+                let mut reports = close_tools(entry);
+                reports.push((unit.clone(), json!({ "unit": unit, "kind": "idle" })));
+                reports
             }
             Out::Ended(Err(error)) => {
-                let entry = self.owners.get(owner)?;
-                Some((
-                    entry.unit.clone(),
-                    json!({
-                        "unit": entry.unit.clone(),
-                        "kind": "trouble",
-                        "text": error,
-                    }),
-                ))
+                let Some(entry) = self.owners.get_mut(owner) else {
+                    return Vec::new();
+                };
+                let unit = entry.unit.clone();
+                let mut reports = close_tools(entry);
+                reports.push((
+                    unit.clone(),
+                    json!({ "unit": unit, "kind": "trouble", "text": error }),
+                ));
+                reports
             }
             Out::Closed => {
-                let entry = self.owners.remove(owner)?;
+                let Some(mut entry) = self.owners.remove(owner) else {
+                    return Vec::new();
+                };
                 mux.finish(entry.pane, 0);
-                None
+                close_tools(&mut entry)
             }
             Out::Gone => {
-                let entry = self.owners.remove(owner)?;
+                let Some(mut entry) = self.owners.remove(owner) else {
+                    return Vec::new();
+                };
                 mux.finish(entry.pane, 1);
-                None
+                close_tools(&mut entry)
             }
         }
     }
@@ -231,7 +266,10 @@ impl Agents {
 
 #[cfg(test)]
 mod tests {
-    use super::tool_report;
+    use super::{Agents, Owner, tool_report};
+    use crate::acp::Out;
+    use std::collections::HashMap;
+    use std::sync::{Arc, mpsc};
 
     #[test]
     fn acp_tool_status_feeds_the_tool_running_signal() {
@@ -248,5 +286,50 @@ mod tests {
         }
         // No id to track: keep the plain working signal.
         assert_eq!(tool_report("unit-a", "", "in_progress")["kind"], "working");
+    }
+
+    #[test]
+    fn lost_tool_done_is_closed_when_the_turn_or_session_ends() {
+        let (tx, _rx) = mpsc::channel();
+        let mut agents = Agents::new(tx);
+        agents.owners.insert(
+            "unit-a.1".into(),
+            Owner {
+                unit: "unit-a".into(),
+                pane: 999,
+                house: "house".into(),
+                shown: HashMap::new(),
+                servers: Vec::new(),
+            },
+        );
+        let mut mux = crate::mux::Mux::new(Arc::new(|_| {}));
+        let tool = |status: &str| Out::Tool {
+            id: "call-1".into(),
+            title: "bash".into(),
+            kind: String::new(),
+            status: status.into(),
+        };
+        let reports = agents.handle(&mut mux, "unit-a.1", tool("in_progress"));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].1["kind"], "tool");
+        // The completed update never arrives and the turn ends in error:
+        // the open tool is closed before the trouble report, so the unit
+        // does not count as tool-running for ever.
+        let reports = agents.handle(&mut mux, "unit-a.1", Out::Ended(Err("boom".into())));
+        let kinds: Vec<&str> = reports
+            .iter()
+            .map(|(_, body)| body["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["tool_done", "trouble"]);
+        assert_eq!(reports[0].1["text"], "call-1");
+        // `shown` was cleared, so the same id and status report again next
+        // turn, and a session close closes it too.
+        let reports = agents.handle(&mut mux, "unit-a.1", tool("in_progress"));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].1["kind"], "tool");
+        let reports = agents.handle(&mut mux, "unit-a.1", Out::Closed);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].1["kind"], "tool_done");
+        assert_eq!(reports[0].1["text"], "call-1");
     }
 }
