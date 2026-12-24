@@ -700,6 +700,8 @@ impl View {
         }
         if self.tab == Tab::Canvas
             && self.draft.is_empty()
+            // Plain f starts a message in the chat box; Ctrl+F and Escape fit.
+            && (command || k.key.len() > 1)
             && matches!(k.key.as_str(), "escape" | "f")
         {
             self.touched = false;

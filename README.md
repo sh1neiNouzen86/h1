@@ -294,7 +294,8 @@ read-only renderings of each agent's pseudo-terminal output; keys and clicks
 never pass through into them. One chat box under the canvas and the conversation
 is the only way to write: click an agent to pick it, or write to one with `@name`.
 Chat is one group conversation of the agents whose session folders `h1.chat.json`
-lists (`members`: `name`, `sessions`), shown unmasked; pick several there. The Modules view draws `h1.modules.svg` from the scope and follows it as it
+lists (`members`: `name`, `sessions`), shown unmasked; pick several there.
+The Modules view draws `h1.modules.svg` from the scope and follows it as it
 changes; `{{working:a,b}}` in the drawing turns on while terminal `a` or `b` is writing. It builds on
 its own, so the runtime needs no desktop libraries.
 
