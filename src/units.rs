@@ -864,8 +864,19 @@ impl Units {
                     }
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.jobs_skipped.remove(&name);
+                        text
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                        if self.jobs_skipped.insert(name.clone()) {
+                            let text = format!("skipped {}: not UTF-8 text", path.display());
+                            mux.event("job", &p.name, text);
+                        }
+                        continue;
+                    }
+                    Err(_) => continue,
                 };
                 if text.trim().is_empty() {
                     continue;
