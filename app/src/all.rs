@@ -760,13 +760,17 @@ fn feed_sticks(offset: Pixels, max_offset: Pixels) -> bool {
     offset + max_offset <= px(40.0)
 }
 
-/// Whether the entries behind the feed changed in a refresh.
-fn feed_changed(old: &[Live], new: &[Live]) -> bool {
-    old.len() != new.len()
-        || old
-            .iter()
-            .zip(new)
-            .any(|(a, b)| a.scope != b.scope || a.feed != b.feed || a.events != b.events)
+/// Whether the feed keeps to its newest entry after the reader scrolls by
+/// `by` (positive is toward older entries). Only the reader's own scrolling
+/// changes this: entries arriving or the panel resizing do not.
+fn feed_follows(was: bool, by: Pixels, offset: Pixels, max_offset: Pixels) -> bool {
+    if by > px(0.0) {
+        false
+    } else if by < px(0.0) {
+        was || feed_sticks(offset + by, max_offset)
+    } else {
+        was
+    }
 }
 
 struct Drag {
@@ -795,6 +799,8 @@ pub struct All {
     draft: String,
     filter: String,
     talk: ScrollHandle,
+    /// The feed is kept at its newest entry.
+    follow: bool,
     drag: Option<Drag>,
     canvas_at: Rc<Cell<Bounds<Pixels>>>,
     cell: f32,
@@ -873,11 +879,6 @@ impl All {
                     .await;
                 if this
                     .update(cx, |v, cx| {
-                        if feed_changed(&v.lives, &lives)
-                            && feed_sticks(v.talk.offset().y, v.talk.max_offset().y)
-                        {
-                            v.talk.scroll_to_bottom();
-                        }
                         v.lives = lives;
                         v.build();
                         cx.notify();
@@ -912,6 +913,7 @@ impl All {
             draft: String::new(),
             filter: String::new(),
             talk: ScrollHandle::new(),
+            follow: true,
             drag: None,
             canvas_at: Rc::default(),
             cell,
@@ -1216,7 +1218,7 @@ impl All {
                         self.info = format!("Sending to {}: {text}", unit.1);
                         self.target = Some(unit);
                         self.draft.clear();
-                        self.talk.scroll_to_bottom();
+                        self.follow = true;
                     }
                     Err(_) => {
                         self.info = format!("Could not tell {}: the send thread is gone.", unit.1);
@@ -1233,8 +1235,6 @@ impl All {
         if k.modifiers.platform {
             return;
         }
-        let before = matches!(self.keys, Keys::Filter).then(|| self.filter.clone());
-        let stick = before.is_some() && feed_sticks(self.talk.offset().y, self.talk.max_offset().y);
         match self.keys.clone() {
             Keys::View => {
                 if k.key.as_str() == "escape" && !k.modifiers.alt && self.deep {
@@ -1301,9 +1301,6 @@ impl All {
                     let _ = self.send.send((unit, data, false));
                 }
             }
-        }
-        if stick && before.as_deref() != Some(self.filter.as_str()) {
-            self.talk.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -1551,6 +1548,9 @@ impl All {
                     }))
             },
         );
+        if self.follow {
+            self.talk.scroll_to_bottom();
+        }
         let typing = self.keys == Keys::Say;
         let filtering = self.keys == Keys::Filter;
         let hint = match &self.target {
@@ -1628,6 +1628,15 @@ impl All {
                     .gap(px(6.0))
                     .overflow_y_scroll()
                     .track_scroll(&self.talk)
+                    .on_scroll(cx.listener(|v, e: &ScrollEvent, _, _| {
+                        let (_, by) = x_y(e.delta.pixel_delta(px(24.0)));
+                        v.follow = feed_follows(
+                            v.follow,
+                            px(by),
+                            v.talk.offset().y,
+                            v.talk.max_offset().y,
+                        );
+                    }))
                     .children(messages),
             )
             .child(
@@ -2049,7 +2058,7 @@ impl Render for All {
 #[cfg(test)]
 mod tests {
     use super::{
-        Live, cells, clip, feed_changed, feed_keep, feed_matches, feed_sticks, front, key_bytes,
+        Live, cells, clip, feed_follows, feed_keep, feed_matches, feed_sticks, front, key_bytes,
         pack, px, shelve, short,
     };
     use crate::daemon::Pane;
@@ -2111,18 +2120,15 @@ mod tests {
     }
 
     #[test]
-    fn feed_changed_notices_new_entries() {
-        let live = |feed| Live {
-            scope: String::new(),
-            panes: Vec::new(),
-            run: json!(null),
-            events: Vec::new(),
-            feed,
-            theme: json!(null),
-        };
-        assert!(!feed_changed(&[live(Vec::new())], &[live(Vec::new())]));
-        assert!(feed_changed(&[live(Vec::new())], &[live(vec![json!(1)])]));
-        assert!(feed_changed(&[], &[live(Vec::new())]));
+    fn only_the_reader_stops_the_feed_following() {
+        let max = px(1000.0);
+        // Nothing scrolled: it stays as it was, however far from the end.
+        assert!(feed_follows(true, px(0.0), px(-100.0), max));
+        // Scrolling back stops it, even from the very end.
+        assert!(!feed_follows(true, px(24.0), px(-1000.0), max));
+        // Scrolling forward again starts it only near the end.
+        assert!(!feed_follows(false, px(-24.0), px(-100.0), max));
+        assert!(feed_follows(false, px(-24.0), px(-950.0), max));
     }
 
     #[test]
