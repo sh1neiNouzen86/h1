@@ -148,11 +148,7 @@ fn tries_in(detail: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Summarise events and versions as Markdown: one section per unit, then
-/// a `Not finished` section listing every unit that did not end done,
-/// with its reason, ready to paste into a new plan's briefs. `filter`
-/// works as it does for `h1 history`: an empty unit keeps everything.
-/// Deterministic: same records, same text.
+/// What the records say about each unit, in the order first seen.
 fn collect(events: &[Event], versions: &[Version], filter: &Who) -> Vec<Unit> {
     let wanted = |unit: &str| filter.unit.is_empty() || filter.unit == unit;
     let mut units: BTreeMap<String, Unit> = BTreeMap::new();
@@ -295,6 +291,11 @@ fn collect(events: &[Event], versions: &[Version], filter: &Who) -> Vec<Unit> {
     units
 }
 
+/// Summarise events and versions as Markdown: one section per unit, then
+/// a `Not finished` section listing every unit that did not end done,
+/// with its reason, ready to paste into a new plan's briefs. `filter`
+/// works as it does for `h1 history`: an empty unit keeps everything.
+/// Deterministic: same records, same text.
 pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
     let units = collect(events, versions, filter);
     let mut lines: Vec<String> = vec!["# Recap".into(), String::new()];
