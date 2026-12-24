@@ -307,8 +307,9 @@ struct Tile {
 /// A straight piece of a plan's line: from, to, dashed.
 type Link = ((f32, f32), (f32, f32), bool);
 
-/// One run's box, everything inside placed from its corner.
-#[derive(Clone)]
+/// One run's box, everything inside placed from its corner. Held in an
+/// `Rc` so a press and each repaint share it instead of copying every
+/// node and tile.
 struct Front {
     scope: String,
     size: (f32, f32),
@@ -609,7 +610,7 @@ struct Drag {
 pub struct All {
     focus: FocusHandle,
     lives: Vec<Live>,
-    fronts: Vec<Front>,
+    fronts: Vec<Rc<Front>>,
     places: HashMap<String, (f32, f32)>,
     moved: HashSet<String>,
     look: Look,
@@ -761,7 +762,7 @@ impl All {
         self.fronts = self
             .lives
             .iter()
-            .map(|l| front(l, self.terminals, self.cell))
+            .map(|l| Rc::new(front(l, self.terminals, self.cell)))
             .collect();
         let scopes: HashSet<&str> = self.fronts.iter().map(|f| f.scope.as_str()).collect();
         self.places
@@ -776,7 +777,7 @@ impl All {
                 (x, y, f.size.0, f.size.1)
             })
             .collect();
-        let free: Vec<&Front> = self
+        let free: Vec<_> = self
             .fronts
             .iter()
             .filter(|f| !self.moved.contains(&f.scope))
@@ -901,7 +902,7 @@ impl All {
                     tile.size.0,
                     tile.size.1,
                 ));
-                grabbed = Some(front.scope);
+                grabbed = Some(front.scope.clone());
             }
             Hit::Node(i, n) => {
                 let front = self.fronts[i].clone();
@@ -916,7 +917,7 @@ impl All {
                     None => self.info = format!("{}\n{}", node.title, node.small),
                 }
                 rect = Some((origin.0 + node.at.0, origin.1 + node.at.1, NODE.0, NODE.1));
-                grabbed = Some(front.scope);
+                grabbed = Some(front.scope.clone());
             }
             Hit::Front(i) => {
                 let front = &self.fronts[i];
@@ -1121,7 +1122,7 @@ impl All {
     fn board(&self, cx: &mut Context<Self>) -> AnyElement {
         let (z, offset, look, cell) = (self.zoom, self.offset, self.look, self.cell);
         let at = self.canvas_at.clone();
-        let fronts: Vec<(Front, (f32, f32))> = self
+        let fronts: Vec<(Rc<Front>, (f32, f32))> = self
             .fronts
             .iter()
             .map(|f| (f.clone(), self.place(f)))
@@ -1424,7 +1425,7 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
     b: Bounds<Pixels>,
-    fronts: &[(Front, (f32, f32))],
+    fronts: &[(Rc<Front>, (f32, f32))],
     target: Option<&Unit>,
     z: f32,
     offset: (f32, f32),
