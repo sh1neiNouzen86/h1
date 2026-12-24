@@ -139,9 +139,44 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 fn quoted(text: &str) -> Option<String> {
-    let start = text.find('"')? + 1;
-    let end = text[start..].find('"')? + start;
-    Some(text[start..end].to_owned())
+    // The bp string styles: double-quoted with escapes, backtick raw.
+    let quote = text.chars().next()?;
+    let rest = &text[quote.len_utf8()..];
+    if quote == '`' {
+        let end = rest.find('`')?;
+        return Some(rest[..end].to_owned());
+    }
+    if quote != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    loop {
+        match chars.next()? {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                escaped @ ('"' | '\\') => out.push(escaped),
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+}
+
+fn keyword<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(word)?;
+    // bp idents continue with alphanumerics and `_-.`, so `observerx`,
+    // `question-1` and `decide.more` are other words entirely.
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return None;
+    }
+    Some(rest.trim_start())
 }
 
 fn next_lines(text: &str) -> Vec<(usize, String)> {
@@ -155,29 +190,144 @@ fn next_lines(text: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
+fn skip_quoted(text: &str) -> usize {
+    let quote = text.chars().next().unwrap();
+    let mut chars = text.char_indices();
+    chars.next();
+    while let Some((at, c)) = chars.next() {
+        if quote == '"' && c == '\\' {
+            chars.next();
+        } else if c == quote {
+            return at + c.len_utf8();
+        }
+    }
+    text.len()
+}
+
+fn starts_block(line: &str) -> bool {
+    let mut at = 0;
+    while at < line.len() {
+        let rest = &line[at..];
+        let first = rest.chars().next().unwrap();
+        if first == '"' || first == '`' {
+            at += skip_quoted(rest);
+        } else if first == '=' {
+            return false;
+        } else if first == '{' {
+            return true;
+        } else {
+            at += first.len_utf8();
+        }
+    }
+    false
+}
+
+fn closes_block(segment: &str) -> bool {
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < segment.len() {
+        let rest = &segment[at..];
+        let first = rest.chars().next().unwrap();
+        if first == '"' || first == '`' {
+            at += skip_quoted(rest);
+            continue;
+        }
+        match first {
+            '{' => depth += 1,
+            '}' if depth == 0 => return true,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        at += first.len_utf8();
+    }
+    false
+}
+
+fn observer_attrs(segment: &str, observer: &mut Observer) {
+    let mut at = 0;
+    while at < segment.len() {
+        let rest = &segment[at..];
+        let first = rest.chars().next().unwrap();
+        if first == '"' || first == '`' {
+            at += skip_quoted(rest);
+            continue;
+        }
+        if first.is_alphabetic() || first == '_' {
+            let mut advance = None;
+            for word in ["question", "validate", "rounds"] {
+                if let Some(after) = keyword(rest, word) {
+                    if let Some(value) = after.strip_prefix('=') {
+                        let value = value.trim_start();
+                        match word {
+                            "rounds" => {
+                                let token: String = value
+                                    .chars()
+                                    .take_while(|c| c.is_ascii_digit() || matches!(c, '_' | '-'))
+                                    .filter(|c| *c != '_')
+                                    .collect();
+                                observer.rounds = token.parse().unwrap_or(1);
+                            }
+                            _ if value.starts_with('"') || value.starts_with('`') => {
+                                if word == "question" {
+                                    observer.question = quoted(value);
+                                } else {
+                                    observer.validate = quoted(value);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    advance = Some(word.len());
+                    break;
+                }
+            }
+            at += advance.unwrap_or_else(|| {
+                rest.chars()
+                    .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    .map(char::len_utf8)
+                    .sum()
+            });
+            continue;
+        }
+        at += first.len_utf8();
+    }
+}
+
 fn observer_from_next(lines: &[(usize, String)]) -> Option<Observer> {
-    let start = lines.iter().position(|(_, l)| l.starts_with("observer"))?;
+    let start = lines
+        .iter()
+        .position(|(_, l)| keyword(l, "observer").is_some())?;
     let mut observer = Observer {
         question: None,
         validate: None,
         rounds: 1,
         next: true,
     };
-    for (_, line) in &lines[start + 1..] {
-        if line.starts_with('}') {
+    let after = keyword(&lines[start].1, "observer").unwrap();
+    if let Some(open) = after.find('{') {
+        let segment = &after[open + 1..];
+        observer_attrs(segment, &mut observer);
+        if closes_block(segment) {
+            return Some(observer);
+        }
+    }
+    let mut previous = lines[start].0;
+    for (line_no, line) in &lines[start + 1..] {
+        // An unclosed observer ends where its `# next:` lines stop being
+        // consecutive, or where a later block begins; attrs past either
+        // point belong to that later block, not to this observer.
+        if *line_no != previous + 1
+            || line.starts_with('}')
+            || keyword(line, "decide").is_some()
+            || keyword(line, "queue").is_some()
+            || starts_block(line)
+        {
             break;
         }
-        if line.starts_with("question") {
-            observer.question = quoted(line);
-        } else if line.starts_with("validate") {
-            observer.validate = quoted(line);
-        } else if line.starts_with("rounds") {
-            observer.rounds = line
-                .split('=')
-                .nth(1)
-                .and_then(|v| v.split_whitespace().next())
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(1);
+        previous = *line_no;
+        observer_attrs(line, &mut observer);
+        if closes_block(line) {
+            break;
         }
     }
     Some(observer)
@@ -208,15 +358,14 @@ fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
                 if *line_no <= block.line || *line_no >= end {
                     continue;
                 }
-                if line.starts_with("decide") {
+                if keyword(line, "decide").is_some() {
                     prod.decide = true;
                     prod.decide_next = true;
-                } else if line.starts_with("queue") {
-                    prod.queue = line
-                        .split('=')
-                        .nth(1)
+                } else if let Some(rest) = keyword(line, "queue") {
+                    prod.queue = rest
+                        .strip_prefix('=')
                         .and_then(|v| v.split_whitespace().next())
-                        .and_then(|v| v.parse().ok());
+                        .and_then(|v| v.trim_end_matches('}').parse().ok());
                     prod.queue_next = prod.queue.is_some();
                 }
             }
@@ -547,6 +696,42 @@ production "fusion_core" {
         assert_eq!(labelled.len(), 1);
         assert_eq!(labelled[0].label.as_deref(), Some("at most 3 rounds"));
         assert!(labelled[0].dashed);
+    }
+
+    #[test]
+    fn next_keywords_do_not_match_longer_words() {
+        let text = "production \"a\" { units = 1\n# next: decidedly { }\n# next: queueing = 5\n}\n# next: observerx {\n# next:   question = \"no?\"\n# next: }";
+        let graph = graph(text).unwrap();
+        assert!(graph.nodes.iter().all(|n| n.id != "observer"));
+        assert_eq!(node(&graph, "a").lines.len(), 1);
+        let observer = observer_from_next(&next_lines(
+            "# next: observer {\n# next:   questionx = \"no?\"\n# next:   validate-1 = \"no\"\n# next:   rounds.more = 9\n# next:   question = `met?` rounds = 2\n# next: }",
+        ))
+        .unwrap();
+        assert_eq!(observer.question.as_deref(), Some("met?"));
+        assert_eq!(observer.validate, None);
+        assert_eq!(observer.rounds, 2);
+    }
+
+    #[test]
+    fn unclosed_next_observer_stops_at_later_blocks() {
+        let separated = observer_from_next(&next_lines(
+            "# next: observer {\n# next:   question = \"early?\"\nproduction \"b\" { units = 1\n# next:   question = \"late?\"\n}",
+        ))
+        .unwrap();
+        assert_eq!(separated.question.as_deref(), Some("early?"));
+        let adjacent = observer_from_next(&next_lines(
+            "# next: observer { question = \"early?\"\n# next: production \"b\" {\n# next:   question = \"late?\" rounds = 9\n# next: }",
+        ))
+        .unwrap();
+        assert_eq!(adjacent.question.as_deref(), Some("early?"));
+        assert_eq!(adjacent.rounds, 1);
+        let inline = observer_from_next(&next_lines(
+            "# next: observer { question = \"done?\" rounds = 4 }\n# next: question = \"late?\"",
+        ))
+        .unwrap();
+        assert_eq!(inline.question.as_deref(), Some("done?"));
+        assert_eq!(inline.rounds, 4);
     }
 
     #[test]
