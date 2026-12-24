@@ -38,7 +38,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 down                    # stop everything in this scope
     h1 log [UNIT]              # versions snapshotted from this scope
     h1 diff A B                # what changed between two versions
-    h1 restore ID [-- PATH...]  # bring paths back from a version
+    h1 restore ID [--exact | -- PATH...]  # bring paths back from a version
     h1 fork ID DIR | forks     # write a version out as an alternative
 
     h1 secret init             # make the store; gpg asks you for a passphrase
@@ -338,7 +338,10 @@ versions. pi units keep that and their brief in the system prompt.
 H1 snapshots the scope into a private git repository in its state folder,
 separate from any repository of yours. A version is taken when a pi unit
 finishes a turn, and again when a unit ends, done or lost. If nothing
-changed since the last version, no commit is made. Snapshots run on one
+changed since the last version, no commit is made, but the action is
+still linked to the version holding that state: its event reads
+`<id> <why> (in this version)` and is not indexed again. An unchanged
+`start` or `end` snapshot stays silent. Snapshots run on one
 writer thread, never on the daemon's loop, and `h1 down` waits for the
 queue to drain. A file holding a known secret value is left out.
 
@@ -348,8 +351,13 @@ secret values masked. A replacement unit's brief carries what its
 predecessor changed, as a diff capped at 4000 characters.
 
 `h1 log [UNIT]` lists versions newest first, `h1 diff A B` shows what
-changed between two, `h1 restore` brings paths back, and `h1 fork` writes
-a version into a new folder as an alternative (`h1 forks` lists them).
+changed between two, and `h1 fork` writes a version into a new folder
+as an alternative (`h1 forks` lists them). `h1 restore ID` brings the
+whole scope back and leaves newer files in place, listing them;
+`h1 restore ID --exact` also removes the files added since that
+version that the printed "before restore" version holds, printing each
+one, so restoring that version brings them back. `--exact` cannot be
+combined with named paths (`h1 restore ID -- PATH...`).
 
 ## Secrets
 
