@@ -65,12 +65,16 @@ pub struct Fork {
     pub latest: VersionId,
 }
 
-/// A version the writer made that was not there before.
+/// A snapshot the writer took: a new version, or an action whose state
+/// an existing version already holds.
 #[derive(Debug, Clone)]
 pub struct Made {
     pub who: Who,
     pub id: VersionId,
-    /// The action and the files it changed.
+    /// False when nothing changed and `id` is the version already
+    /// holding this state.
+    pub new: bool,
+    /// The action and, for a new version, the files it changed.
     pub why: String,
     /// What changed since the parent, capped and masked. None for a
     /// chain's first version, which is the whole tree.
@@ -868,8 +872,10 @@ impl Writer {
         Writer::start_with(store, |_| {})
     }
 
-    /// `made` hears of every new version, on the writer's thread. It must
-    /// not block: the daemon can be waiting for this thread in `flush`.
+    /// `made` hears of every snapshot asked for, new version or not, on
+    /// the writer's thread. It must not block: the daemon can be waiting
+    /// for this thread in `flush`. A `start` or `end` snapshot that
+    /// changed nothing is the one exception: it stays silent.
     pub fn start_with(store: Arc<GitVersions>, made: impl Fn(Made) + Send + 'static) -> Writer {
         let kept = Arc::clone(&store);
         let (tx, rx) = mpsc::channel::<Job>();
@@ -878,18 +884,31 @@ impl Writer {
                 match job {
                     Job::Snapshot(who, paths, why, reply) => {
                         let taken = store.take(&who, paths, &why);
-                        if let Ok(Taken {
-                            id,
-                            new: Some((why, parent)),
-                        }) = &taken
-                        {
-                            let diff = parent.as_ref().and_then(|p| store.diff(p, id).ok());
-                            made(Made {
-                                who: who.clone(),
-                                id: id.clone(),
-                                why: why.clone(),
-                                diff: diff.map(|d| d.chars().take(4000).collect()),
-                            });
+                        if let Ok(taken) = &taken {
+                            let said: String = why
+                                .lines()
+                                .next()
+                                .unwrap_or("snapshot")
+                                .chars()
+                                .take(120)
+                                .collect();
+                            let (why, diff, new) = match &taken.new {
+                                Some((why, parent)) => (
+                                    why.clone(),
+                                    parent.as_ref().and_then(|p| store.diff(p, &taken.id).ok()),
+                                    true,
+                                ),
+                                None => (mask(&said, &store.secrets), None, false),
+                            };
+                            if new || (said != "start" && said != "end") {
+                                made(Made {
+                                    who: who.clone(),
+                                    id: taken.id.clone(),
+                                    new,
+                                    why,
+                                    diff: diff.map(|d| d.chars().take(4000).collect()),
+                                });
+                            }
                         }
                         if let Some(reply) = reply {
                             let _ = reply.send(taken.map(|t| t.id));

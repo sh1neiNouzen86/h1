@@ -77,7 +77,7 @@ fn a_fork_goes_its_own_way() {
 }
 
 #[test]
-fn each_new_version_is_told_with_its_action_and_files() {
+fn each_snapshot_is_told_with_its_action_and_files() {
     let dir = folder("made");
     let (store, scope) = open(&dir);
     let (tell, made) = mpsc::channel::<Made>();
@@ -92,18 +92,32 @@ fn each_new_version_is_told_with_its_action_and_files() {
     writer
         .snapshot_wait(Who::new("u", 1), Paths::All, "tool edit")
         .unwrap();
-    // An action that changed nothing makes no version.
+    // An action that changed nothing makes no version, but is still
+    // told, against the version that already holds its state.
     writer
         .snapshot_wait(Who::new("u", 1), Paths::All, "tool bash")
+        .unwrap();
+    // Start and end snapshots that changed nothing stay silent.
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "start")
+        .unwrap();
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "end")
         .unwrap();
     writer.flush();
 
     let got: Vec<Made> = made.try_iter().collect();
-    assert_eq!(got.len(), 2);
+    assert_eq!(got.len(), 3);
     assert_eq!(got[0].why, "start");
+    assert!(got[0].new);
     assert!(got[0].diff.is_none());
     assert_eq!(got[1].why, "tool edit: a.txt");
+    assert!(got[1].new);
     assert!(got[1].diff.as_deref().unwrap().contains("+two"));
+    assert_eq!(got[2].why, "tool bash");
+    assert!(!got[2].new);
+    assert_eq!(got[2].id, got[1].id);
+    assert!(got[2].diff.is_none());
 }
 
 #[test]
