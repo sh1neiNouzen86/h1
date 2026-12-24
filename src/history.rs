@@ -48,7 +48,8 @@ fn wanted(filter: &Who, unit: &str, attempt: Option<u32>) -> bool {
 /// `filter` works as it does for `h1 log`: an empty unit keeps everything,
 /// attempt 0 keeps every attempt. Token counts are noise and are skipped;
 /// version events are skipped too, because the version itself is listed
-/// from the store, once, even when its event has aged out of the ring.
+/// from the store, once, even when its event has aged out of the ring. Those
+/// marked "(in this version)" name a further action and are kept.
 pub fn merge(events: &[Event], versions: &[Version], filter: &Who) -> Vec<Entry> {
     // (at_ms, rank, order, text): at one instant, events come before the
     // version they led to; versions keep the store's order reversed, so a
@@ -57,7 +58,10 @@ pub fn merge(events: &[Event], versions: &[Version], filter: &Who) -> Vec<Entry>
     let mut events: Vec<&Event> = events.iter().collect();
     events.sort_by_key(|e| e.seq);
     for (order, event) in events.into_iter().enumerate() {
-        if event.kind == "tokens" || event.kind == "version" {
+        // An action that changed nothing has no version of its own: its
+        // event is the only record, so it stays.
+        let listed_below = event.kind == "version" && !event.detail.ends_with("(in this version)");
+        if event.kind == "tokens" || listed_below {
             continue;
         }
         if !wanted(filter, &event.pane, None) {
@@ -152,6 +156,21 @@ mod tests {
                 "spawned u pi",
                 "version 000011112222 u/1 start",
                 "version abcdef012345 u/1 tool edit: a.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_action_without_its_own_version_is_kept() {
+        let detail = "abcdef012345 tool read (in this version)";
+        let events = [event(1, 2_000, "version", "u", detail)];
+        let versions = [version("abcdef0123456789", "u", 1, "tool edit: a.txt", 1)];
+        let entries = merge(&events, &versions, &Who::new("", 0));
+        assert_eq!(
+            texts(&entries),
+            [
+                "version abcdef012345 u/1 tool edit: a.txt",
+                "version u abcdef012345 tool read (in this version)",
             ]
         );
     }
