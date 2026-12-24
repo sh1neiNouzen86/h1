@@ -207,6 +207,9 @@ impl Recall {
     }
 
     pub fn index(&self, unit: &str, text: &str, secrets: &[String]) -> Result<usize, String> {
+        if unit.contains(['\n', '\r']) {
+            return Err("unit label has a newline".into());
+        }
         let mut clean = text.to_owned();
         for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
             clean = clean.replace(secret.as_str(), "<secret>");
@@ -304,7 +307,10 @@ impl Recall {
             let first = blob.split(|&b| b == b'\n').next().unwrap_or_default();
             let line = std::str::from_utf8(first).unwrap_or_default();
             let rest = line.strip_prefix("unit ").unwrap_or_default();
-            let unit = rest.split_whitespace().next().ok_or("blob has no unit")?;
+            let unit = rest.trim_end();
+            if unit.is_empty() {
+                return Err("blob has no unit".into());
+            }
             out.push(Found {
                 unit: unit.to_owned(),
                 score: hit.score,
@@ -435,6 +441,16 @@ mod tests {
         let found = recall.find("anything", 10).unwrap();
         assert_eq!(found.len(), 1, "stale passages still findable: {found:?}");
         assert!(found[0].text.contains("fresh"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn find_returns_the_whole_label() {
+        let (recall, dir) = open_recall("label", None);
+        recall.index("my unit.1@abc", "some text", &[]).unwrap();
+        let found = recall.find("anything", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].unit, "my unit.1@abc");
         let _ = fs::remove_dir_all(dir);
     }
 }
