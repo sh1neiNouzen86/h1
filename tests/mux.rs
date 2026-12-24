@@ -148,6 +148,12 @@ fn a_low_file_limit_does_not_cap_the_terminals() {
         .env("H1", env!("CARGO_BIN_EXE_h1"))
         .env("H1_HOME", dir.join("home"))
         .env("H1_SCOPE", &dir)
+        // Not a unit: inherited unit credentials would send these
+        // commands to the real daemon, which refuses them.
+        .env_remove("H1_UNIT")
+        .env_remove("H1_UNIT_TOKEN")
+        .env_remove("H1_UNIT_URL")
+        .env_remove("H1_UNIT_DIR")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
