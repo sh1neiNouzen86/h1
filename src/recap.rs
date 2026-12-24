@@ -103,8 +103,14 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
         });
         entry.first_ms = entry.first_ms.min(at_ms);
     };
+    // Only a unit's own life, or a version from one of its attempts, makes
+    // it a unit: houses, services and the search index name panes too.
     for event in events {
-        if !event.pane.is_empty() && wanted(&event.pane) {
+        let lifecycle = matches!(
+            event.kind.as_str(),
+            "spawned" | "done" | "failed" | "kia" | "owner" | "unknown"
+        );
+        if lifecycle && !event.pane.is_empty() && wanted(&event.pane) {
             unit(
                 &mut units,
                 &event.pane,
@@ -113,7 +119,7 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
         }
     }
     for version in versions {
-        if wanted(&version.who.unit) {
+        if version.who.attempt > 0 && wanted(&version.who.unit) {
             unit(
                 &mut units,
                 &version.who.unit,
@@ -170,7 +176,7 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
                     detail
                 };
             }
-            "tokens" | "version" => {}
+            "tokens" | "version" | "indexed" => {}
             kind => {
                 if unit.ending == Ending::Unknown {
                     unit.ending = Ending::Going;
@@ -260,6 +266,27 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_panes_are_not_units() {
+        let at = |seq, kind: &str, pane: &str| Event {
+            seq,
+            at_ms: seq * 1000,
+            kind: kind.into(),
+            pane: pane.into(),
+            detail: String::new(),
+        };
+        let events = [
+            at(1, "spawned", "u"),
+            at(2, "done", "u"),
+            at(3, "indexed", "u.1@abc"),
+            at(4, "house", "muse"),
+        ];
+        let text = recap(&events, &[], &Who::new("", 0));
+        assert!(text.contains("## u\n"), "{text}");
+        assert!(!text.contains("muse") && !text.contains("u.1"), "{text}");
+        assert!(text.contains("Every unit finished done."), "{text}");
+    }
     use crate::versions::VersionId;
 
     fn event(seq: u64, kind: &str, pane: &str, detail: &str) -> Event {
