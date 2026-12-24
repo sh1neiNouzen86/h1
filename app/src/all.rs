@@ -1898,7 +1898,132 @@ impl Render for All {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, key_bytes, short};
+    use super::{Live, cells, front, key_bytes, pack, shelve, short};
+    use crate::daemon::Pane;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn pane(id: u64, name: &str, exit: Option<i64>, cols: usize, rows: usize, used: (usize, usize)) -> Pane {
+        Pane {
+            id,
+            name: name.to_owned(),
+            cols,
+            rows,
+            exit,
+            note: String::new(),
+            rev: 1,
+            quiet: 3,
+            age: 60,
+            pid: 42,
+            command: "/usr/bin/pi".to_owned(),
+            screen: Arc::new(Vec::new()),
+            used,
+        }
+    }
+
+    #[test]
+    fn shelve_wraps_and_keeps_an_oversize_first_box() {
+        assert_eq!(shelve(&[], 100.0), (Vec::new(), (0.0, 0.0)));
+        assert_eq!(
+            shelve(&[(100.0, 10.0), (100.0, 20.0), (50.0, 5.0)], 228.0),
+            (vec![(0.0, 0.0), (128.0, 0.0), (0.0, 48.0)], (228.0, 53.0))
+        );
+        assert_eq!(
+            shelve(&[(300.0, 10.0), (10.0, 10.0)], 100.0),
+            (vec![(0.0, 0.0), (0.0, 38.0)], (300.0, 48.0))
+        );
+    }
+
+    #[test]
+    fn pack_picks_the_arrangement_that_fills_the_view() {
+        let boxes = [(100.0, 100.0); 4];
+        assert_eq!(pack(&[], (16.0, 9.0)), (Vec::new(), (0.0, 0.0)));
+        assert_eq!(
+            pack(&boxes, (228.0, 228.0)),
+            (
+                vec![(0.0, 0.0), (128.0, 0.0), (0.0, 128.0), (128.0, 128.0)],
+                (228.0, 228.0)
+            )
+        );
+        assert_eq!(
+            pack(&boxes, (484.0, 100.0)),
+            (
+                vec![(0.0, 0.0), (128.0, 0.0), (256.0, 0.0), (384.0, 0.0)],
+                (484.0, 100.0)
+            )
+        );
+    }
+
+    #[test]
+    fn front_places_a_made_up_run_by_index() {
+        let live = Live {
+            scope: "/tmp/demo".to_owned(),
+            panes: vec![
+                pane(1, "a1", None, 80, 24, (40, 10)),
+                pane(2, "b1", Some(0), 0, 0, (0, 0)),
+            ],
+            run: json!({
+                "file": "/plans/plan.bp",
+                "milestone": {"round": 2},
+                "productions": [
+                    {"name": "alpha", "kind": "agent", "after": []},
+                    {"name": "beta", "kind": "agent", "after": ["alpha"], "decide": true},
+                    {"name": "beta", "kind": "agent", "after": ["beta"]},
+                    {"name": "gamma", "kind": "agent", "after": ["gamma"]},
+                    {"name": "db", "kind": "service", "after": []}
+                ],
+                "units": [
+                    {"name": "a1", "production": "alpha", "state": "running", "pane": 1, "doing": "working", "tokens": 1500},
+                    {"name": "b1", "production": "beta", "state": "done", "pane": 2}
+                ]
+            }),
+            events: Vec::new(),
+            feed: Vec::new(),
+            theme: json!(null),
+        };
+        let made = front(&live, true, 7.0);
+        assert_eq!(made.scope, "/tmp/demo");
+        assert_eq!(made.title, "demo · plan.bp");
+        assert_eq!(made.tag, "Run · round 2");
+        assert_eq!(made.counts, "1 running · 1 done · 1 live terminal");
+        assert_eq!(made.size, (532.0, 660.0));
+        let titles: Vec<&str> = made.nodes.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["alpha", "beta", "beta", "gamma"]);
+        let places: Vec<(f32, f32)> = made.nodes.iter().map(|n| n.at).collect();
+        assert_eq!(places, [(16.0, 62.0), (141.0, 212.0), (141.0, 362.0), (266.0, 62.0)]);
+        let small: Vec<&str> = made.nodes.iter().map(|n| n.small.as_str()).collect();
+        assert_eq!(small, ["1 running", "1 done", "1 done", "not started"]);
+        assert_eq!(made.nodes[0].chips, [("a1".to_owned(), "running".to_owned())]);
+        assert_eq!(made.links.len(), 9);
+        assert_eq!(made.links.iter().filter(|link| link.2).count(), 3);
+        assert_eq!(made.tiles.len(), 1);
+        let tile = &made.tiles[0];
+        assert_eq!(tile.at, (16.0, 482.0));
+        assert_eq!(tile.size, (292.0, 162.0));
+        assert_eq!((tile.cols, tile.rows), (40, 10));
+        assert_eq!(tile.class, "running");
+        assert_eq!(tile.label, "working · 2k");
+        assert_eq!(tile.house, "pi");
+        assert!(front(&live, false, 7.0).tiles.is_empty());
+
+        let bare = Live {
+            scope: "/tmp/empty".to_owned(),
+            panes: vec![pane(3, "old", Some(0), 0, 0, (0, 0))],
+            run: json!(null),
+            events: Vec::new(),
+            feed: Vec::new(),
+            theme: json!(null),
+        };
+        let made = front(&bare, true, 7.0);
+        assert_eq!(made.tag, "Terminals");
+        assert_eq!(made.counts, "0 live terminals");
+        assert_eq!(made.size, (292.0, 123.0));
+        assert!(made.nodes.is_empty());
+        assert_eq!(made.tiles.len(), 1);
+        assert_eq!((made.tiles[0].cols, made.tiles[0].rows), (1, 1));
+        assert_eq!(made.tiles[0].size, (19.0, 45.0));
+        assert_eq!(made.tiles[0].at, (16.0, 62.0));
+    }
 
     #[test]
     fn wide_and_combining_characters_count_by_cells() {
