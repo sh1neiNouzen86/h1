@@ -77,12 +77,11 @@ pub fn passages(text: &str) -> Vec<(usize, usize)> {
     while start < text.len() {
         let mut end = (start + 1600).min(text.len());
         if end < text.len() {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
             if let Some(i) = text[start..end].rfind('\n').filter(|&i| i > 800) {
                 end = start + i + 1;
-            } else {
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
             }
         }
         if !text[start..end].trim().is_empty() {
@@ -326,4 +325,21 @@ fn run(command: &mut Command, stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passages_never_cut_a_character() {
+        let text = "\u{20ac}".repeat(1000);
+        let parts = passages(&text);
+        assert!(!parts.is_empty());
+        for (start, len) in parts {
+            assert!(text.is_char_boundary(start));
+            assert!(text.is_char_boundary(start + len));
+            assert!(!text[start..start + len].is_empty());
+        }
+    }
 }
