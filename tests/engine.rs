@@ -143,6 +143,7 @@ fn ladder_takes_the_next_house_with_room() {
         slots,
         busy: 0,
         down_until: None,
+        failures: 0,
         ready: true,
     };
     let mut houses = Houses(vec![slot("a", 1), slot("b", 1)]);
@@ -1186,6 +1187,7 @@ fn why_waiting_names_the_blocking_house() {
         slots: 1,
         busy,
         down_until,
+        failures: 0,
         ready,
     };
     let ladder = vec!["a".to_string(), "b".to_string()];

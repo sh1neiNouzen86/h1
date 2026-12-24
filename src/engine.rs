@@ -176,6 +176,8 @@ pub struct Slot {
     pub busy: u32,
     /// Rested until then.
     pub down_until: Option<Instant>,
+    /// Provider failures in a row; a win or five good minutes clears it.
+    pub failures: u32,
     /// Passed its probe; houses without a probe are always ready.
     pub ready: bool,
 }
@@ -245,6 +247,256 @@ impl Houses {
     pub fn rest(&mut self, name: &str, until: Instant) {
         if let Some(h) = self.get(name) {
             h.down_until = Some(until);
+        }
+    }
+
+    /// Count one more provider failure in a row and rest the house.
+    /// Returns how long it rests.
+    pub fn fail(
+        &mut self,
+        name: &str,
+        cooldown: Duration,
+        reset: Option<Duration>,
+        now: Instant,
+    ) -> Option<Duration> {
+        let h = self.get(name)?;
+        h.failures = h.failures.saturating_add(1);
+        let rest = rest_length(h.failures, cooldown, reset);
+        h.down_until = Some(now + rest);
+        Some(rest)
+    }
+
+    /// The house ran well: the row of failures ends.
+    pub fn clear_failures(&mut self, name: &str) {
+        if let Some(h) = self.get(name) {
+            h.failures = 0;
+        }
+    }
+}
+
+/// How long a house rests after a provider failure. A named reset rests
+/// until a minute past it; otherwise the cooldown doubles for each failure
+/// in a row, at most an hour. No single rest is over two hours: after it,
+/// try again, so an overnight run outwaits any limit.
+pub fn rest_length(failures: u32, cooldown: Duration, reset: Option<Duration>) -> Duration {
+    const HOUR: Duration = Duration::from_secs(3600);
+    if let Some(reset) = reset {
+        return reset.saturating_add(Duration::from_secs(60)).min(2 * HOUR);
+    }
+    let doublings = failures.saturating_sub(1).min(20);
+    cooldown.saturating_mul(1u32 << doublings).min(HOUR)
+}
+
+#[cfg(test)]
+mod rest_length_tests {
+    use super::rest_length;
+    use std::time::Duration;
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn reset_rests_a_minute_past_it_capped_at_two_hours() {
+        assert_eq!(rest_length(1, secs(120), Some(secs(7800))), secs(7200));
+        assert_eq!(rest_length(3, secs(120), Some(secs(2100))), secs(2160));
+        assert_eq!(rest_length(1, secs(120), Some(secs(90))), secs(150));
+    }
+
+    #[test]
+    fn cooldown_doubles_per_failure_capped_at_an_hour() {
+        assert_eq!(rest_length(1, secs(120), None), secs(120));
+        assert_eq!(rest_length(2, secs(120), None), secs(240));
+        assert_eq!(rest_length(3, secs(120), None), secs(480));
+        assert_eq!(rest_length(6, secs(120), None), secs(3600));
+        assert_eq!(rest_length(99, secs(120), None), secs(3600));
+        assert_eq!(rest_length(1, secs(7200), None), secs(3600));
+    }
+}
+
+/// How long the screen says to wait for a provider limit to reset.
+/// `now_local_secs_of_day` is local wall-clock time, for reset clock times.
+pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
+    let text = screen.to_ascii_lowercase();
+    let mut best: Option<(usize, Duration)> = None;
+    for trigger in [
+        "resets in",
+        "reset in",
+        "try again in",
+        "try again after",
+        "retry after",
+        "retry in",
+    ] {
+        for (at, _) in text.match_indices(trigger) {
+            if let Some(wait) = parse_reset_duration(&text[at + trigger.len()..])
+                && best.is_none_or(|(seen_at, _)| at < seen_at)
+            {
+                best = Some((at, wait));
+            }
+        }
+    }
+    for trigger in ["resets", "reset"] {
+        for (at, _) in text.match_indices(trigger) {
+            if let Some(wait) =
+                parse_reset_clock(&text[at + trigger.len()..], now_local_secs_of_day)
+                && best.is_none_or(|(seen_at, _)| at < seen_at)
+            {
+                best = Some((at, wait));
+            }
+        }
+    }
+    best.map(|(_, wait)| wait)
+}
+
+fn parse_reset_duration(mut rest: &str) -> Option<Duration> {
+    let mut total = 0u64;
+    let mut parts = 0;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', ':', ',']);
+        if parts > 0
+            && let Some(after) = rest.strip_prefix("and ")
+        {
+            rest = after.trim_start();
+        }
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            break;
+        }
+        let value: u64 = rest[..digits].parse().ok()?;
+        rest = rest[digits..].trim_start();
+        let letters = rest.chars().take_while(char::is_ascii_alphabetic).count();
+        let multiplier = match &rest[..letters] {
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1,
+            _ if parts == 0 => return None,
+            _ => break,
+        };
+        total = total.checked_add(value.checked_mul(multiplier)?)?;
+        parts += 1;
+        rest = &rest[letters..];
+    }
+    (parts > 0).then(|| Duration::from_secs(total))
+}
+
+fn parse_reset_clock(rest: &str, now_local_secs_of_day: u64) -> Option<Duration> {
+    let mut rest = rest.trim_start_matches([' ', '\t', ':']);
+    if let Some(after) = rest.strip_prefix("at")
+        && after.chars().next().is_none_or(|c| c.is_whitespace())
+    {
+        rest = after.trim_start();
+    }
+    let hour_digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if hour_digits == 0 || hour_digits > 2 {
+        return None;
+    }
+    let mut hour: u64 = rest[..hour_digits].parse().ok()?;
+    rest = &rest[hour_digits..];
+    let mut minute = 0;
+    if let Some(after) = rest.strip_prefix(':') {
+        let two = after.get(..2)?;
+        if !two.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        minute = two.parse::<u64>().ok()?;
+        rest = after[2..].trim_start();
+    } else {
+        // "resets 3pm": without minutes, only am or pm makes it a time.
+        rest = rest.trim_start();
+        if !rest.starts_with("am") && !rest.starts_with("pm") {
+            return None;
+        }
+    }
+    if minute > 59 {
+        return None;
+    }
+    if let Some(after) = rest.strip_prefix("am") {
+        if !(1..=12).contains(&hour)
+            || after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return None;
+        }
+        hour %= 12;
+    } else if let Some(after) = rest.strip_prefix("pm") {
+        if !(1..=12).contains(&hour)
+            || after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return None;
+        }
+        hour = hour % 12 + 12;
+    } else if hour > 23 {
+        return None;
+    }
+    let target = hour * 3600 + minute * 60;
+    let now = now_local_secs_of_day % 86_400;
+    Some(Duration::from_secs((target + 86_400 - now) % 86_400))
+}
+
+#[cfg(test)]
+mod reset_in_tests {
+    use super::reset_in;
+    use std::time::Duration;
+
+    #[test]
+    fn reads_a_clock_time_without_minutes() {
+        let noon = 12 * 3600;
+        assert_eq!(
+            reset_in("session limit · resets 3pm", noon),
+            Some(Duration::from_secs(3 * 3600))
+        );
+        assert_eq!(reset_in("resets 3 files", noon), None);
+    }
+
+    #[test]
+    fn reads_relative_reset_times() {
+        assert_eq!(
+            reset_in("Usage limit reached; resets in 2h 10m", 0),
+            Some(Duration::from_secs(7_800))
+        );
+        assert_eq!(
+            reset_in("Please try again in 35 minutes.", 0),
+            Some(Duration::from_secs(2_100))
+        );
+        assert_eq!(
+            reset_in("Rate limited: retry after 90s", 0),
+            Some(Duration::from_secs(90))
+        );
+    }
+
+    #[test]
+    fn reads_clock_reset_times_as_the_next_local_time() {
+        assert_eq!(
+            reset_in("Your limit resets 11:30am", 10 * 3600),
+            Some(Duration::from_secs(5_400))
+        );
+        assert_eq!(
+            reset_in("Your limit resets at 14:00", 13 * 3600),
+            Some(Duration::from_secs(3_600))
+        );
+        assert_eq!(
+            reset_in("Your limit resets at 14:00", 15 * 3600),
+            Some(Duration::from_secs(23 * 3600))
+        );
+    }
+
+    #[test]
+    fn ignores_text_without_a_reset_time() {
+        for screen in [
+            "resets in the morning",
+            "try again in a bit",
+            "retry after lunch",
+            "resets at 25:00",
+            "resets at 11:60",
+            "2h 10m of work remains",
+            "the limit resets eventually",
+        ] {
+            assert_eq!(reset_in(screen, 0), None, "{screen}");
         }
     }
 }
