@@ -65,12 +65,16 @@ pub struct Fork {
     pub latest: VersionId,
 }
 
-/// A version the writer made that was not there before.
+/// A snapshot the writer took: a new version, or an action whose state
+/// an existing version already holds.
 #[derive(Debug, Clone)]
 pub struct Made {
     pub who: Who,
     pub id: VersionId,
-    /// The action and the files it changed.
+    /// False when nothing changed and `id` is the version already
+    /// holding this state.
+    pub new: bool,
+    /// The action and, for a new version, the files it changed.
     pub why: String,
     /// What changed since the parent, capped and masked. None for a
     /// chain's first version, which is the whole tree.
@@ -466,6 +470,7 @@ impl GitVersions {
             }
             let rel = self.relative(Path::new(name))?;
             let dest = root.join(&rel);
+            refuse_link(root, &rel)?;
             if let Some(parent) = dest.parent() {
                 io(fs::create_dir_all(parent))?;
             }
@@ -561,6 +566,19 @@ impl GitVersions {
             .filter(|p| !p.is_empty())
             .map(|p| String::from_utf8_lossy(p).into_owned())
             .collect())
+    }
+
+    /// Restore a version exactly: bring everything it holds back, then
+    /// remove the files `before` has that it does not. Only files held by
+    /// `before` are removed, so restoring `before` brings them back.
+    /// Returns the removed paths, relative to the scope.
+    pub fn restore_exact(&self, id: &VersionId, before: &VersionId) -> Result<Vec<String>, String> {
+        let added = self.added(id, before)?;
+        self.restore(id, &[])?;
+        for path in &added {
+            self.restore(id, &[self.scope.join(path)])?;
+        }
+        Ok(added)
     }
 
     /// Keep a finished unit's transcript under a ref, secrets masked.
@@ -814,6 +832,7 @@ impl Versions for GitVersions {
                 self.write_out(&id, &self.scope.clone(), Some(std::slice::from_ref(&rel)))?;
             if written == 0 {
                 // It did not exist in that version: restoring removes it.
+                refuse_link(&self.scope, &rel)?;
                 let dest = self.scope.join(&rel);
                 if dest.is_dir() && !dest.is_symlink() {
                     return Err(format!("{} is a folder here", dest.display()));
@@ -838,6 +857,23 @@ impl Versions for GitVersions {
         let end = (at.end as usize).min(bytes.len()).max(start);
         Ok(bytes[start..end].to_vec())
     }
+}
+
+/// Refuse a path whose folders lead through a link: writing or removing
+/// there would change files somewhere else. No version holds a file under
+/// a link, so nothing a restore should bring back needs one.
+fn refuse_link(root: &Path, rel: &Path) -> Result<(), String> {
+    let mut at = root.to_path_buf();
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        at.push(part);
+        if at.is_symlink() {
+            return Err(format!(
+                "{} is a link: remove it first, or files behind it would change",
+                at.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn refuse_unit() -> Result<(), String> {
@@ -868,8 +904,10 @@ impl Writer {
         Writer::start_with(store, |_| {})
     }
 
-    /// `made` hears of every new version, on the writer's thread. It must
-    /// not block: the daemon can be waiting for this thread in `flush`.
+    /// `made` hears of every snapshot asked for, new version or not, on
+    /// the writer's thread. It must not block: the daemon can be waiting
+    /// for this thread in `flush`. A `start` or `end` snapshot that
+    /// changed nothing is the one exception: it stays silent.
     pub fn start_with(store: Arc<GitVersions>, made: impl Fn(Made) + Send + 'static) -> Writer {
         let kept = Arc::clone(&store);
         let (tx, rx) = mpsc::channel::<Job>();
@@ -878,18 +916,31 @@ impl Writer {
                 match job {
                     Job::Snapshot(who, paths, why, reply) => {
                         let taken = store.take(&who, paths, &why);
-                        if let Ok(Taken {
-                            id,
-                            new: Some((why, parent)),
-                        }) = &taken
-                        {
-                            let diff = parent.as_ref().and_then(|p| store.diff(p, id).ok());
-                            made(Made {
-                                who: who.clone(),
-                                id: id.clone(),
-                                why: why.clone(),
-                                diff: diff.map(|d| d.chars().take(4000).collect()),
-                            });
+                        if let Ok(taken) = &taken {
+                            let said: String = why
+                                .lines()
+                                .next()
+                                .unwrap_or("snapshot")
+                                .chars()
+                                .take(120)
+                                .collect();
+                            let (why, diff, new) = match &taken.new {
+                                Some((why, parent)) => (
+                                    why.clone(),
+                                    parent.as_ref().and_then(|p| store.diff(p, &taken.id).ok()),
+                                    true,
+                                ),
+                                None => (mask(&said, &store.secrets), None, false),
+                            };
+                            if new || (said != "start" && said != "end") {
+                                made(Made {
+                                    who: who.clone(),
+                                    id: taken.id.clone(),
+                                    new,
+                                    why,
+                                    diff: diff.map(|d| d.chars().take(4000).collect()),
+                                });
+                            }
                         }
                         if let Some(reply) = reply {
                             let _ = reply.send(taken.map(|t| t.id));
