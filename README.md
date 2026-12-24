@@ -274,6 +274,10 @@ jump between them. Scroll to pan, Ctrl+scroll or pinch to zoom, drag a box to
 move it (`Tidy` packs them again), double-click to zoom to one, click to type.
 On Omarchy it takes the desktop theme's colours.
 
+`h1 canvas --all` serves one read-only window over every live scope instead,
+grouped by scope, until stopped; `--print` only prints its address. It starts
+no daemon: dead scopes are skipped, and daemon tokens never reach the browser.
+
 A `h1.fronts.json` file in the scope's folder adds battlefronts, each one card
 with several objectives (the browser canvas) or `sections`, each with the agents
 that work it in turn (the desktop app). H1 only shows them; it runs nothing from

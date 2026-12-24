@@ -62,6 +62,15 @@ impl Client {
         })
     }
 
+    /// A client for a daemon record already read from disk. Looking only:
+    /// this never starts a daemon.
+    pub fn from_info(info: Info) -> Client {
+        Client {
+            info,
+            unit_token: None,
+        }
+    }
+
     /// The running daemon of this scope, if there is one.
     pub fn find(scope: &Path) -> Option<Client> {
         if let Some(client) = Client::unit(scope) {
