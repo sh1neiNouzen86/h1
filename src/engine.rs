@@ -317,7 +317,13 @@ mod rest_length_tests {
 /// How long the screen says to wait for a provider limit to reset.
 /// `now_local_secs_of_day` is local wall-clock time, for reset clock times.
 pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
-    let text = screen.to_ascii_lowercase();
+    // Wrapped terminal lines and odd spacing (newlines, NBSP, runs of
+    // spaces) must not hide a trigger phrase.
+    let text = screen
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut best: Option<(usize, Duration)> = None;
     for trigger in [
         "resets in",
@@ -605,6 +611,22 @@ mod reset_in_tests {
             Some(cap)
         );
         assert_eq!(reset_in("resets in 99999999999999999999999999", 0), None);
+    }
+
+    #[test]
+    fn reads_odd_spacing_around_trigger_words() {
+        let two_hours = Some(Duration::from_secs(7_200));
+        assert_eq!(reset_in("resets  in   2h", 0), two_hours);
+        assert_eq!(reset_in("resets in\n2h", 0), two_hours);
+        assert_eq!(reset_in("resets\u{00a0}in\u{00a0}2h", 0), two_hours);
+        assert_eq!(
+            reset_in("try again\nin 35 minutes", 0),
+            Some(Duration::from_secs(2_100))
+        );
+        assert_eq!(
+            reset_in("session limit \u{00b7} resets\n3pm", 12 * 3600),
+            Some(Duration::from_secs(3 * 3600))
+        );
     }
 
     #[test]
