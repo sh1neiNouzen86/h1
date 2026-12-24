@@ -1,0 +1,105 @@
+//! The version store end to end: versions of a made-up scope, what they are
+//! called, and getting work back from them.
+
+use h1::versions::{GitVersions, Made, Paths, VersionId, Versions, Who, Writer};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("versions-{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scope")).unwrap();
+    dir
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+fn open(dir: &Path) -> (GitVersions, PathBuf) {
+    let scope = dir.join("scope");
+    let store = GitVersions::new(&scope, &dir.join("state"), Vec::new()).unwrap();
+    (store, scope)
+}
+
+fn take(store: &GitVersions, unit: &str, why: &str) -> VersionId {
+    store.snapshot(&Who::new(unit, 1), Paths::All, why).unwrap()
+}
+
+#[test]
+fn restore_brings_back_a_file_or_all_of_them() {
+    let dir = folder("restore");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    fs::write(scope.join("b.txt"), "new\n").unwrap();
+    let after = take(&store, "u", "tool edit");
+
+    store.restore(&start, &[]).unwrap();
+    assert_eq!(read(&scope.join("a.txt")), "one\n");
+    // Restoring everything writes files back; it does not remove newer ones.
+    assert!(scope.join("b.txt").exists());
+
+    // Naming a path that the version did not have does remove it.
+    store.restore(&start, &[scope.join("b.txt")]).unwrap();
+    assert!(!scope.join("b.txt").exists());
+
+    store.restore(&after, &[]).unwrap();
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&scope.join("b.txt")), "new\n");
+}
+
+#[test]
+fn a_fork_goes_its_own_way() {
+    let dir = folder("fork");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "base\n").unwrap();
+    let base = take(&store, "u", "start");
+    let other = dir.join("other");
+    store.fork(&base, &other).unwrap();
+    assert_eq!(read(&other.join("a.txt")), "base\n");
+
+    fs::write(other.join("a.txt"), "from the fork\n").unwrap();
+    let forked = GitVersions::open_for(&other, Vec::new()).unwrap();
+    let id = take(&forked, "v", "tool edit");
+    assert_eq!(read(&scope.join("a.txt")), "base\n");
+    let log = store.log(&Who::new("v", 0)).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].parent.as_ref(), Some(&base));
+
+    // The origin can take the fork's result.
+    store.restore(&id, &[]).unwrap();
+    assert_eq!(read(&scope.join("a.txt")), "from the fork\n");
+}
+
+#[test]
+fn each_new_version_is_told_with_its_action_and_files() {
+    let dir = folder("made");
+    let (store, scope) = open(&dir);
+    let (tell, made) = mpsc::channel::<Made>();
+    let writer = Writer::start_with(Arc::new(store), move |m| {
+        let _ = tell.send(m);
+    });
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "start")
+        .unwrap();
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "tool edit")
+        .unwrap();
+    // An action that changed nothing makes no version.
+    writer
+        .snapshot_wait(Who::new("u", 1), Paths::All, "tool bash")
+        .unwrap();
+    writer.flush();
+
+    let got: Vec<Made> = made.try_iter().collect();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].why, "start");
+    assert!(got[0].diff.is_none());
+    assert_eq!(got[1].why, "tool edit: a.txt");
+    assert!(got[1].diff.as_deref().unwrap().contains("+two"));
+}

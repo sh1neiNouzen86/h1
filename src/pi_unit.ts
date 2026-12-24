@@ -10,10 +10,10 @@ export default async function (pi: any) {
   const url = process.env.H1_UNIT_URL;
   const authorization = `Bearer ${process.env.H1_UNIT_TOKEN}`;
   // Posts go one at a time, in order, and a failure never reaches a hook.
-  // Only the kinds and short texts below are sent: no message text,
-  // arguments or results.
+  // Only the kinds, tool names and short texts below are sent: no message
+  // text, arguments or results.
   let chain = Promise.resolve();
-  const post = (body: { kind: string; text?: string; tokens?: number }) => {
+  const post = (body: { kind: string; text?: string; tokens?: number; tool?: string }) => {
     if (!url) return;
     chain = chain.then(async () => {
       try {
@@ -90,7 +90,9 @@ export default async function (pi: any) {
   });
   // While a tool runs the model is silent on purpose.
   pi.on("tool_execution_start", (event: any) => post({ kind: "tool", text: String(event.toolCallId) }));
-  pi.on("tool_execution_end", (event: any) => post({ kind: "tool_done", text: String(event.toolCallId) }));
+  pi.on("tool_execution_end", (event: any) =>
+    post({ kind: "tool_done", text: String(event.toolCallId), tool: String(event.toolName) }),
+  );
   pi.on("agent_start", () => {
     post({ kind: "working" });
   });

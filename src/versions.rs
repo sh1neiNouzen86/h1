@@ -65,6 +65,37 @@ pub struct Fork {
     pub latest: VersionId,
 }
 
+/// A version the writer made that was not there before.
+#[derive(Debug, Clone)]
+pub struct Made {
+    pub who: Who,
+    pub id: VersionId,
+    /// The action and the files it changed.
+    pub why: String,
+    /// What changed since the parent, capped and masked. None for a
+    /// chain's first version, which is the whole tree.
+    pub diff: Option<String>,
+}
+
+/// `why`, then the first few names, on one line that fits.
+fn describe(why: &str, files: &[String]) -> String {
+    if files.is_empty() {
+        return why.to_owned();
+    }
+    let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
+    let more = files.len() - shown.len();
+    let tail = if more > 0 {
+        format!(" +{more} more")
+    } else {
+        String::new()
+    };
+    let text: String = format!("{why}: {}", shown.join(", "))
+        .chars()
+        .take(110)
+        .collect();
+    format!("{text}{tail}")
+}
+
 /// The only interface the rest of H1 talks to, so the engine can be swapped.
 pub trait Versions: Send + Sync {
     fn snapshot(&self, who: &Who, paths: Paths, why: &str) -> Result<VersionId, String>;
@@ -541,8 +572,14 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-impl Versions for GitVersions {
-    fn snapshot(&self, who: &Who, paths: Paths, why: &str) -> Result<VersionId, String> {
+/// A snapshot's id, and what to say about it if it is new.
+struct Taken {
+    id: VersionId,
+    new: Option<(String, Option<VersionId>)>,
+}
+
+impl GitVersions {
+    fn take(&self, who: &Who, paths: Paths, why: &str) -> Result<Taken, String> {
         let _guard = self
             .lock
             .lock()
@@ -559,6 +596,7 @@ impl Versions for GitVersions {
                         .fork_entry()
                         .map(|f| f.latest)
                         .or_else(|| self.latest(who))
+                        .map(|id| Taken { id, new: None })
                         .ok_or_else(|| "nothing to snapshot".to_string());
                 }
                 for path in list {
@@ -589,16 +627,38 @@ impl Versions for GitVersions {
                 .unwrap_or_default()
                 == tree
             {
-                return Ok(parent.clone()); // nothing changed: no commit
+                let id = parent.clone(); // nothing changed: no commit
+                return Ok(Taken { id, new: None });
             }
         }
-        let why_line: String = why
+        let said: String = why
             .lines()
             .next()
             .unwrap_or("snapshot")
             .chars()
             .take(120)
             .collect();
+        let why_line = match &parent {
+            Some(parent) => {
+                let args = [
+                    "diff-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "--no-commit-id",
+                    &parent.0,
+                    &tree,
+                ];
+                let out = self.git(&args, None, None)?;
+                let files: Vec<String> = out
+                    .split(|b| *b == 0)
+                    .filter(|p| !p.is_empty())
+                    .map(|p| String::from_utf8_lossy(p).into_owned())
+                    .collect();
+                mask(&describe(&said, &files), &self.secrets)
+            }
+            None => said,
+        };
         let message = format!(
             "{why_line}\n\nH1-Who: {}/{}\nH1-Why: {why_line}",
             who.unit, who.attempt
@@ -630,7 +690,16 @@ impl Versions for GitVersions {
             }
             self.save_forks(&forks)?;
         }
-        Ok(id)
+        Ok(Taken {
+            id,
+            new: Some((why_line, parent)),
+        })
+    }
+}
+
+impl Versions for GitVersions {
+    fn snapshot(&self, who: &Who, paths: Paths, why: &str) -> Result<VersionId, String> {
+        Ok(self.take(who, paths, why)?.id)
     }
     fn log(&self, filter: &Who) -> Result<Vec<Version>, String> {
         let tips = self.git_text(&["for-each-ref", "--format=%(objectname)", "refs/h1"], None)?;
@@ -773,15 +842,34 @@ enum Job {
 
 impl Writer {
     pub fn start(store: Arc<GitVersions>) -> Writer {
+        Writer::start_with(store, |_| {})
+    }
+
+    /// `made` hears of every new version, on the writer's thread. It must
+    /// not block: the daemon can be waiting for this thread in `flush`.
+    pub fn start_with(store: Arc<GitVersions>, made: impl Fn(Made) + Send + 'static) -> Writer {
         let kept = Arc::clone(&store);
         let (tx, rx) = mpsc::channel::<Job>();
         std::thread::spawn(move || {
             while let Ok(job) = rx.recv() {
                 match job {
                     Job::Snapshot(who, paths, why, reply) => {
-                        let result = store.snapshot(&who, paths, &why);
+                        let taken = store.take(&who, paths, &why);
+                        if let Ok(Taken {
+                            id,
+                            new: Some((why, parent)),
+                        }) = &taken
+                        {
+                            let diff = parent.as_ref().and_then(|p| store.diff(p, id).ok());
+                            made(Made {
+                                who: who.clone(),
+                                id: id.clone(),
+                                why: why.clone(),
+                                diff: diff.map(|d| d.chars().take(4000).collect()),
+                            });
+                        }
                         if let Some(reply) = reply {
-                            let _ = reply.send(result);
+                            let _ = reply.send(taken.map(|t| t.id));
                         }
                     }
                     Job::Transcript(who, text) => {
