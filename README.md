@@ -44,7 +44,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 history [UNIT]          # what happened, oldest first: events and versions
     h1 recap [UNIT]            # Markdown recap per unit, for the next plan
     h1 diff A B                # what changed between two versions
-    h1 restore ID [--exact] [-- PATH...]  # bring paths back from a version
+    h1 restore ID [--exact | -- PATH...]  # bring a version back; --exact drops newer files
     h1 fork ID DIR | forks     # write a version out as an alternative
 
     h1 secret init             # make the store; gpg asks you for a passphrase
@@ -80,8 +80,8 @@ holds up a unit nobody is watching. `h1 trust on` stops that: before each
 unit starts, H1 marks folders trusted in the settings of Claude Code, Codex,
 pi and agy. It is off until you turn it on.
 
-Know what it trusts: the unit's folder and repository, your home folder and
-`/`, and in pi every folder. That includes your own sessions outside H1, so a
+Know what it trusts: the unit's folder, the scope folder and their
+repositories, your home folder and `/`, and in pi every folder. That includes your own sessions outside H1, so a
 repository you clone can run its own hooks and settings without asking. Tool,
 delete and publish prompts are unchanged. `h1 trust off` puts back what was
 there; each settings file is also copied once before its first change. A
@@ -352,8 +352,10 @@ the file.
 ## The desktop app
 
 `app/` is a native (GPUI) client of the daemon: the canvas, a chat-like view of
-one agent, a details panel and settings. Pinch zooms the canvas. The panes are
-read-only renderings of each agent's pseudo-terminal output; keys and clicks
+one agent, a details panel and settings. The details panel lists the picked
+unit's versions; opening one shows what it changed and the `h1 restore`
+line to copy, which the app never runs itself. Pinch zooms the canvas. The
+panes are read-only renderings of each agent's pseudo-terminal output; keys and clicks
 never pass through into them. One chat box under the canvas and the conversation
 is the only way to write: click an agent to pick it, or write to one with `@name`.
 Chat is one group conversation of the agents whose session folders `h1.chat.json`
@@ -388,9 +390,11 @@ versions. pi units keep that and their brief in the system prompt.
 ## Versions
 
 H1 snapshots the scope into a private git repository in its state folder,
-separate from any repository of yours. A version is taken when a pi unit
-finishes a turn, and again when a unit ends, done or lost. If nothing
-changed since the last version, no commit is made, but the action is
+separate from any repository of yours. A version is taken when a unit
+starts, when a pi unit finishes a turn, after each tool action other than
+reading (pi and ACP units report those), and again when a unit ends, done
+or lost. If nothing changed since the last version, no commit is made, but
+the action is
 still linked to the version holding that state: its event reads
 `<id> <why> (in this version)` and is not indexed again. An unchanged
 `start` or `end` snapshot stays silent. Snapshots run on one
