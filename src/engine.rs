@@ -379,6 +379,7 @@ fn parse_reset_duration(mut rest: &str, bare_seconds: bool) -> Option<Duration> 
         rest = rest.trim_start();
         let letters = rest.chars().take_while(char::is_ascii_alphabetic).count();
         let multiplier = match &rest[..letters] {
+            "d" | "day" | "days" => 86_400,
             "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
             "m" | "min" | "mins" | "minute" | "minutes" => 60,
             "s" | "sec" | "secs" | "second" | "seconds" => 1,
@@ -402,6 +403,13 @@ fn parse_reset_duration(mut rest: &str, bare_seconds: bool) -> Option<Duration> 
 
 fn parse_reset_clock(rest: &str, now_local_secs_of_day: u64) -> Option<Duration> {
     let mut rest = rest.trim_start_matches([' ', '\t', ':']);
+    let mut tomorrow = false;
+    if let Some(after) = rest.strip_prefix("tomorrow")
+        && after.chars().next().is_none_or(|c| c.is_whitespace())
+    {
+        tomorrow = true;
+        rest = after.trim_start();
+    }
     if let Some(after) = rest.strip_prefix("at")
         && after.chars().next().is_none_or(|c| c.is_whitespace())
     {
@@ -456,7 +464,11 @@ fn parse_reset_clock(rest: &str, now_local_secs_of_day: u64) -> Option<Duration>
     }
     let target = hour * 3600 + minute * 60;
     let now = now_local_secs_of_day % 86_400;
-    Some(Duration::from_secs((target + 86_400 - now) % 86_400))
+    if tomorrow {
+        Some(Duration::from_secs(target + 86_400 - now))
+    } else {
+        Some(Duration::from_secs((target + 86_400 - now) % 86_400))
+    }
 }
 
 #[cfg(test)]
@@ -543,6 +555,26 @@ mod reset_in_tests {
         assert_eq!(
             reset_in("Your limit resets at 14:00", 15 * 3600),
             Some(Duration::from_secs(23 * 3600))
+        );
+    }
+
+    #[test]
+    fn reads_day_and_tomorrow_resets() {
+        assert_eq!(
+            reset_in("resets in 4 days", 0),
+            Some(Duration::from_secs(345_600))
+        );
+        assert_eq!(
+            reset_in("resets in 1 day 3 hours", 0),
+            Some(Duration::from_secs(97_200))
+        );
+        assert_eq!(
+            reset_in("resets tomorrow at 9:00", 12 * 3600),
+            Some(Duration::from_secs(75_600))
+        );
+        assert_eq!(
+            reset_in("resets tomorrow at 9:00", 8 * 3600),
+            Some(Duration::from_secs(90_000))
         );
     }
 
