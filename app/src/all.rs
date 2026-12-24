@@ -773,6 +773,63 @@ fn feed_follows(was: bool, by: Pixels, offset: Pixels, max_offset: Pixels) -> bo
     }
 }
 
+/// One version as `h1 log NAME` prints it, newest first:
+/// `id  YYYY-MM-DD HH:MM:SSZ  unit/attempt  what` (two spaces between
+/// fields; the time itself holds one space, and `what` may hold more).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // wired into the side panel in the next step
+struct VersionRow {
+    id: String,
+    when: String,
+    who: String,
+    what: String,
+}
+
+/// Parse `h1 log` output into rows, keeping its newest-first order.
+/// `no versions yet`, blank lines and malformed lines yield no row.
+#[allow(dead_code)] // wired into the side panel in the next step
+fn parse_versions(text: &str) -> Vec<VersionRow> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.trim_end().splitn(4, "  ");
+            let id = parts.next()?.trim();
+            let when = parts.next()?.trim();
+            let who = parts.next()?.trim();
+            let what = parts.next()?.trim();
+            let (unit, attempt) = who.rsplit_once('/')?;
+            if id.is_empty()
+                || id.contains(char::is_whitespace)
+                || when.is_empty()
+                || unit.is_empty()
+                || attempt.parse::<u32>().is_err()
+            {
+                return None;
+            }
+            Some(VersionRow {
+                id: id.to_owned(),
+                when: when.to_owned(),
+                who: who.to_owned(),
+                what: what.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The version before `id` in newest-first rows: the next row down.
+#[allow(dead_code)] // wired into the side panel in the next step
+fn version_before<'a>(rows: &'a [VersionRow], id: &str) -> Option<&'a str> {
+    rows.iter()
+        .position(|row| row.id == id)
+        .and_then(|at| rows.get(at + 1))
+        .map(|row| row.id.as_str())
+}
+
+/// The line a person copies to bring a version back; the app never runs it.
+#[allow(dead_code)] // wired into the side panel in the next step
+fn restore_line(id: &str) -> String {
+    format!("h1 restore {id}")
+}
+
 struct Drag {
     scope: Option<String>,
     from: (f32, f32),
@@ -2058,8 +2115,8 @@ impl Render for All {
 #[cfg(test)]
 mod tests {
     use super::{
-        Live, cells, clip, feed_follows, feed_keep, feed_matches, feed_sticks, front, key_bytes,
-        pack, px, shelve, short,
+        Live, VersionRow, cells, clip, feed_follows, feed_keep, feed_matches, feed_sticks, front,
+        key_bytes, pack, parse_versions, px, restore_line, shelve, short, version_before,
     };
     use crate::daemon::Pane;
     use serde_json::json;
@@ -2088,6 +2145,49 @@ mod tests {
             screen: Arc::new(Vec::new()),
             used,
         }
+    }
+
+    #[test]
+    fn parse_versions_reads_h1_log_rows_newest_first() {
+        let text = "b2  2026-12-25 04:01:02Z  ada/2  tool edit  src/x.rs\na1  2026-12-25 03:59:00Z  ada/2  start\n";
+        assert_eq!(
+            parse_versions(text),
+            vec![
+                VersionRow {
+                    id: "b2".to_owned(),
+                    when: "2026-12-25 04:01:02Z".to_owned(),
+                    who: "ada/2".to_owned(),
+                    what: "tool edit  src/x.rs".to_owned(),
+                },
+                VersionRow {
+                    id: "a1".to_owned(),
+                    when: "2026-12-25 03:59:00Z".to_owned(),
+                    who: "ada/2".to_owned(),
+                    what: "start".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_versions_skips_empty_and_malformed_lines() {
+        assert!(parse_versions("").is_empty());
+        assert!(parse_versions("no versions yet\n").is_empty());
+        assert!(parse_versions("\n  \nnot a row\n").is_empty());
+        assert!(parse_versions("x  2026-12-25 04:00:00Z  ada  start\n").is_empty());
+        assert!(parse_versions("x  2026-12-25 04:00:00Z  ada/no  start\n").is_empty());
+    }
+
+    #[test]
+    fn version_before_is_the_next_row_down() {
+        let rows = parse_versions(
+            "c  2026-12-25 04:02:00Z  ada/1  end\nb  2026-12-25 04:01:00Z  ada/1  edit\na  2026-12-25 04:00:00Z  ada/1  start\n",
+        );
+        assert_eq!(version_before(&rows, "c"), Some("b"));
+        assert_eq!(version_before(&rows, "b"), Some("a"));
+        assert_eq!(version_before(&rows, "a"), None);
+        assert_eq!(version_before(&rows, "missing"), None);
+        assert_eq!(restore_line("b"), "h1 restore b");
     }
 
     #[test]
