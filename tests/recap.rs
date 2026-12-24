@@ -81,3 +81,29 @@ fn recap_keeps_file_names_with_spaces_commas_and_non_ascii() {
         "{text}"
     );
 }
+
+#[test]
+fn recap_survives_a_long_why_and_weird_file_names() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("recap-long-why");
+    let _ = fs::remove_dir_all(&dir);
+    let scope = dir.join("scope");
+    fs::create_dir_all(&scope).unwrap();
+    let store = GitVersions::new(&scope, &dir.join("state"), Vec::new()).unwrap();
+    fs::write(scope.join("base.txt"), "one\n").unwrap();
+    store
+        .snapshot(&Who::new("alpha", 1), Paths::All, "start")
+        .unwrap();
+    fs::write(scope.join("a`b.txt"), "a\n").unwrap();
+    fs::write(scope.join("c\nd.txt"), "c\n").unwrap();
+    let why = "x".repeat(115);
+    store
+        .snapshot(&Who::new("alpha", 1), Paths::All, &why)
+        .unwrap();
+    let versions = store.log(&Who::new("", 0)).unwrap();
+    let events = [event(1, "done", "alpha", "objective met")];
+    let text = recap::recap(&events, &versions, &Who::new("", 0));
+    assert!(!text.contains("Files changed: none"), "{text}");
+    assert!(text.contains("(and more)"), "{text}");
+    assert!(text.contains("a`b.txt"), "{text}");
+    assert!(!text.contains("c\nd.txt"), "{text}");
+}

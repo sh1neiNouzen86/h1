@@ -88,6 +88,7 @@ fn describe(why: &str, files: &[String]) -> String {
     if files.is_empty() {
         return why.to_owned();
     }
+    let mut why = why.to_owned();
     let mut shown: Vec<String> = Vec::new();
     for file in files.iter().take(3) {
         let plain = !file.is_empty()
@@ -108,6 +109,13 @@ fn describe(why: &str, files: &[String]) -> String {
         let joined: usize = shown.iter().map(|s| s.chars().count() + 2).sum();
         let len = why.chars().count() + 2 + joined + name.chars().count() + tail;
         if len > 110 {
+            if shown.is_empty() {
+                let room = 110usize.saturating_sub(2 + name.chars().count() + tail);
+                if room >= 10 {
+                    why = why.chars().take(room).collect();
+                    shown.push(name);
+                }
+            }
             break;
         }
         shown.push(name);
@@ -119,8 +127,9 @@ fn describe(why: &str, files: &[String]) -> String {
         String::new()
     };
     if shown.is_empty() {
-        let text: String = format!("{why}: +{more} more").chars().take(110).collect();
-        return text;
+        let room = 110usize.saturating_sub(1 + tail.chars().count());
+        let head: String = why.chars().take(room).collect();
+        return format!("{head}:{tail}");
     }
     format!("{why}: {}{tail}", shown.join(", "))
 }

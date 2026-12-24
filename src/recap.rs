@@ -301,10 +301,23 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
             unit.reason
         ));
         lines.push(format!("- Attempts: {}", unit.attempts));
-        if unit.files.is_empty() {
+        if unit.files.is_empty() && !unit.more_files {
             lines.push("- Files changed: none recorded".into());
+        } else if unit.files.is_empty() {
+            lines.push("- Files changed: (and more)".into());
         } else {
-            let files: Vec<String> = unit.files.iter().map(|f| format!("`{f}`")).collect();
+            let files: Vec<String> = unit
+                .files
+                .iter()
+                .map(|f| {
+                    let shown = f.replace('\n', "\\n").replace('\r', "\\r");
+                    if shown.contains('`') {
+                        format!("`` {shown} ``")
+                    } else {
+                        format!("`{shown}`")
+                    }
+                })
+                .collect();
             let more = if unit.more_files { " (and more)" } else { "" };
             lines.push(format!("- Files changed: {}{more}", files.join(", ")));
         }
