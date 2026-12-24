@@ -34,19 +34,10 @@ pub struct Found {
 }
 
 pub fn transcript(unit_dir: &Path) -> Option<String> {
-    let entries = fs::read_dir(unit_dir.join("session")).ok()?;
-    let mut newest: Option<PathBuf> = None;
-    for entry in entries.filter_map(|entry| entry.ok()) {
-        let path = entry.path();
-        let is_jsonl = path.extension().is_some_and(|ext| ext == "jsonl");
-        let better = newest
-            .as_ref()
-            .is_none_or(|n| path.file_name() > n.file_name());
-        if is_jsonl && better {
-            newest = Some(path);
-        }
-    }
-    let text = fs::read_to_string(newest?).ok()?;
+    // Same newest-session rule as the rest of the app (mtime, not
+    // file name): a resumed older session is the live transcript.
+    let newest = crate::session::newest(&unit_dir.join("session"))?;
+    let text = fs::read_to_string(newest).ok()?;
     let mut parts = Vec::new();
     let values = text
         .lines()
@@ -471,6 +462,22 @@ mod tests {
             "partial index searchable: {}",
             found.len()
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcript_picks_the_newest_session_by_mtime() {
+        let dir = std::env::temp_dir().join(format!("h1-recall-test-{}-mtime", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let session = dir.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let line = |text: &str| {
+            serde_json::json!({"message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}).to_string()
+        };
+        fs::write(session.join("zzz.jsonl"), line("stale")).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        fs::write(session.join("aaa.jsonl"), line("fresh")).unwrap();
+        assert_eq!(transcript(&dir).as_deref(), Some("fresh"));
         let _ = fs::remove_dir_all(dir);
     }
 }
