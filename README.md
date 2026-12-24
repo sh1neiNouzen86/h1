@@ -37,6 +37,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 canvas                  # every terminal on one free canvas: see below
     h1 down                    # stop everything in this scope
     h1 log [UNIT]              # versions snapshotted from this scope
+    h1 history [UNIT]          # what happened, oldest first: events and versions
     h1 diff A B                # what changed between two versions
     h1 restore ID [-- PATH...]  # bring paths back from a version
     h1 fork ID DIR | forks     # write a version out as an alternative
@@ -350,6 +351,16 @@ predecessor changed, as a diff capped at 4000 characters.
 `h1 log [UNIT]` lists versions newest first, `h1 diff A B` shows what
 changed between two, `h1 restore` brings paths back, and `h1 fork` writes
 a version into a new folder as an alternative (`h1 forks` lists them).
+
+### History
+
+`h1 history [UNIT]` rebuilds what happened from H1's own records, with no
+daemon running: one timeline, oldest first, merging the saved events with
+the version store. Each version appears once, with its id and what changed,
+even after its event has aged out of the saved events (only the last 4096
+are kept); token counts are skipped. `UNIT` filters as it does for `h1 log`
+(`NAME` or `NAME/ATTEMPT`). The last line says how to get a state back:
+`h1 restore <ID>`, or `h1 fork <ID> <DIR>`.
 
 ## Secrets
 
