@@ -39,8 +39,10 @@ fn restore_brings_back_a_file_or_all_of_them() {
 
     store.restore(&start, &[]).unwrap();
     assert_eq!(read(&scope.join("a.txt")), "one\n");
-    // Restoring everything writes files back; it does not remove newer ones.
+    // Restoring everything writes files back; it does not remove newer ones,
+    // and they can be listed.
     assert!(scope.join("b.txt").exists());
+    assert_eq!(store.added(&start, &after).unwrap(), ["b.txt"]);
 
     // Naming a path that the version did not have does remove it.
     store.restore(&start, &[scope.join("b.txt")]).unwrap();
