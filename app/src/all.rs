@@ -1545,6 +1545,7 @@ impl All {
                     )
                     .child(words.chars().take(600).collect::<String>())
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        v.deep = false;
                         v.pick(&scope, &name);
                         cx.notify();
                     }))
