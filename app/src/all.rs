@@ -1105,6 +1105,7 @@ impl All {
     fn side(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = self.look;
         let rows = self.fronts.iter().enumerate().map(|(i, f)| {
+            let scope = f.scope.clone();
             div()
                 .id(("run", i))
                 .px_2()
@@ -1121,7 +1122,7 @@ impl All {
                         .child(f.counts.clone()),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Some(f) = v.fronts.get(i) {
+                    if let Some(f) = v.fronts.iter().find(|f| f.scope == scope) {
                         let ((x, y), size) = (v.place(f), f.size);
                         v.touched = true;
                         v.show((x, y, size.0, size.1), 1.4);
