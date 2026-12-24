@@ -161,6 +161,81 @@ fn short(text: &str, most: usize) -> String {
     cut
 }
 
+/// Bytes a key press sends to a terminal: named and function keys as
+/// their xterm sequences with the modifier parameter, Alt as an ESC
+/// prefix, Ctrl+letter as its control code, anything else as typed.
+fn key_bytes(
+    key: &str,
+    control: bool,
+    alt: bool,
+    shift: bool,
+    text: Option<&str>,
+) -> Option<String> {
+    let m = 1 + shift as u8 + 2 * alt as u8 + 4 * control as u8;
+    let csi = |last: char| {
+        if m == 1 {
+            format!("\x1b[{last}")
+        } else {
+            format!("\x1b[1;{m}{last}")
+        }
+    };
+    let tilde = |n: u8| {
+        if m == 1 {
+            format!("\x1b[{n}~")
+        } else {
+            format!("\x1b[{n};{m}~")
+        }
+    };
+    let plain = |s: &str| {
+        if alt {
+            format!("\x1b{s}")
+        } else {
+            s.to_owned()
+        }
+    };
+    match key {
+        "enter" => Some(plain("\r")),
+        "tab" if shift => Some("\x1b[Z".to_owned()),
+        "tab" => Some(plain("\t")),
+        "escape" => Some("\x1b".to_owned()),
+        "backspace" => Some(plain("\x7f")),
+        "up" => Some(csi('A')),
+        "down" => Some(csi('B')),
+        "right" => Some(csi('C')),
+        "left" => Some(csi('D')),
+        "home" => Some(csi('H')),
+        "end" => Some(csi('F')),
+        "insert" => Some(tilde(2)),
+        "delete" => Some(tilde(3)),
+        "pageup" => Some(tilde(5)),
+        "pagedown" => Some(tilde(6)),
+        "f1" | "f2" | "f3" | "f4" => {
+            let last = ['P', 'Q', 'R', 'S'][key[1..].parse::<usize>().unwrap() - 1];
+            Some(if m == 1 {
+                format!("\x1bO{last}")
+            } else {
+                csi(last)
+            })
+        }
+        "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
+            let n = [15, 17, 18, 19, 20, 21, 23, 24][key[1..].parse::<usize>().unwrap() - 5];
+            Some(tilde(n))
+        }
+        "space" if control => Some(plain("\0")),
+        _ if control => key
+            .chars()
+            .next()
+            .filter(|_| key.len() == 1)
+            .and_then(|c| match c {
+                '?' => Some('\x7f'),
+                '@'..='_' | 'a'..='z' => Some((c.to_ascii_uppercase() as u8 & 31) as char),
+                _ => None,
+            })
+            .map(|c| plain(&c.to_string())),
+        _ => text.map(plain),
+    }
+}
+
 fn state_colour(state: &str) -> u32 {
     match state {
         "running" | "healthy" => 0x2f9e5b,
@@ -1131,32 +1206,13 @@ impl All {
                 }
             },
             Keys::Terminal(unit) => {
-                let named = match k.key.as_str() {
-                    "enter" => Some("\r"),
-                    "tab" => Some("\t"),
-                    "escape" => Some("\x1b"),
-                    "backspace" => Some("\x7f"),
-                    "up" => Some("\x1b[A"),
-                    "down" => Some("\x1b[B"),
-                    "right" => Some("\x1b[C"),
-                    "left" => Some("\x1b[D"),
-                    "delete" => Some("\x1b[3~"),
-                    "home" => Some("\x1b[H"),
-                    "end" => Some("\x1b[F"),
-                    "pageup" => Some("\x1b[5~"),
-                    "pagedown" => Some("\x1b[6~"),
-                    _ => None,
-                };
-                let data = match named {
-                    Some(n) => Some(n.to_owned()),
-                    None if k.modifiers.control => k
-                        .key
-                        .chars()
-                        .next()
-                        .filter(|c| k.key.len() == 1 && c.is_ascii_alphabetic())
-                        .map(|c| ((c.to_ascii_uppercase() as u8 & 31) as char).to_string()),
-                    None => k.key_char.clone(),
-                };
+                let data = key_bytes(
+                    &k.key,
+                    k.modifiers.control,
+                    k.modifiers.alt,
+                    k.modifiers.shift,
+                    k.key_char.as_deref(),
+                );
                 if let Some(data) = data {
                     let _ = self.send.send((unit, data, false));
                 }
@@ -1842,7 +1898,7 @@ impl Render for All {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, short};
+    use super::{cells, key_bytes, short};
 
     #[test]
     fn wide_and_combining_characters_count_by_cells() {
@@ -1859,5 +1915,23 @@ mod tests {
         assert_eq!(short("中文", 2), "…");
         assert_eq!(short("ab", 0), "");
         assert_eq!(short("中文", 4), "中文");
+    }
+
+    #[test]
+    fn terminal_keys_encode_modifiers_and_function_keys() {
+        let key = |k, c, a, s, t| key_bytes(k, c, a, s, t).unwrap();
+        assert_eq!(key("f1", false, false, false, None), "\x1bOP");
+        assert_eq!(key("f5", false, false, false, None), "\x1b[15~");
+        assert_eq!(key("f12", true, false, false, None), "\x1b[24;5~");
+        assert_eq!(key("up", true, false, false, None), "\x1b[1;5A");
+        assert_eq!(key("delete", false, true, false, None), "\x1b[3;3~");
+        assert_eq!(key("tab", false, false, true, None), "\x1b[Z");
+        assert_eq!(key("insert", false, false, false, None), "\x1b[2~");
+        assert_eq!(key("b", false, true, false, Some("b")), "\x1bb");
+        assert_eq!(key("backspace", false, true, false, None), "\x1b\x7f");
+        assert_eq!(key("c", true, false, false, None), "\x03");
+        assert_eq!(key("space", true, false, false, Some(" ")), "\0");
+        assert_eq!(key("x", false, false, false, Some("x")), "x");
+        assert_eq!(key_bytes("f13", false, false, false, None), None);
     }
 }
