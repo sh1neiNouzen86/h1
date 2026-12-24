@@ -161,7 +161,9 @@ fn a_low_file_limit_does_not_cap_the_terminals() {
 
 fn child_pid(mux: &mut Mux, name: &str) -> u32 {
     let text = mux.named(name).unwrap().text();
-    let at = text.find("CHILD=").unwrap_or_else(|| panic!("no CHILD in {text:?}"));
+    let at = text
+        .find("CHILD=")
+        .unwrap_or_else(|| panic!("no CHILD in {text:?}"));
     text[at + 6..]
         .chars()
         .take_while(|c| c.is_ascii_digit())
@@ -210,13 +212,16 @@ fn a_leader_that_exits_leaves_no_orphan() {
 #[test]
 fn killing_a_pane_ends_a_setsid_child_that_ignores_term() {
     let (mut mux, rx) = mux();
-    let script = "setsid sh -c 'trap \'\' TERM HUP; exec sleep 60' & echo CHILD=$!; echo up; sleep 60";
+    let script =
+        "setsid sh -c 'trap \'\' TERM HUP; exec sleep 60' & echo CHILD=$!; echo up; sleep 60";
     let id = mux.spawn(shell("stubborn-child", script)).unwrap();
     until(&mut mux, &rx, |m| {
         m.named("stubborn-child").unwrap().text().contains("up")
     });
     let pid = child_pid(&mut mux, "stubborn-child");
     mux.kill(id, "KIA: test");
-    until(&mut mux, &rx, |m| !m.named("stubborn-child").unwrap().alive());
+    until(&mut mux, &rx, |m| {
+        !m.named("stubborn-child").unwrap().alive()
+    });
     assert_tree_ends(pid, "pane killed");
 }
