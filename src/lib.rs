@@ -29,6 +29,7 @@ pub mod services;
 pub mod sessions;
 pub mod signin;
 pub mod tracker;
+pub mod trust;
 pub mod units;
 pub mod usage;
 pub mod versions;

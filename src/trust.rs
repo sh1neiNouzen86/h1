@@ -188,6 +188,8 @@ fn git_main_root(dir: &Path) -> Option<PathBuf> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    // A linked settings file stays a link: replace what it points at.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -293,4 +295,329 @@ fn write_json_object(path: &Path, object: &Map<String, Value>) -> Result<(), Str
     text.push('\n');
     write_atomic(path, text.as_bytes())
 }
-// PART2
+
+const PI_KEY: &str = "pi:defaultProjectTrust";
+
+fn claude_file(env: &Vars) -> PathBuf {
+    get(env, "CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home(env))
+        .join(".claude.json")
+}
+
+fn codex_file(env: &Vars) -> PathBuf {
+    get(env, "CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home(env).join(".codex"))
+        .join("config.toml")
+}
+
+fn pi_file(env: &Vars) -> PathBuf {
+    get(env, "PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home(env).join(".pi/agent"))
+        .join("settings.json")
+}
+
+fn agy_file(env: &Vars) -> PathBuf {
+    home(env).join(".gemini/antigravity-cli/settings.json")
+}
+
+fn trust_claude(env: &Vars, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
+    let file = claude_file(env);
+    let mut root = read_json_object(&file)?;
+    let projects = root
+        .entry("projects")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| format!("{}: projects is not an object", file.display()))?;
+    let mut done = Vec::new();
+    for dir in dirs {
+        let dir = dir.display().to_string();
+        let entry = projects
+            .entry(dir.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(entry) = entry.as_object_mut() else {
+            continue;
+        };
+        let previous = entry.get("hasTrustDialogAccepted").cloned();
+        if previous == Some(Value::Bool(true)) {
+            continue;
+        }
+        record(env, &file, &format!("claude:{dir}"), previous.unwrap_or(Value::Null));
+        entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+        done.push(format!("claude trusts {dir}"));
+    }
+    if !done.is_empty() {
+        write_json_object(&file, &root)?;
+    }
+    Ok(done)
+}
+
+fn trust_agy(env: &Vars, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
+    let file = agy_file(env);
+    let mut root = read_json_object(&file)?;
+    let list = root
+        .entry("trustedWorkspaces")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| format!("{}: trustedWorkspaces is not a list", file.display()))?;
+    let mut done = Vec::new();
+    for dir in dirs {
+        let dir = dir.display().to_string();
+        if list.iter().any(|v| v.as_str() == Some(&dir)) {
+            continue;
+        }
+        record(env, &file, &format!("agy:{dir}"), Value::Null);
+        list.push(Value::String(dir.clone()));
+        done.push(format!("agy trusts {dir}"));
+    }
+    if !done.is_empty() {
+        write_json_object(&file, &root)?;
+    }
+    Ok(done)
+}
+
+/// pi has one setting that covers every folder.
+fn trust_pi(env: &Vars) -> Result<Vec<String>, String> {
+    let file = pi_file(env);
+    let mut root = read_json_object(&file)?;
+    let previous = root.get("defaultProjectTrust").cloned();
+    if previous.as_ref().and_then(Value::as_str) == Some("always") {
+        return Ok(Vec::new());
+    }
+    record(env, &file, PI_KEY, previous.unwrap_or(Value::Null));
+    root.insert("defaultProjectTrust".into(), Value::String("always".into()));
+    write_json_object(&file, &root)?;
+    Ok(vec!["pi trusts every folder".into()])
+}
+
+fn codex_headers(dir: &str) -> [String; 2] {
+    let escaped = dir.replace('\\', "\\\\").replace('"', "\\\"");
+    [format!("[projects.\"{escaped}\"]"), format!("[projects.'{dir}']")]
+}
+
+/// Set or remove `trust_level` in one folder's table, leaving every
+/// other line alone. Returns the new text and the value that was there.
+fn codex_set(text: &str, dir: &str, value: Option<&str>) -> (String, Option<String>) {
+    let headers = codex_headers(dir);
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let line_for = |v: &str| format!("trust_level = \"{v}\"");
+    let start = lines.iter().position(|l| headers.iter().any(|h| l.trim() == h));
+    let Some(start) = start else {
+        if let Some(value) = value {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(headers[0].clone());
+            lines.push(line_for(value));
+        }
+        return (lines.join("\n") + "\n", None);
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |n| start + 1 + n);
+    let at = (start + 1..end).find(|&i| {
+        lines[i]
+            .split_once('=')
+            .is_some_and(|(k, _)| k.trim() == "trust_level")
+    });
+    let previous = at.and_then(|i| {
+        lines[i]
+            .split_once('=')
+            .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_owned())
+    });
+    match (at, value) {
+        (Some(i), Some(v)) => lines[i] = line_for(v),
+        (None, Some(v)) => lines.insert(start + 1, line_for(v)),
+        (Some(i), None) => {
+            lines.remove(i);
+            let empty = lines[start + 1..end - 1].iter().all(|l| l.trim().is_empty());
+            if empty {
+                lines.drain(start..end - 1);
+            }
+        }
+        (None, None) => {}
+    }
+    (lines.join("\n") + "\n", previous)
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Codex has no setting that covers every folder: one table per folder.
+fn trust_codex(env: &Vars, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
+    let file = codex_file(env);
+    let mut text = read_text(&file)?;
+    let mut done = Vec::new();
+    for dir in dirs {
+        let dir = dir.display().to_string();
+        let (next, previous) = codex_set(&text, &dir, Some("trusted"));
+        if previous.as_deref() == Some("trusted") {
+            continue;
+        }
+        record(env, &file, &format!("codex:{dir}"), serde_json::json!(previous));
+        text = next;
+        done.push(format!("codex trusts {dir}"));
+    }
+    if !done.is_empty() {
+        write_atomic(&file, text.as_bytes())?;
+    }
+    Ok(done)
+}
+
+fn apply(env: &Vars, names: &[&str], dirs: &[PathBuf]) -> Vec<String> {
+    let mut log = Vec::new();
+    for name in names {
+        let result = match *name {
+            "claude" => trust_claude(env, dirs),
+            "codex" => trust_codex(env, dirs),
+            "pi" => trust_pi(env),
+            "agy" => trust_agy(env, dirs),
+            _ => continue,
+        };
+        match result {
+            Ok(lines) => log.extend(lines),
+            Err(e) => log.push(e),
+        }
+    }
+    log
+}
+
+/// Before a harness starts: trust its folders, if the owner opted in.
+/// Returns one line per change or problem, for the event log.
+pub fn prepare(env: &Vars, argv: &[String], cwd: &Path, scope: &Path) -> Vec<String> {
+    if !enabled(env) {
+        return Vec::new();
+    }
+    apply(env, &harnesses(argv), &folders(cwd, scope, &home(env)))
+}
+
+/// Opt in, and trust what can be trusted ahead of time for every harness.
+pub fn turn_on(env: &Vars, cwd: &Path) -> Result<Vec<String>, String> {
+    let config = set_enabled(env, true)?;
+    let mut log = vec![format!("opted in: {}", config.display())];
+    let dirs = folders(cwd, cwd, &home(env));
+    log.extend(apply(env, &["claude", "codex", "pi", "agy"], &dirs));
+    Ok(log)
+}
+
+/// Opt out, and put back the entries H1 changed. Other settings, and
+/// whatever a harness wrote since, stay as they are.
+pub fn turn_off(env: &Vars) -> Result<Vec<String>, String> {
+    let config = set_enabled(env, false)?;
+    let mut log = vec![format!("opted out: {}", config.display())];
+    let mut state = load_state(env);
+    let Some(Value::Object(files)) = state.remove("files") else {
+        return Ok(log);
+    };
+    let mut left = Map::new();
+    for (name, record) in files {
+        match restore(Path::new(&name), &record) {
+            Ok(n) => log.push(format!("restored {n} entries in {name}")),
+            Err(e) => {
+                log.push(e);
+                left.insert(name, record);
+            }
+        }
+    }
+    if !left.is_empty() {
+        state.insert("files".into(), Value::Object(left));
+    }
+    save_state(env, &state);
+    Ok(log)
+}
+
+fn restore(file: &Path, record: &Value) -> Result<usize, String> {
+    let Some(entries) = record.get("entries").and_then(Value::as_object) else {
+        return Ok(0);
+    };
+    if file.extension().is_some_and(|e| e == "toml") {
+        let mut text = read_text(file)?;
+        for (key, previous) in entries {
+            if let Some(dir) = key.strip_prefix("codex:") {
+                text = codex_set(&text, dir, previous.as_str()).0;
+            }
+        }
+        write_atomic(file, text.as_bytes())?;
+        return Ok(entries.len());
+    }
+    let mut root = read_json_object(file)?;
+    for (key, previous) in entries {
+        if key == PI_KEY {
+            put_back(&mut root, "defaultProjectTrust", previous);
+        } else if let Some(dir) = key.strip_prefix("agy:") {
+            if let Some(list) = root.get_mut("trustedWorkspaces").and_then(Value::as_array_mut) {
+                list.retain(|v| v.as_str() != Some(dir));
+            }
+        } else if let Some(entry) = key.strip_prefix("claude:").and_then(|dir| {
+            root.get_mut("projects")?.get_mut(dir)?.as_object_mut()
+        }) {
+            put_back(entry, "hasTrustDialogAccepted", previous);
+        }
+    }
+    write_json_object(file, &root)?;
+    Ok(entries.len())
+}
+
+fn put_back(object: &mut Map<String, Value>, key: &str, previous: &Value) {
+    if previous.is_null() {
+        object.remove(key);
+    } else {
+        object.insert(key.to_owned(), previous.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_trusts_each_harness_and_off_restores() {
+        let tmp = std::env::temp_dir().join(format!("h1-trust-{}", std::process::id()));
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let codex = "model = \"x\"\n\n[projects.\"/kept\"]\ntrust_level = \"trusted\"\n";
+        std::fs::write(home.join(".codex/config.toml"), codex).unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"keep":1}"#).unwrap();
+        // Every override is named, so the real settings are never touched.
+        let mut env = Vars::default();
+        for (k, v) in [
+            ("HOME", home.display().to_string()),
+            ("H1_HOME", tmp.join("state").display().to_string()),
+            ("H1_CONFIG", tmp.join("config.toml").display().to_string()),
+            ("CLAUDE_CONFIG_DIR", String::new()),
+            ("CODEX_HOME", String::new()),
+            ("PI_CODING_AGENT_DIR", String::new()),
+        ] {
+            env.insert(k.into(), v);
+        }
+        let argv = vec!["codex".to_string()];
+        assert!(prepare(&env, &argv, &repo, &repo).is_empty(), "off by default");
+
+        turn_on(&env, &repo).unwrap();
+        let dir = std::fs::canonicalize(&repo).unwrap().display().to_string();
+        let claude = read_json_object(&home.join(".claude.json")).unwrap();
+        assert_eq!(claude["projects"][&dir]["hasTrustDialogAccepted"], true);
+        assert_eq!(claude["projects"]["/"]["hasTrustDialogAccepted"], true);
+        assert_eq!(claude["keep"], 1);
+        assert_eq!(read_json_object(&pi_file(&env)).unwrap()["defaultProjectTrust"], "always");
+        assert!(read_text(&codex_file(&env)).unwrap().contains(&dir));
+
+        turn_off(&env).unwrap();
+        assert_eq!(read_text(&codex_file(&env)).unwrap().trim(), codex.trim());
+        let claude = read_json_object(&home.join(".claude.json")).unwrap();
+        assert!(claude["projects"][&dir].get("hasTrustDialogAccepted").is_none());
+        assert!(read_json_object(&pi_file(&env)).unwrap().get("defaultProjectTrust").is_none());
+        assert!(!enabled(&env));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+}

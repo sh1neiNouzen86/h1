@@ -928,6 +928,9 @@ impl Units {
             let path = env.get("PATH").cloned().unwrap_or_default();
             env.insert("PATH".into(), format!("{}:{path}", bin.display()));
         }
+        for line in crate::trust::prepare(&env, &argv, &p.cwd, &plan.scope) {
+            mux.event("trust", &u.name, line);
+        }
         let spawned = mux.spawn(SpawnSpec {
             name: u.name.clone(),
             argv,
@@ -1049,6 +1052,9 @@ impl Units {
         };
         if let Some(endpoint) = &self.endpoint {
             endpoint.share(&u.name);
+        }
+        for line in crate::trust::prepare(&env, &h.acp, &p.cwd, &plan.scope) {
+            mux.event("trust", &u.name, line);
         }
         let spawned = match &mut self.agents {
             Some(agents) => agents.start(

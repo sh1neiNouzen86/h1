@@ -144,6 +144,12 @@ enum Cmd {
     },
     /// Stop everything in this scope, the daemon included
     Down,
+    /// Stop agent harnesses asking whether they trust a folder
+    Trust {
+        /// on, off (restores what H1 changed) or status
+        #[arg(value_parser = ["on", "off", "status"], default_value = "status")]
+        what: String,
+    },
     /// Packed logs of finished runs
     Logs {
         #[command(subcommand)]
@@ -1237,6 +1243,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             None => println!("nothing is running in {}", scope.display()),
         },
+        Cmd::Trust { what } => {
+            let env = h1::env::Vars::new();
+            let lines = match what.as_str() {
+                "on" => h1::trust::turn_on(&env, &scope)?,
+                "off" => h1::trust::turn_off(&env)?,
+                _ => vec![format!(
+                    "trust is {} ({})",
+                    if h1::trust::enabled(&env) { "on" } else { "off" },
+                    h1::trust::config_path(&env).display()
+                )],
+            };
+            for line in lines {
+                println!("{line}");
+            }
+        }
         Cmd::Daemon => daemon::serve(scope)?,
         Cmd::Usage {
             command: Some(UsageCmd::Statusline { kind, then }),
