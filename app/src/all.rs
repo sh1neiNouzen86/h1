@@ -7,9 +7,9 @@ use crate::daemon::{Daemon, Pane, panes};
 use crate::{MONO, line, plain, x_y};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
-    Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas, div, fill, font,
-    point, prelude::*, px, quad, rgb, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas,
+    div, fill, font, point, prelude::*, px, quad, rgb, size,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -30,6 +30,7 @@ const LEVEL: f32 = 150.0;
 const INSET: f32 = 16.0;
 const TITLE: f32 = 62.0;
 const CHAT: f32 = 380.0;
+const LIST: f32 = 232.0;
 
 /// The page's colours; the desktop's theme replaces the first five.
 #[derive(Clone, Copy)]
@@ -65,12 +66,20 @@ impl Look {
     fn from(theme: &Value) -> Look {
         let mut look = Look::default();
         let take = |name: &str, into: &mut u32| {
-            if let Some(c) = theme[name]
-                .as_str()
-                .and_then(|s| s.strip_prefix('#'))
-                .and_then(|s| u32::from_str_radix(s, 16).ok())
-            {
-                *into = c;
+            if let Some(c) = theme[name].as_str().and_then(|s| s.strip_prefix('#')) {
+                // Only #rgb and #rrggbb; an alpha channel or a stray
+                // digit would silently become the wrong colour.
+                let parsed = match c.len() {
+                    3 => u32::from_str_radix(c, 16).ok().map(|v| {
+                        let (r, g, b) = ((v >> 8) & 15, (v >> 4) & 15, v & 15);
+                        ((r * 17) << 16) | ((g * 17) << 8) | (b * 17)
+                    }),
+                    6 => u32::from_str_radix(c, 16).ok(),
+                    _ => None,
+                };
+                if let Some(c) = parsed {
+                    *into = c;
+                }
             }
         };
         take("background", &mut look.background);
@@ -89,6 +98,156 @@ impl Look {
     }
     fn line(&self) -> u32 {
         mix(self.background, self.foreground, 0.14)
+    }
+}
+
+/// Display cells a character takes: wide scripts and emoji take two,
+/// combining marks and joiners take none, the rest one. Enough for the
+/// label fits below; terminal screens arrive already cell-padded.
+fn cell(c: char) -> usize {
+    match c as u32 {
+        0x300..=0x36f
+        | 0x483..=0x489
+        | 0x591..=0x5bd
+        | 0x610..=0x61a
+        | 0x64b..=0x65f
+        | 0x20d0..=0x20f0
+        | 0xfe00..=0xfe0f
+        | 0xfe20..=0xfe2f
+        | 0x200d => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0x33ff
+        | 0x3400..=0x4dbf
+        | 0x4e00..=0x9fff
+        | 0xa000..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe10..=0xfe19
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1f64f
+        | 0x1f900..=0x1f9ff
+        | 0x20000..=0x2fffd
+        | 0x30000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+fn cells(text: &str) -> usize {
+    text.chars().map(cell).sum()
+}
+
+/// Cut to `most` display cells, marking the cut so a clipped name does
+/// not read as the whole name.
+fn short(text: &str, most: usize) -> String {
+    if cells(text) <= most {
+        return text.to_owned();
+    }
+    if most == 0 {
+        return String::new();
+    }
+    let mut cut = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if used + cell(c) > most - 1 {
+            break;
+        }
+        used += cell(c);
+        cut.push(c);
+    }
+    cut.push('…');
+    cut
+}
+
+/// Cut to `most` display cells with no mark: a wide character that
+/// would straddle the edge is left out whole.
+fn clip(text: &str, most: usize) -> String {
+    let mut cut = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if used + cell(c) > most {
+            break;
+        }
+        used += cell(c);
+        cut.push(c);
+    }
+    cut
+}
+
+/// Bytes a key press sends to a terminal: named and function keys as
+/// their xterm sequences with the modifier parameter, Alt as an ESC
+/// prefix, Ctrl+letter as its control code, anything else as typed.
+fn key_bytes(
+    key: &str,
+    control: bool,
+    alt: bool,
+    shift: bool,
+    text: Option<&str>,
+) -> Option<String> {
+    let m = 1 + shift as u8 + 2 * alt as u8 + 4 * control as u8;
+    let csi = |last: char| {
+        if m == 1 {
+            format!("\x1b[{last}")
+        } else {
+            format!("\x1b[1;{m}{last}")
+        }
+    };
+    let tilde = |n: u8| {
+        if m == 1 {
+            format!("\x1b[{n}~")
+        } else {
+            format!("\x1b[{n};{m}~")
+        }
+    };
+    let plain = |s: &str| {
+        if alt {
+            format!("\x1b{s}")
+        } else {
+            s.to_owned()
+        }
+    };
+    match key {
+        "enter" => Some(plain("\r")),
+        "tab" if shift => Some("\x1b[Z".to_owned()),
+        "tab" => Some(plain("\t")),
+        "escape" => Some("\x1b".to_owned()),
+        "backspace" => Some(plain("\x7f")),
+        "up" => Some(csi('A')),
+        "down" => Some(csi('B')),
+        "right" => Some(csi('C')),
+        "left" => Some(csi('D')),
+        "home" => Some(csi('H')),
+        "end" => Some(csi('F')),
+        "insert" => Some(tilde(2)),
+        "delete" => Some(tilde(3)),
+        "pageup" => Some(tilde(5)),
+        "pagedown" => Some(tilde(6)),
+        "f1" | "f2" | "f3" | "f4" => {
+            let last = ['P', 'Q', 'R', 'S'][key[1..].parse::<usize>().unwrap() - 1];
+            Some(if m == 1 {
+                format!("\x1bO{last}")
+            } else {
+                csi(last)
+            })
+        }
+        "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
+            let n = [15, 17, 18, 19, 20, 21, 23, 24][key[1..].parse::<usize>().unwrap() - 5];
+            Some(tilde(n))
+        }
+        "space" if control => Some(plain("\0")),
+        _ if control => key
+            .chars()
+            .next()
+            .filter(|_| key.len() == 1)
+            .and_then(|c| match c {
+                '?' => Some('\x7f'),
+                '@'..='_' | 'a'..='z' => Some((c.to_ascii_uppercase() as u8 & 31) as char),
+                _ => None,
+            })
+            .map(|c| plain(&c.to_string())),
+        _ => text.map(plain),
     }
 }
 
@@ -119,17 +278,25 @@ fn records() -> Vec<(String, String, String)> {
     let Some(entries) = home().and_then(|h| std::fs::read_dir(h.join("scopes")).ok()) else {
         return Vec::new();
     };
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let text = std::fs::read_to_string(e.path().join("daemon.json")).ok()?;
+    // Sorted, and one record per scope: read_dir order is arbitrary, and
+    // a stale duplicate would shadow the live daemon for sends.
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    let mut seen = HashSet::new();
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let text = std::fs::read_to_string(dir.join("daemon.json")).ok()?;
             let v: Value = serde_json::from_str(&text).ok()?;
+            let port = u16::try_from(v["port"].as_u64()?)
+                .ok()
+                .filter(|p| *p != 0)?;
             Some((
                 v["scope"].as_str()?.to_owned(),
-                format!("127.0.0.1:{}", v["port"].as_u64()?),
+                format!("127.0.0.1:{port}"),
                 v["token"].as_str()?.to_owned(),
             ))
         })
+        .filter(|(scope, _, _)| seen.insert(scope.clone()))
         .collect()
 }
 
@@ -276,8 +443,9 @@ struct Tile {
 /// A straight piece of a plan's line: from, to, dashed.
 type Link = ((f32, f32), (f32, f32), bool);
 
-/// One run's box, everything inside placed from its corner.
-#[derive(Clone)]
+/// One run's box, everything inside placed from its corner. Held in an
+/// `Rc` so a press and each repaint share it instead of copying every
+/// node and tile.
 struct Front {
     scope: String,
     size: (f32, f32),
@@ -345,50 +513,92 @@ fn pack(sizes: &[(f32, f32)], view: (f32, f32)) -> (Vec<(f32, f32)>, (f32, f32))
     best
 }
 
+/// Where the unmoved runs' packed block can go without covering a moved run.
+fn free_origin(held: (f32, f32), moved: &[(f32, f32, f32, f32)]) -> (f32, f32) {
+    if moved.is_empty() {
+        return (0.0, 0.0);
+    }
+    let right = moved
+        .iter()
+        .map(|&(x, _, w, _)| x + w)
+        .fold(f32::MIN, f32::max)
+        + GAP;
+    let below = moved
+        .iter()
+        .map(|&(_, y, _, h)| y + h)
+        .fold(f32::MIN, f32::max)
+        + GAP;
+    let mut origins = vec![(0.0, 0.0), (right, 0.0), (0.0, below)];
+    for &(x, y, w, h) in moved {
+        origins.push((x + w + GAP, 0.0));
+        origins.push((0.0, y + h + GAP));
+        origins.push((x + w + GAP, y + h + GAP));
+    }
+    origins.sort_by(|a, b| {
+        (a.0 + a.1)
+            .total_cmp(&(b.0 + b.1))
+            .then_with(|| a.0.total_cmp(&b.0))
+    });
+    origins
+        .into_iter()
+        .find(|&(x, y)| {
+            moved.iter().all(|&(mx, my, mw, mh)| {
+                x + held.0 <= mx || mx + mw <= x || y + held.1 <= my || my + mh <= y
+            })
+        })
+        .unwrap_or((0.0, below))
+}
+
 fn front(live: &Live, terminals: bool, cell: f32) -> Front {
     let agents: Vec<&Value> = live
         .list("productions")
         .iter()
         .filter(|p| p["kind"] == "agent")
         .collect();
-    // Productions come in build order, so what one waits for is already placed.
-    let mut depth: HashMap<&str, usize> = HashMap::new();
-    let mut rows: Vec<Vec<&Value>> = Vec::new();
-    for p in &agents {
+    // By index, not name: duplicate or empty names still get their own
+    // place instead of colliding in a name map. Productions come in build
+    // order, so what one waits for is already placed; an after naming a
+    // duplicate resolves to its first bearer, and self-after is ignored.
+    let mut depth: Vec<usize> = Vec::new();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for (i, p) in agents.iter().enumerate() {
         let d = p["after"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|a| a.as_str().and_then(|a| depth.get(a)))
-            .map(|d| d + 1)
+            .filter_map(Value::as_str)
+            .filter_map(|a| agents[..i].iter().position(|q| q["name"] == a))
+            .map(|j| depth[j] + 1)
             .max()
             .unwrap_or(0);
-        depth.insert(p["name"].as_str().unwrap_or_default(), d);
+        depth.push(d);
         rows.resize_with(rows.len().max(d + 1), Vec::new);
-        rows[d].push(p);
+        rows[d].push(i);
     }
     let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut at: HashMap<&str, (f32, f32)> = HashMap::new();
+    let mut at = vec![(0.0, 0.0); agents.len()];
     for (d, row) in rows.iter().enumerate() {
-        for (i, p) in row.iter().enumerate() {
+        for (i, &agent) in row.iter().enumerate() {
             let x = INSET + (i as f32 + (wide - row.len()) as f32 / 2.0) * COLUMN;
-            at.insert(
-                p["name"].as_str().unwrap_or_default(),
-                (x, TITLE + d as f32 * LEVEL),
-            );
+            at[agent] = (x, TITLE + d as f32 * LEVEL);
         }
     }
     let (mut nodes, mut links) = (Vec::new(), Vec::new());
-    for p in &agents {
+    for (i, p) in agents.iter().enumerate() {
         let name = p["name"].as_str().unwrap_or_default();
-        let to = at[name];
+        let to = at[i];
         for after in p["after"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
-            if let Some(&from) = at.get(after) {
+            let from = agents
+                .iter()
+                .position(|q| q["name"] == after)
+                .filter(|&j| j != i)
+                .map(|j| at[j]);
+            if let Some(from) = from {
                 let (a, b) = (
                     (from.0 + NODE.0 / 2.0, from.1 + NODE.1),
                     (to.0 + NODE.0 / 2.0, to.1),
@@ -408,7 +618,7 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
         let units: Vec<&Value> = live
             .list("units")
             .iter()
-            .filter(|u| u["production"] == name)
+            .filter(|u| !name.is_empty() && u["production"] == name)
             .collect();
         let n = |state: &str| units.iter().filter(|u| u["state"] == state).count();
         let small: Vec<String> = ["running", "done", "failed", "waiting", "queued"]
@@ -460,8 +670,8 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
         .iter()
         .map(|p| {
             let (class, label) = live.status(p);
-            let cols = p.used.0.max(34).min(p.cols);
-            let rows = p.used.1.max(4).min(p.rows);
+            let cols = p.used.0.max(34).min(p.cols).max(1);
+            let rows = p.used.1.max(4).min(p.rows).max(1);
             Tile {
                 at: (0.0, 0.0),
                 size: (
@@ -490,8 +700,8 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
     };
     let title = live.name();
     let counts = tally(live);
-    let least = (title.chars().count() as f32 * 11.0)
-        .max(counts.chars().count() as f32 * 6.5)
+    let least = (cells(&title) as f32 * 11.0)
+        .max(cells(&counts) as f32 * 6.5)
         .max(260.0);
     Front {
         scope: live.scope.clone(),
@@ -536,7 +746,7 @@ struct Drag {
 pub struct All {
     focus: FocusHandle,
     lives: Vec<Live>,
-    fronts: Vec<Front>,
+    fronts: Vec<Rc<Front>>,
     places: HashMap<String, (f32, f32)>,
     moved: HashSet<String>,
     look: Look,
@@ -555,6 +765,8 @@ pub struct All {
     canvas_at: Rc<Cell<Bounds<Pixels>>>,
     cell: f32,
     send: mpsc::Sender<(Unit, String, bool)>,
+    /// What the send thread reports back: told, or why not.
+    told: mpsc::Receiver<String>,
 }
 
 impl All {
@@ -569,20 +781,50 @@ impl All {
             None,
         );
         let cell = f32::from(measured.width()) / 20.0;
-        // Keys leave in order, on their own thread.
+        // Keys leave in order, on their own thread, and what happened
+        // comes back the same way: only then is a message sent.
         let (send, outbox) = mpsc::channel::<(Unit, String, bool)>();
+        let (report, told) = mpsc::channel::<String>();
         std::thread::spawn(move || {
             for ((scope, name), text, enter) in outbox {
                 let Some((_, host, token)) = records().into_iter().find(|r| r.0 == scope) else {
-                    eprintln!("h1-app: {scope} is gone; {name} was not told");
+                    let _ = report.send(format!("{scope} is gone; {name} was not told"));
                     continue;
                 };
                 let body = json!({ "name": name, "text": text, "enter": enter });
-                if let Err(e) = Daemon::at(scope.into(), host, token).ask("send", &body) {
-                    eprintln!("h1-app: could not type into {name}: {e}");
+                match Daemon::at(scope.into(), host, token).ask("send", &body) {
+                    Ok(_) if enter => {
+                        let _ = report.send(format!("Sent to {name}: {text}"));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = report.send(format!("Could not tell {name}: {e}"));
+                    }
                 }
             }
         });
+        // Send results land in the info box as they arrive.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let done = this.update(cx, |v, cx| {
+                    let mut any = false;
+                    while let Ok(said) = v.told.try_recv() {
+                        v.info = said;
+                        any = true;
+                    }
+                    if any {
+                        cx.notify();
+                    }
+                });
+                if done.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let mut round = 0u32;
             loop {
@@ -633,16 +875,19 @@ impl All {
             canvas_at: Rc::default(),
             cell,
             send,
+            told,
         }
     }
 
-    /// The canvas less what floats over it.
-    fn room(&self) -> (f32, f32) {
+    /// The board area not covered by a panel: its left edge, width, height.
+    fn room(&self) -> (f32, f32, f32) {
         let view = self.canvas_at.get().size;
         let chat = if self.chat { CHAT + 14.0 } else { 0.0 };
+        let list = if self.list { LIST } else { 0.0 };
         (
-            (f32::from(view.width) - chat).max(400.0),
-            f32::from(view.height).max(300.0),
+            list,
+            (f32::from(view.width) - chat - list).max(1.0),
+            f32::from(view.height).max(1.0),
         )
     }
 
@@ -653,17 +898,33 @@ impl All {
         self.fronts = self
             .lives
             .iter()
-            .map(|l| front(l, self.terminals, self.cell))
+            .map(|l| Rc::new(front(l, self.terminals, self.cell)))
             .collect();
-        let free: Vec<&Front> = self
+        let scopes: HashSet<&str> = self.fronts.iter().map(|f| f.scope.as_str()).collect();
+        self.places
+            .retain(|scope, _| scopes.contains(scope.as_str()));
+        self.moved.retain(|scope| scopes.contains(scope.as_str()));
+        let moved: Vec<_> = self
+            .fronts
+            .iter()
+            .filter(|f| self.moved.contains(&f.scope))
+            .map(|f| {
+                let (x, y) = self.place(f);
+                (x, y, f.size.0, f.size.1)
+            })
+            .collect();
+        let free: Vec<_> = self
             .fronts
             .iter()
             .filter(|f| !self.moved.contains(&f.scope))
             .collect();
         let sizes: Vec<_> = free.iter().map(|f| f.size).collect();
-        let (put, _) = pack(&sizes, self.room());
+        let (_, room_w, room_h) = self.room();
+        let (put, held) = pack(&sizes, (room_w, room_h));
+        let origin = free_origin(held, &moved);
         for (front, at) in free.iter().zip(put) {
-            self.places.insert(front.scope.clone(), at);
+            self.places
+                .insert(front.scope.clone(), (at.0 + origin.0, at.1 + origin.1));
         }
         if !self.touched {
             self.fit();
@@ -675,13 +936,13 @@ impl All {
     }
 
     fn show(&mut self, (x, y, w, h): (f32, f32, f32, f32), most: f32) {
-        let (vw, vh) = self.room();
+        let (left, vw, vh) = self.room();
         if w < 1.0 || h < 1.0 {
             return;
         }
         self.zoom = ((vw - 48.0) / w).min((vh - 100.0) / h).min(most).max(0.05);
         self.offset = (
-            (vw - w * self.zoom) / 2.0 - x * self.zoom,
+            left + (vw - w * self.zoom) / 2.0 - x * self.zoom,
             (vh + 46.0 - h * self.zoom) / 2.0 - y * self.zoom,
         );
     }
@@ -728,10 +989,10 @@ impl All {
                 continue;
             }
             let shift = |p: (f32, f32)| (origin.0 + p.0, origin.1 + p.1);
-            if let Some(t) = f.tiles.iter().position(|t| inside(shift(t.at), t.size)) {
+            if let Some(t) = f.tiles.iter().rposition(|t| inside(shift(t.at), t.size)) {
                 return Hit::Tile(i, t);
             }
-            if let Some(n) = f.nodes.iter().position(|n| inside(shift(n.at), NODE)) {
+            if let Some(n) = f.nodes.iter().rposition(|n| inside(shift(n.at), NODE)) {
                 return Hit::Node(i, n);
             }
             return Hit::Front(i);
@@ -777,7 +1038,7 @@ impl All {
                     tile.size.0,
                     tile.size.1,
                 ));
-                grabbed = Some(front.scope);
+                grabbed = Some(front.scope.clone());
             }
             Hit::Node(i, n) => {
                 let front = self.fronts[i].clone();
@@ -792,7 +1053,7 @@ impl All {
                     None => self.info = format!("{}\n{}", node.title, node.small),
                 }
                 rect = Some((origin.0 + node.at.0, origin.1 + node.at.1, NODE.0, NODE.1));
-                grabbed = Some(front.scope);
+                grabbed = Some(front.scope.clone());
             }
             Hit::Front(i) => {
                 let front = &self.fronts[i];
@@ -875,9 +1136,15 @@ impl All {
     fn say(&mut self) {
         let mut text = self.draft.trim().to_owned();
         let mut to = self.target.clone();
-        if let Some(rest) = text.strip_prefix('@')
-            && let Some((name, said)) = rest.split_once(char::is_whitespace)
-        {
+        if let Some(rest) = text.strip_prefix('@') {
+            let (name, said) = match rest.split_once(char::is_whitespace) {
+                Some((name, said)) => (name, said.trim()),
+                None => (rest, ""),
+            };
+            if name.is_empty() || said.is_empty() {
+                self.info = "Start with @name, then the message.".to_owned();
+                return;
+            }
             let holds = |l: &&Live| l.panes.iter().any(|p| p.name == name);
             // The chosen run first: two runs may both have a `muse-1`.
             let chosen = to.as_ref().map(|t| t.0.clone());
@@ -898,11 +1165,22 @@ impl All {
         }
         match to {
             Some(unit) if !text.is_empty() => {
-                self.info = format!("Sent to {}: {text}", unit.1);
-                self.target = Some(unit.clone());
-                let _ = self.send.send((unit, text, true));
-                self.draft.clear();
-                self.talk.scroll_to_bottom();
+                if !self.lives.iter().any(|l| l.scope == unit.0) {
+                    self.info = format!("{} is gone; click a block or start with @name.", unit.1);
+                    self.target = None;
+                    return;
+                }
+                match self.send.send((unit.clone(), text.clone(), true)) {
+                    Ok(()) => {
+                        self.info = format!("Sending to {}: {text}", unit.1);
+                        self.target = Some(unit);
+                        self.draft.clear();
+                        self.talk.scroll_to_bottom();
+                    }
+                    Err(_) => {
+                        self.info = format!("Could not tell {}: the send thread is gone.", unit.1);
+                    }
+                }
             }
             None => self.info = "Click a block or start with @name.".to_owned(),
             _ => {}
@@ -916,50 +1194,40 @@ impl All {
         }
         match self.keys.clone() {
             Keys::View => {
-                if matches!(k.key.as_str(), "f" | "escape") {
+                if matches!(k.key.as_str(), "f" | "escape") && !k.modifiers.alt {
                     self.touched = false;
                     self.fit();
                 }
             }
             Keys::Say => match k.key.as_str() {
-                "enter" => self.say(),
-                "backspace" => {
+                "enter" if !k.modifiers.control && !k.modifiers.alt => self.say(),
+                "backspace" if !k.modifiers.control && !k.modifiers.alt => {
                     self.draft.pop();
                 }
-                "escape" => self.keys = Keys::View,
+                "escape" if !k.modifiers.control && !k.modifiers.alt => self.keys = Keys::View,
                 "v" if k.modifiers.control => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         self.draft.push_str(&text.replace('\n', " "));
                     }
                 }
                 _ => {
-                    if let Some(text) = k.key_char.as_ref().filter(|_| !k.modifiers.control) {
+                    if let Some(text) = k
+                        .key_char
+                        .as_ref()
+                        .filter(|_| !k.modifiers.control && !k.modifiers.alt)
+                    {
                         self.draft.push_str(text);
                     }
                 }
             },
             Keys::Terminal(unit) => {
-                let named = match k.key.as_str() {
-                    "enter" => Some("\r"),
-                    "tab" => Some("\t"),
-                    "escape" => Some("\x1b"),
-                    "backspace" => Some("\x7f"),
-                    "up" => Some("\x1b[A"),
-                    "down" => Some("\x1b[B"),
-                    "right" => Some("\x1b[C"),
-                    "left" => Some("\x1b[D"),
-                    _ => None,
-                };
-                let data = match named {
-                    Some(n) => Some(n.to_owned()),
-                    None if k.modifiers.control => k
-                        .key
-                        .chars()
-                        .next()
-                        .filter(|c| k.key.len() == 1 && c.is_ascii_alphabetic())
-                        .map(|c| ((c.to_ascii_uppercase() as u8 & 31) as char).to_string()),
-                    None => k.key_char.clone(),
-                };
+                let data = key_bytes(
+                    &k.key,
+                    k.modifiers.control,
+                    k.modifiers.alt,
+                    k.modifiers.shift,
+                    k.key_char.as_deref(),
+                );
                 if let Some(data) = data {
                     let _ = self.send.send((unit, data, false));
                 }
@@ -971,7 +1239,7 @@ impl All {
     fn board(&self, cx: &mut Context<Self>) -> AnyElement {
         let (z, offset, look, cell) = (self.zoom, self.offset, self.look, self.cell);
         let at = self.canvas_at.clone();
-        let fronts: Vec<(Front, (f32, f32))> = self
+        let fronts: Vec<(Rc<Front>, (f32, f32))> = self
             .fronts
             .iter()
             .map(|f| (f.clone(), self.place(f)))
@@ -1062,6 +1330,9 @@ impl All {
                 self.button("list", "List")
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.list = !v.list;
+                        if !v.touched {
+                            v.fit();
+                        }
                         cx.notify();
                     })),
             )
@@ -1078,6 +1349,9 @@ impl All {
                 self.button("chat", "Chat")
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.chat = !v.chat;
+                        if !v.touched {
+                            v.fit();
+                        }
                         cx.notify();
                     })),
             )
@@ -1095,6 +1369,7 @@ impl All {
     fn side(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = self.look;
         let rows = self.fronts.iter().enumerate().map(|(i, f)| {
+            let scope = f.scope.clone();
             div()
                 .id(("run", i))
                 .px_2()
@@ -1111,7 +1386,7 @@ impl All {
                         .child(f.counts.clone()),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Some(f) = v.fronts.get(i) {
+                    if let Some(f) = v.fronts.iter().find(|f| f.scope == scope) {
                         let ((x, y), size) = (v.place(f), f.size);
                         v.touched = true;
                         v.show((x, y, size.0, size.1), 1.4);
@@ -1125,7 +1400,7 @@ impl All {
             .left_0()
             .top(px(46.0))
             .bottom_0()
-            .w(px(232.0))
+            .w(px(LIST))
             .overflow_y_scroll()
             .p_2()
             .bg(rgb(look.side()))
@@ -1267,7 +1542,7 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
     b: Bounds<Pixels>,
-    fronts: &[(Front, (f32, f32))],
+    fronts: &[(Rc<Front>, (f32, f32))],
     target: Option<&Unit>,
     z: f32,
     offset: (f32, f32),
@@ -1374,24 +1649,28 @@ fn paint(
         );
         for &(a, c, dashed) in &front.links {
             let colour = if dashed { look.accent } else { look.muted };
-            let (x, y) = (a.0.min(c.0), a.1.min(c.1));
-            let (long, tall) = ((a.0 - c.0).abs(), (a.1 - c.1).abs());
-            let (length, flat) = (long.max(tall), long >= tall);
-            // A dashed line is short pieces with room between.
+            let (dx, dy) = (c.0 - a.0, c.1 - a.1);
+            let length = dx.hypot(dy);
+            if length == 0.0 {
+                continue;
+            }
+            // A dashed line is short pieces with room between, measured
+            // along the segment so a diagonal dashes like a straight one.
             let (piece, every) = if dashed {
                 (7.0, 13.0)
             } else {
-                (length, length.max(1.0))
+                (length, length)
             };
             let mut at = 0.0;
             while at < length {
                 let run = piece.min(length - at);
-                let (p, s) = if flat {
-                    ((x + at, y - 0.75), (run, 1.5))
-                } else {
-                    ((x - 0.75, y + at), (1.5, run))
-                };
-                window.paint_quad(fill(rect(p, s), rgb(colour)));
+                let (from, to) = (at / length, (at + run) / length);
+                let mut path = PathBuilder::stroke(px(1.5 * z));
+                path.move_to(place((a.0 + dx * from, a.1 + dy * from)));
+                path.line_to(place((a.0 + dx * to, a.1 + dy * to)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(colour));
+                }
                 at += every;
             }
         }
@@ -1434,7 +1713,7 @@ fn paint(
                             state_colour(state)
                         };
                         boxed(window, rect(at, (96.0, 16.0)), 8.0, look.card(), edge, 1.0);
-                        let short: String = name.chars().take(14).collect();
+                        let short = short(name, 14);
                         words(
                             window,
                             cx,
@@ -1472,13 +1751,9 @@ fn paint(
                     look.foreground,
                     true,
                 );
-                let room = tile.size.0 - name.chars().count() as f32 * 7.0 - 24.0;
-                let label: String = tile
-                    .label
-                    .chars()
-                    .take((room / 6.5).max(0.0) as usize)
-                    .collect();
-                let at = x + tile.size.0 - label.chars().count() as f32 * 6.0 - 8.0;
+                let room = tile.size.0 - cells(&name) as f32 * 7.0 - 24.0;
+                let label = short(&tile.label, (room / 6.5).max(0.0) as usize);
+                let at = x + tile.size.0 - cells(&label) as f32 * 6.0 - 8.0;
                 words(
                     window,
                     cx,
@@ -1493,17 +1768,21 @@ fn paint(
                     let high = 34.0f32.min(tile.size.1 / 4.0);
                     let top = y + (tile.size.1 - high) / 2.0;
                     window.paint_quad(fill(rect((x, top), (tile.size.0, high)), rgb(colour)));
-                    let text = if tile.class == "done" {
+                    let full = if tile.class == "done" {
                         "done"
                     } else {
                         &tile.pane.note
                     };
-                    let left = x + (tile.size.0 - text.chars().count() as f32 * high * 0.36) / 2.0;
+                    // Fit inside the tile instead of centring a long note
+                    // and letting the mask clip its tail off.
+                    let fit = ((tile.size.0 - 8.0) / (high * 0.36)).max(0.0) as usize;
+                    let text = short(full, fit);
+                    let left = x + (tile.size.0 - cells(&text) as f32 * high * 0.36) / 2.0;
                     words(
                         window,
                         cx,
                         (left.max(x + 4.0), top + high * 0.12),
-                        text,
+                        &text,
                         high * 0.65,
                         0xffffff,
                         true,
@@ -1523,7 +1802,14 @@ fn paint(
 }
 
 /// A terminal's words, or a bar for each when they are too small to read.
-fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z: f32, cell: f32) {
+fn terminal(
+    window: &mut Window,
+    cx: &mut App,
+    tile: &Tile,
+    at: Point<Pixels>,
+    z: f32,
+    cell_w: f32,
+) {
     let (left, top) = x_y(at);
     let (size_px, row_high) = (TEXT_SIZE * z, ROW * z);
     if row_high < 1.4 {
@@ -1537,19 +1823,30 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
         if row_high < 5.5 {
             let mut col = 0;
             for run in runs {
-                if !run.text.trim().is_empty() {
+                if col >= tile.cols {
+                    break;
+                }
+                let lead: usize = run
+                    .text
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .map(cell)
+                    .sum();
+                let body = run.text.trim();
+                if !body.is_empty() && col + lead < tile.cols {
+                    let wide = cells(body).min(tile.cols - col - lead);
                     window.paint_quad(fill(
                         Bounds::new(
-                            point(px(left + col as f32 * cell * z), px(y + row_high * 0.25)),
-                            size(
-                                px(run.text.trim_end().chars().count() as f32 * cell * z),
-                                px(row_high * 0.5),
+                            point(
+                                px(left + (col + lead) as f32 * cell_w * z),
+                                px(y + row_high * 0.25),
                             ),
+                            size(px(wide as f32 * cell_w * z), px(row_high * 0.5)),
                         ),
                         rgb(run.fg.unwrap_or(0x6f6f6f)),
                     ));
                 }
-                col += run.text.chars().count();
+                col += cells(&run.text);
             }
             continue;
         }
@@ -1557,13 +1854,19 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
         let mut styled = Vec::new();
         let mut col = 0;
         for run in runs {
-            if run.text.is_empty() || col >= tile.cols {
-                continue;
+            if col >= tile.cols {
+                break;
             }
-            col += run.text.chars().count();
-            text.push_str(&run.text);
+            // A run straddling the tile edge is cut there, not painted whole.
+            let piece = clip(&run.text, tile.cols - col);
+            if piece.is_empty() {
+                break;
+            }
+            let cut = piece.len() < run.text.len();
+            col += cells(&piece);
+            text.push_str(&piece);
             styled.push(gpui::TextRun {
-                len: run.text.len(),
+                len: piece.len(),
                 font: if run.bold {
                     heavy.clone()
                 } else {
@@ -1574,6 +1877,9 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
                 underline: None,
                 strikethrough: None,
             });
+            if cut {
+                break;
+            }
         }
         line(
             window,
@@ -1582,7 +1888,7 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
             text,
             size_px,
             styled,
-            Some(cell * z),
+            Some(cell_w * z),
         );
     }
 }
@@ -1604,7 +1910,7 @@ impl Render for All {
                 d.child(
                     div()
                         .absolute()
-                        .left(px(if self.list { 246.0 } else { 14.0 }))
+                        .left(px(if self.list { LIST + 14.0 } else { 14.0 }))
                         .top(px(54.0))
                         .max_w(px(360.0))
                         .px(px(10.0))
@@ -1618,5 +1924,196 @@ impl Render for All {
                 )
             })
             .when(self.chat, |d| d.child(self.feed(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Live, cells, clip, front, key_bytes, pack, shelve, short};
+    use crate::daemon::Pane;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn pane(
+        id: u64,
+        name: &str,
+        exit: Option<i64>,
+        cols: usize,
+        rows: usize,
+        used: (usize, usize),
+    ) -> Pane {
+        Pane {
+            id,
+            name: name.to_owned(),
+            cols,
+            rows,
+            exit,
+            note: String::new(),
+            rev: 1,
+            quiet: 3,
+            age: 60,
+            pid: 42,
+            command: "/usr/bin/pi".to_owned(),
+            screen: Arc::new(Vec::new()),
+            used,
+        }
+    }
+
+    #[test]
+    fn shelve_wraps_and_keeps_an_oversize_first_box() {
+        assert_eq!(shelve(&[], 100.0), (Vec::new(), (0.0, 0.0)));
+        assert_eq!(
+            shelve(&[(100.0, 10.0), (100.0, 20.0), (50.0, 5.0)], 228.0),
+            (vec![(0.0, 0.0), (128.0, 0.0), (0.0, 48.0)], (228.0, 53.0))
+        );
+        assert_eq!(
+            shelve(&[(300.0, 10.0), (10.0, 10.0)], 100.0),
+            (vec![(0.0, 0.0), (0.0, 38.0)], (300.0, 48.0))
+        );
+    }
+
+    #[test]
+    fn pack_picks_the_arrangement_that_fills_the_view() {
+        let boxes = [(100.0, 100.0); 4];
+        assert_eq!(pack(&[], (16.0, 9.0)), (Vec::new(), (0.0, 0.0)));
+        assert_eq!(
+            pack(&boxes, (228.0, 228.0)),
+            (
+                vec![(0.0, 0.0), (128.0, 0.0), (0.0, 128.0), (128.0, 128.0)],
+                (228.0, 228.0)
+            )
+        );
+        assert_eq!(
+            pack(&boxes, (484.0, 100.0)),
+            (
+                vec![(0.0, 0.0), (128.0, 0.0), (256.0, 0.0), (384.0, 0.0)],
+                (484.0, 100.0)
+            )
+        );
+    }
+
+    #[test]
+    fn front_places_a_made_up_run_by_index() {
+        let live = Live {
+            scope: "/tmp/demo".to_owned(),
+            panes: vec![
+                pane(1, "a1", None, 80, 24, (40, 10)),
+                pane(2, "b1", Some(0), 0, 0, (0, 0)),
+            ],
+            run: json!({
+                "file": "/plans/plan.bp",
+                "milestone": {"round": 2},
+                "productions": [
+                    {"name": "alpha", "kind": "agent", "after": []},
+                    {"name": "beta", "kind": "agent", "after": ["alpha"], "decide": true},
+                    {"name": "beta", "kind": "agent", "after": ["beta"]},
+                    {"name": "gamma", "kind": "agent", "after": ["gamma"]},
+                    {"name": "db", "kind": "service", "after": []}
+                ],
+                "units": [
+                    {"name": "a1", "production": "alpha", "state": "running", "pane": 1, "doing": "working", "tokens": 1500},
+                    {"name": "b1", "production": "beta", "state": "done", "pane": 2}
+                ]
+            }),
+            events: Vec::new(),
+            feed: Vec::new(),
+            theme: json!(null),
+        };
+        let made = front(&live, true, 7.0);
+        assert_eq!(made.scope, "/tmp/demo");
+        assert_eq!(made.title, "demo · plan.bp");
+        assert_eq!(made.tag, "Run · round 2");
+        assert_eq!(made.counts, "1 running · 1 done · 1 live terminal");
+        assert_eq!(made.size, (532.0, 660.0));
+        let titles: Vec<&str> = made.nodes.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["alpha", "beta", "beta", "gamma"]);
+        let places: Vec<(f32, f32)> = made.nodes.iter().map(|n| n.at).collect();
+        assert_eq!(
+            places,
+            [(16.0, 62.0), (141.0, 212.0), (141.0, 362.0), (266.0, 62.0)]
+        );
+        let small: Vec<&str> = made.nodes.iter().map(|n| n.small.as_str()).collect();
+        assert_eq!(small, ["1 running", "1 done", "1 done", "not started"]);
+        assert_eq!(
+            made.nodes[0].chips,
+            [("a1".to_owned(), "running".to_owned())]
+        );
+        assert_eq!(made.links.len(), 9);
+        assert_eq!(made.links.iter().filter(|link| link.2).count(), 3);
+        assert_eq!(made.tiles.len(), 1);
+        let tile = &made.tiles[0];
+        assert_eq!(tile.at, (16.0, 482.0));
+        assert_eq!(tile.size, (292.0, 162.0));
+        assert_eq!((tile.cols, tile.rows), (40, 10));
+        assert_eq!(tile.class, "running");
+        assert_eq!(tile.label, "working · 2k");
+        assert_eq!(tile.house, "pi");
+        assert!(front(&live, false, 7.0).tiles.is_empty());
+
+        let bare = Live {
+            scope: "/tmp/empty".to_owned(),
+            panes: vec![pane(3, "old", Some(0), 0, 0, (0, 0))],
+            run: json!(null),
+            events: Vec::new(),
+            feed: Vec::new(),
+            theme: json!(null),
+        };
+        let made = front(&bare, true, 7.0);
+        assert_eq!(made.tag, "Terminals");
+        assert_eq!(made.counts, "0 live terminals");
+        assert_eq!(made.size, (292.0, 123.0));
+        assert!(made.nodes.is_empty());
+        assert_eq!(made.tiles.len(), 1);
+        assert_eq!((made.tiles[0].cols, made.tiles[0].rows), (1, 1));
+        assert_eq!(made.tiles[0].size, (19.0, 45.0));
+        assert_eq!(made.tiles[0].at, (16.0, 62.0));
+    }
+
+    #[test]
+    fn wide_and_combining_characters_count_by_cells() {
+        assert_eq!(cells("ab"), 2);
+        assert_eq!(cells("中文"), 4);
+        let accented = format!("e{}", char::from_u32(0x301).unwrap());
+        assert_eq!(cells(&accented), 1);
+    }
+
+    #[test]
+    fn short_cuts_by_cells_and_marks_the_cut() {
+        assert_eq!(short("abcdef", 4), "abc…");
+        assert_eq!(short("中文中文", 5), "中文…");
+        assert_eq!(short("中文", 2), "…");
+        assert_eq!(short("ab", 0), "");
+        assert_eq!(short("中文", 4), "中文");
+    }
+
+    #[test]
+    fn clip_cuts_by_cells_without_splitting_a_wide_character() {
+        assert_eq!(clip("abcdef", 3), "abc");
+        assert_eq!(clip("中文a", 3), "中");
+        assert_eq!(clip("中文", 4), "中文");
+        let accented = format!("e{}x", char::from_u32(0x301).unwrap());
+        assert_eq!(
+            clip(&accented, 1),
+            format!("e{}", char::from_u32(0x301).unwrap())
+        );
+        assert_eq!(clip("ab", 0), "");
+    }
+
+    #[test]
+    fn terminal_keys_encode_modifiers_and_function_keys() {
+        let key = |k, c, a, s, t| key_bytes(k, c, a, s, t).unwrap();
+        assert_eq!(key("f1", false, false, false, None), "\x1bOP");
+        assert_eq!(key("f5", false, false, false, None), "\x1b[15~");
+        assert_eq!(key("f12", true, false, false, None), "\x1b[24;5~");
+        assert_eq!(key("up", true, false, false, None), "\x1b[1;5A");
+        assert_eq!(key("delete", false, true, false, None), "\x1b[3;3~");
+        assert_eq!(key("tab", false, false, true, None), "\x1b[Z");
+        assert_eq!(key("insert", false, false, false, None), "\x1b[2~");
+        assert_eq!(key("b", false, true, false, Some("b")), "\x1bb");
+        assert_eq!(key("backspace", false, true, false, None), "\x1b\x7f");
+        assert_eq!(key("c", true, false, false, None), "\x03");
+        assert_eq!(key("space", true, false, false, Some(" ")), "\0");
+        assert_eq!(key("x", false, false, false, Some("x")), "x");
+        assert_eq!(key_bytes("f13", false, false, false, None), None);
     }
 }
