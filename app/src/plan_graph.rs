@@ -392,16 +392,76 @@ fn depths(prods: &[Prod]) -> Vec<usize> {
         .enumerate()
         .map(|(i, p)| (p.name.as_str(), i))
         .collect();
-    let mut depth = vec![0usize; prods.len()];
-    for _ in 0..prods.len() {
+    let parents: Vec<Vec<usize>> = prods
+        .iter()
+        .map(|prod| {
+            prod.after
+                .iter()
+                .filter_map(|after| index.get(after.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    // Kosaraju: finishing order along the after edges, then components on
+    // the reversed edges. A component is one production or a whole cycle;
+    // edges inside it (self or cycle) add no depth, so a cycle sits on one
+    // row instead of pushing depths up round after round.
+    let mut seen = vec![false; prods.len()];
+    let mut order = Vec::new();
+    for start in 0..prods.len() {
+        if seen[start] {
+            continue;
+        }
+        let mut stack = vec![(start, false)];
+        while let Some((i, done)) = stack.pop() {
+            if done {
+                order.push(i);
+                continue;
+            }
+            if seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            stack.push((i, true));
+            for &parent in &parents[i] {
+                if !seen[parent] {
+                    stack.push((parent, false));
+                }
+            }
+        }
+    }
+    let mut children = vec![Vec::new(); prods.len()];
+    for (i, parents) in parents.iter().enumerate() {
+        for &parent in parents {
+            children[parent].push(i);
+        }
+    }
+    let mut component = vec![usize::MAX; prods.len()];
+    let mut components = 0;
+    for &start in order.iter().rev() {
+        if component[start] != usize::MAX {
+            continue;
+        }
+        let mut stack = vec![start];
+        component[start] = components;
+        while let Some(i) = stack.pop() {
+            for &child in &children[i] {
+                if component[child] == usize::MAX {
+                    component[child] = components;
+                    stack.push(child);
+                }
+            }
+        }
+        components += 1;
+    }
+    let mut depth = vec![0usize; components];
+    for _ in 0..components {
         let mut changed = false;
-        for (i, prod) in prods.iter().enumerate() {
-            for after in &prod.after {
-                if let Some(parent) = index.get(after.as_str())
-                    && *parent != i
-                    && depth[i] <= depth[*parent]
+        for (i, parents) in parents.iter().enumerate() {
+            for &parent in parents {
+                if component[parent] != component[i]
+                    && depth[component[i]] <= depth[component[parent]]
                 {
-                    depth[i] = depth[*parent] + 1;
+                    depth[component[i]] = depth[component[parent]] + 1;
                     changed = true;
                 }
             }
@@ -410,7 +470,7 @@ fn depths(prods: &[Prod]) -> Vec<usize> {
             break;
         }
     }
-    depth
+    component.iter().map(|&c| depth[c]).collect()
 }
 
 fn node_height(lines: usize) -> f32 {
@@ -657,6 +717,20 @@ production "fusion_core" {
             node(&graph, "fusion_core").cx(),
             node(&graph, "factory").cx()
         );
+    }
+
+    #[test]
+    fn self_and_cycle_edges_add_no_depth() {
+        let text = "production \"root\" { units = 1 }\nproduction \"a\" { after = [\"root\", \"b\"] units = 1 }\nproduction \"b\" { after = [\"a\"] units = 1 }\nproduction \"c\" { after = [\"b\"] units = 1 }\nproduction \"selfish\" { after = [\"selfish\"] units = 1 }\nproduction \"x\" { after = [\"y\"] units = 1 }\nproduction \"y\" { after = [\"x\"] units = 1 }";
+        let graph = graph(text).unwrap();
+        // The a/b cycle keeps only the edge from root: one row below it.
+        assert_eq!(node(&graph, "a").y, node(&graph, "b").y);
+        assert!(node(&graph, "a").y > node(&graph, "root").y);
+        assert!(node(&graph, "c").y > node(&graph, "b").y);
+        // Self and a bare cycle stay on the first row with root.
+        assert_eq!(node(&graph, "selfish").y, node(&graph, "root").y);
+        assert_eq!(node(&graph, "x").y, node(&graph, "root").y);
+        assert_eq!(node(&graph, "y").y, node(&graph, "root").y);
     }
 
     #[test]
