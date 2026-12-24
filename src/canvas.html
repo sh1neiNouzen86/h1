@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>h1 battlefield</title>
 <style>
-  :root { --background: #0d0807; --foreground: #f3e6df; --accent: #e8402e; --muted: #9c7a70; --selection: #3d1a14;
+  :root { color-scheme: dark; --background: #0d0807; --foreground: #f3e6df; --accent: #e8402e; --muted: #9c7a70; --selection: #3d1a14;
     --side: color-mix(in srgb, var(--background), var(--foreground) 5%);
     --card: color-mix(in srgb, var(--background), var(--foreground) 8%);
     --line: color-mix(in srgb, var(--background), var(--foreground) 14%); }
@@ -58,6 +58,59 @@
   #log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #log .killed, #log .kia { color: #ff8080; }
   #log .done, #log .healthy { color: #7fd69c; }
+  /* One view: the canvas has the window; everything else floats on it. */
+  body:not(.list) #side { display: none; }
+  #bar { position: fixed; left: 0; right: 0; top: 0; z-index: 2; background: transparent; border: 0; pointer-events: none; }
+  #bar button, #bar #titles { pointer-events: auto; }
+  .plan { position: absolute; }
+  .plan svg { position: absolute; inset: 0; overflow: visible; }
+  .plan path { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .plan path.trigger { stroke: var(--accent); stroke-dasharray: 7 6; }
+  .plan path.wide { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+  .node { position: absolute; box-sizing: border-box; width: 220px; height: 92px; padding: 9px 12px; overflow: hidden;
+    background: var(--card); border: 2px solid var(--line); border-radius: 12px; cursor: pointer; }
+  .node b { display: block; font-size: 15px; }
+  .node small { display: block; color: var(--muted); }
+  .node .chip { display: inline-block; margin: 4px 4px 0 0; padding: 0 7px; border: 1px solid var(--line);
+    border-radius: 20px; font-size: 11px; }
+  .running { border-color: #2f9e5b !important; }
+  .done { border-color: #3b82c4 !important; }
+  .failed { border-color: #d64545 !important; }
+  .node.picked, .chip.picked { outline: 2px solid var(--accent); }
+  #chat { position: fixed; z-index: 3; right: 14px; top: 54px; bottom: 14px; width: 380px; display: flex;
+    flex-direction: column; gap: 8px; padding: 10px; box-sizing: border-box; border-radius: 16px;
+    background: var(--side); border: 1px solid var(--line); opacity: .55; transition: opacity .15s; }
+  #chat:hover, #chat:focus-within, body.deep #chat, body.dock #chat { opacity: 1; }
+  body.nochat #chat { display: none; }
+  /* Dock and deep focus win over a floated position; leaving them restores it. */
+  body.dock #chat { left: auto !important; right: 0 !important; top: 0 !important; bottom: 0 !important;
+    width: 380px !important; height: auto !important; border-radius: 0; }
+  body.dock #field { margin-right: 380px; }
+  body.dock #bar { right: 380px; }
+  body.deep #chat { left: 8% !important; right: 8% !important; width: auto !important; height: auto !important;
+    top: 30px !important; bottom: 30px !important; }
+  #chat header { display: flex; gap: 6px; align-items: center; cursor: grab; touch-action: none; }
+  #chat header button { cursor: pointer; }
+  #chat.dragging { opacity: 1; z-index: 5; }
+  #chat.dragging header, #info.dragging { cursor: grabbing; user-select: none; }
+  #info.dragging { z-index: 5; }
+  #chat header span { flex: 1; font-weight: 600; }
+  #chat input { background: var(--card); color: var(--foreground); border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 12px; font: inherit; outline: none; }
+  #chat input:focus { border-color: var(--accent); }
+  body:not(.deep) #filter { display: none; }
+  #info { position: fixed; z-index: 4; left: 14px; top: 54px; width: min(360px, calc(100vw - 28px));
+    box-sizing: border-box; padding: 8px 10px; background: var(--side); border: 1px solid var(--accent);
+    border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto;
+    user-select: text; cursor: grab; touch-action: none; }
+  #info:empty { display: none; }
+  #feed { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 6px; user-select: text; }
+  .msg { flex: none; padding: 6px 10px; border-radius: 10px; background: var(--card); white-space: pre-wrap;
+    overflow-wrap: anywhere; cursor: pointer; }
+  .msg b { display: block; font-size: 11px; color: var(--muted); }
+  .msg.tool { font: 11px/1.5 monospace; border: 1px solid var(--line); background: transparent; }
+  .msg.to { background: var(--selection); margin-left: 40px; }
+  .msg.event { font-size: 11px; color: var(--muted); border: 1px dashed var(--line); background: transparent; }
 </style>
 </head>
 <body>
@@ -70,6 +123,7 @@
   </aside>
   <main>
     <div id="bar"><div id="titles"><div id="title">Canvas</div><div id="counts"></div></div><span id="houses"></span>
+      <button id="list">List</button><button id="showterms">Terminals</button><button id="showchat">Chat</button>
       <button id="tidy">Tidy</button><button id="events">Events</button></div>
     <div id="field"><canvas id="screen"></canvas><div id="world"></div>
       <div id="zoom"><button id="out">&minus;</button><button id="level">100%</button><button id="in">+</button>
@@ -77,6 +131,13 @@
   </main>
 </div>
 <div id="log" hidden></div>
+<div id="info"></div>
+<section id="chat">
+  <header><span>Live</span><button id="deep">Deep focus</button><button id="dock">Dock</button></header>
+  <input id="filter" placeholder="Filter by name or words">
+  <div id="feed"></div>
+  <input id="say" autocomplete="off">
+</section>
 <script>
 "use strict";
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || sessionStorage.getItem("h1t") || "";
@@ -94,6 +155,9 @@ const COLOURS = { running: "#2f9e5b", healthy: "#2f9e5b", starting: "#c99a2e", u
 
 const tiles = new Map(), known = {}, events = [];
 const fronts = [];
+/* The plan as nodes and lines, and whether the terminals are on the canvas too. */
+const graph = { el: null, rect: { x: 0, y: 0, w: 0, h: 0 }, said: "" };
+let showTerms = false;
 let order = [], vw = 1, vh = 1, dpr = 1;
 /* The camera: world to screen. The world has no edges. */
 let cam = { z: 1, x: 0, y: 0 }, focus = null, since = 0, touched = false, picked = "";
@@ -136,8 +200,10 @@ function size(t) {
 
 /* Everything on the canvas: battlefronts first, then terminals. */
 function items() {
-  return [...fronts.map(f => ({ key: "front:" + f.name, rect: f.rect })),
-    ...order.map(id => ({ key: tiles.get(id).p.name, rect: tiles.get(id).rect }))];
+  return [...(graph.el ? [{ key: "plan", rect: graph.rect }] : []),
+    ...fronts.map(f => ({ key: "front:" + f.name, rect: f.rect })),
+    // With no plan there is nothing else to look at.
+    ...(showTerms || !graph.el ? order.map(id => ({ key: tiles.get(id).p.name, rect: tiles.get(id).rect })) : [])];
 }
 
 /* Shelves no wider than `wide`; returns the size of what they cover. */
@@ -164,6 +230,7 @@ function layout() {
     if (z > score) { score = z; best = sum; }
   }
   shelve(free, best, true);
+  if (graph.el) { graph.el.style.left = graph.rect.x + "px"; graph.el.style.top = graph.rect.y + "px"; }
   for (const f of fronts) { f.el.style.left = f.rect.x + "px"; f.el.style.top = f.rect.y + "px"; }
   if (!touched) fit();
   moved();
@@ -174,7 +241,7 @@ function onScreen(r) {
   const at = { x: r.x * cam.z + cam.x, y: r.y * cam.z + cam.y, w: r.w * cam.z, h: r.h * cam.z };
   return at.x < vw && at.y < vh && at.x + at.w > 0 && at.y + at.h > 0 ? at : null;
 }
-const placed = id => onScreen(tiles.get(id).rect);
+const placed = id => showTerms || !graph.el ? onScreen(tiles.get(id).rect) : null;
 
 /* The header, the terminal's own box inside the tile, and the detail to draw. */
 function plan(t) {
@@ -377,13 +444,14 @@ function tileAt(x, y) {
 
 /* Drag a thing to move it, empty ground (or the middle button) to pan. */
 field.addEventListener("pointerdown", e => {
-  if (e.target.closest("#zoom")) return;
+  if (e.target.closest("#zoom, .node, .wide")) return;
   const box = field.getBoundingClientRect(), el = e.target.closest(".front");
   const id = el ? null : tileAt(e.clientX - box.left, e.clientY - box.top);
   const front = el && fronts.find(f => f.el === el);
   const thing = e.button === 0 && (front ? { key: "front:" + front.name, rect: front.rect }
     : id !== null ? { key: tiles.get(id).p.name, rect: tiles.get(id).rect } : null);
   focus = id;
+  if (id !== null) pick("unit", tiles.get(id).p.name);
   picked = thing ? thing.key : "";
   redraw();
   const from = { x: e.clientX, y: e.clientY }, start = thing ? { ...thing.rect } : { ...cam };
@@ -440,6 +508,8 @@ addEventListener("resize", resize);
 
 /* Keys go to the focused terminal. */
 addEventListener("keydown", e => {
+  if (e.key === "Escape" && document.body.classList.contains("deep")) return flip("deep");
+  if (e.target.closest("input, button")) return;
   if (focus === null) {
     if (e.key === "f" || e.key === "Escape") overview();
     return;
@@ -522,7 +592,7 @@ function takeFronts(list) {
   const said = JSON.stringify(list);
   if (said === frontsSaid) return false;
   frontsSaid = said;
-  $("world").textContent = "";
+  for (const f of fronts) f.el.remove();
   fronts.length = 0;
   // A hand-written file: anything missing or mistyped shows as empty.
   const word = v => esc(String(v ?? ""));
@@ -657,6 +727,8 @@ async function poll() {
       // The new tiles' screens are not known to be visible until now.
       stale = true;
     }
+    run = s.run;
+    resized = takePlan(s.run) || resized;
     if (resized) layout();
     bar(s);
     side();
@@ -666,6 +738,259 @@ async function poll() {
   }
   nextPoll = setTimeout(poll, stale ? 0 : 500);
 }
+
+/* The plan: a column per step of `after`, solid lines for what waits on what,
+   dashed for what can trigger more work. Every name and word here comes from
+   agents or files, so it only ever goes in as text. */
+let run = null, entries = [], target = "", chosen = "", fed = "";
+const SVG = "http://www.w3.org/2000/svg";
+function make(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+const unitsOf = name => (run?.units || []).filter(u => u.production === name);
+
+function takePlan(r) {
+  const list = (r?.productions || []).filter(p => p.kind === "agent");
+  const said = JSON.stringify([list, (r?.units || []).map(u => [u.name, u.state, u.tokens]), r?.milestone, chosen]);
+  if (said === graph.said) return false;
+  graph.said = said;
+  graph.el?.remove();
+  graph.el = null;
+  if (!list.length) return true;
+  const el = graph.el = make("div", "plan"), svg = document.createElementNS(SVG, "svg");
+  el.appendChild(svg);
+  const depth = new Map(), rows = [], at = new Map();
+  // Productions come in build order, so what one waits for is already placed.
+  for (const p of list) {
+    const d = Math.max(-1, ...p.after.map(a => depth.get(a) ?? -1)) + 1;
+    depth.set(p.name, d);
+    (rows[d] ||= []).push(p);
+  }
+  const wide = Math.max(...rows.map(x => x.length));
+  rows.forEach((row, d) => row.forEach((p, i) =>
+    at.set(p.name, { x: 40 + (i + (wide - row.length) / 2) * 250, y: d * 150 })));
+  const node = (p, pos, title, small, units) => {
+    const n = make("div", "node" + (chosen === "node:" + title ? " picked" : ""));
+    n.style.left = pos.x + "px"; n.style.top = pos.y + "px";
+    n.append(make("b", "", title), make("small", "", small));
+    for (const u of units.slice(0, 6)) {
+      const chip = make("span", `chip ${u.state}` + (chosen === "unit:" + u.name ? " picked" : ""), u.name);
+      chip.onclick = e => { e.stopPropagation(); pick("unit", u.name); };
+      n.appendChild(chip);
+    }
+    const states = units.map(u => u.state);
+    for (const s of ["failed", "running", "done"]) if (states.includes(s)) { n.classList.add(s); break; }
+    n.onclick = () => pick("node", title);
+    el.appendChild(n);
+  };
+  const line = (d, cls, what) => {
+    for (const c of [cls, "wide"]) {
+      const path = document.createElementNS(SVG, "path");
+      path.setAttribute("d", d);
+      path.setAttribute("class", c);
+      if (c === "wide") path.addEventListener("click", () => pick("line", what));
+      svg.appendChild(path);
+    }
+  };
+  for (const p of list) {
+    const to = at.get(p.name);
+    for (const a of p.after) {
+      const from = at.get(a);
+      if (from) line(`M${from.x + 110} ${from.y + 92} L${to.x + 110} ${to.y}`, "", `${p.name} depends on ${a}`);
+    }
+    if (p.decide) {
+      line(`M${to.x + 220} ${to.y + 25} c35 0 35 45 0 45`, "trigger",
+        `${p.name} can trigger more of its own units` + " (spawn-more decision)");
+    }
+    const units = unitsOf(p.name), n = s => units.filter(u => u.state === s).length;
+    const small = units.length ? ["running", "done", "failed", "waiting", "queued"].filter(n)
+      .map(s => `${n(s)} ${s}`).join(" · ") : "not started";
+    node(p, to, p.name, small, units);
+  }
+  let high = rows.length * 150 - 58;
+  if (r.milestone) {
+    const goal = { x: at.get(list[0].name).x, y: rows.length * 150 };
+    node(null, goal, "milestone", `${r.milestone.question || ""} · round ${r.milestone.round}`, []);
+    line(`M${goal.x} ${goal.y + 46} L10 ${goal.y + 46} L10 46 L${at.get(list[0].name).x} 46`, "trigger",
+      "not met: the plan runs another round");
+    high = goal.y + 92;
+  }
+  graph.rect.w = wide * 250 + 40;
+  graph.rect.h = high;
+  el.style.width = graph.rect.w + "px";
+  el.style.height = graph.rect.h + "px";
+  $("world").appendChild(el);
+  return true;
+}
+
+/* Who a message goes to after clicking something, and what is known about it. */
+function pick(kind, name) {
+  chosen = kind + ":" + name;
+  let text = name;
+  if (kind === "unit") {
+    const u = (run?.units || []).find(x => x.name === name);
+    target = name;
+    if (u) text = [`${u.name} · ${u.state}`, `job: ${u.production}`,
+      u.tokens != null ? `tokens: ${u.tokens}` : "", u.attempt ? `try: ${u.attempt}` : "",
+      u.doing ? `doing: ${u.doing}` : "", u.note ? `note: ${u.note}` : ""].filter(Boolean).join("\n");
+  } else if (kind === "node") {
+    const p = (run?.productions || []).find(x => x.name === name), units = unitsOf(name);
+    target = (units.find(u => u.state === "running") || units[0])?.name || target;
+    if (p) text = [p.name, p.after.length ? `after: ${p.after.join(", ")}` : "waits for nothing",
+      `houses: ${p.houses.join(", ")}`, ...units.map(u => `${u.name} · ${u.state}`)].join("\n");
+  } else if (kind === "line") {
+    target = unitsOf(name.split(" ")[0])[0]?.name || target;
+  }
+  $("info").textContent = text;
+  if (document.body.classList.contains("nochat")) flip("nochat");
+  hint();
+  graph.said = "";
+  if (takePlan(run)) layout();
+}
+const hint = () => { $("say").placeholder = target ? `Message ${target}  (@name picks another)` : "@name your message"; };
+
+const clock = s => new Date(s * 1000).toLocaleTimeString();
+function paintFeed() {
+  const deep = document.body.classList.contains("deep"), want = deep ? $("filter").value.toLowerCase() : "";
+  const happened = events.filter(e => ["spawn", "spawned", "done", "kia", "killed", "failed"].includes(e.kind))
+    .map(e => ({ who: e.pane, at: Math.floor(e.at_ms / 1000), text: e.kind.startsWith("spawn") ? "spawned" : `${e.kind} ${e.detail.slice(0, 120)}`, event: true }));
+  let list = [...entries, ...happened].sort((a, b) => a.at - b.at)
+    .filter(m => !want || `${m.who} ${m.text}`.toLowerCase().includes(want));
+  if (!deep) list = list.slice(-40);
+  const last = list[list.length - 1];
+  const said = `${deep} ${want} ${list.length} ${last?.at} ${last?.who} ${last?.text}`;
+  if (said === fed) return;
+  fed = said;
+  const feed = $("feed"), stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
+  feed.textContent = "";
+  for (const m of list) {
+    const el = make("div", "msg" + (m.event ? " event" : m.tool ? " tool" : m.to_it ? " to" : ""));
+    el.append(make("b", "", `${m.to_it ? "to " : ""}${m.who} · ${clock(m.at)}`), make("span", "", m.text));
+    el.onclick = () => {
+      if (getSelection().toString()) return;
+      pick("unit", m.who);
+      $("info").textContent += "\n\n" + m.text;
+    };
+    feed.appendChild(el);
+  }
+  if (stick) feed.scrollTop = feed.scrollHeight;
+}
+async function stream() {
+  try {
+    entries = (await api("feed", {})).entries;
+    paintFeed();
+  } catch (e) { /* the state poll already says the daemon is away */ }
+  setTimeout(stream, 1500);
+}
+
+$("say").addEventListener("keydown", async e => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  let text = $("say").value.trim(), to = target;
+  const at = text.match(/^@(\S+)\s+([\s\S]+)$/);
+  if (at) {
+    // A job's name stands for its running unit.
+    const units = run?.units || [];
+    to = (units.find(u => u.name === at[1]) || units.find(u => u.production === at[1] && u.state === "running"))?.name || at[1];
+    text = at[2];
+  }
+  if (!text) return;
+  if (!to) { $("info").textContent = "Click a block or start with @name."; return; }
+  try {
+    await api("send", { name: to, text, enter: true });
+    $("say").value = "";
+    target = to;
+    hint();
+    $("info").textContent = `Sent to ${to}: ${text}`;
+  } catch (err) {
+    $("info").textContent = `Not sent to ${to}: ${err.message}`;
+  }
+});
+
+/* Floating panels: drag the chat by its header and the info box by
+   itself, anywhere in the window. Where they land is kept in
+   localStorage; agent text still reaches them only via textContent. */
+const floatPos = (() => {
+  try { return JSON.parse(localStorage.getItem('h1float') || '{}') || {}; } catch { return {}; }
+})();
+const clampFloat = (v, size, room) => Math.min(Math.max(0, v), Math.max(0, room - size));
+function placeFloat(el, pos, keepSize) {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+  if (keepSize && Number.isFinite(pos.w)) el.style.width = Math.min(pos.w, innerWidth) + 'px';
+  if (keepSize && Number.isFinite(pos.h)) el.style.height = Math.min(pos.h, innerHeight) + 'px';
+  el.style.right = 'auto';
+  el.style.bottom = 'auto';
+  el.style.left = clampFloat(pos.x, el.offsetWidth || pos.w || 360, innerWidth) + 'px';
+  el.style.top = clampFloat(pos.y, el.offsetHeight || pos.h || 0, innerHeight) + 'px';
+}
+function makeFloat(el, handle, key, keepSize) {
+  handle.title = 'Drag to move';
+  placeFloat(el, floatPos[key], keepSize);
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('button, input, a')) return;
+    const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    let moved = false;
+    const move = ev => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      if (!moved) {
+        moved = true;
+        if (key === 'chat' && (document.body.classList.contains('dock') || document.body.classList.contains('deep'))) {
+          document.body.classList.remove('dock', 'deep');
+          fed = '';
+          paintFeed();
+          resize();
+        }
+        if (keepSize) { el.style.width = r.width + 'px'; el.style.height = r.height + 'px'; }
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.classList.add('dragging');
+        const sel = getSelection();
+        if (sel) sel.removeAllRanges();
+      }
+      el.style.left = clampFloat(ev.clientX - dx, el.offsetWidth, innerWidth) + 'px';
+      el.style.top = clampFloat(ev.clientY - dy, el.offsetHeight, innerHeight) + 'px';
+      ev.preventDefault();
+    };
+    const up = () => {
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', up);
+      el.classList.remove('dragging');
+      if (!moved) return;
+      floatPos[key] = { x: parseFloat(el.style.left), y: parseFloat(el.style.top),
+        w: el.offsetWidth, h: el.offsetHeight };
+      try { localStorage.setItem('h1float', JSON.stringify(floatPos)); } catch { /* private mode */ }
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', up);
+  });
+}
+makeFloat($('chat'), document.querySelector('#chat header'), 'chat', true);
+makeFloat($('info'), $('info'), 'info', false);
+addEventListener('resize', () => {
+  placeFloat($('chat'), floatPos.chat, true);
+  placeFloat($('info'), floatPos.info, false);
+});
+
+function flip(name) {
+  document.body.classList.toggle(name);
+  fed = "";
+  paintFeed();
+  if (name === "dock" || name === "list") resize();
+}
+$("deep").onclick = () => flip("deep");
+$("dock").onclick = () => flip("dock");
+$("showchat").onclick = () => flip("nochat");
+$("list").onclick = () => flip("list");
+$("showterms").onclick = () => { showTerms = !showTerms; touched = false; layout(); refresh(); };
+$("filter").oninput = paintFeed;
+$("houses").onclick = () => {
+  $("info").textContent = (run?.houses || []).map(h => `${h.name}: ${h.busy}/${h.slots}${h.down ? " down" : ""}`).join("\n");
+};
+hint();
 
 /* For looking at the view from the console or a test. */
 window.h1view = {
@@ -680,6 +1005,7 @@ window.h1view = {
 resize();
 poll();
 follow();
+stream();
 </script>
 </body>
 </html>

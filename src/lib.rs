@@ -11,6 +11,7 @@ pub mod daemon;
 pub mod endpoint;
 pub mod engine;
 pub mod env;
+pub mod feed;
 pub mod health;
 pub mod hub;
 pub mod init;
