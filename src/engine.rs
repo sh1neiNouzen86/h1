@@ -326,6 +326,7 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
         .join(" ")
         .replace("a.m.", "am")
         .replace("p.m.", "pm");
+    // Latest mention wins: scrollback keeps stale limit lines above new ones.
     let mut best: Option<(usize, Duration)> = None;
     for trigger in [
         "resets in",
@@ -349,7 +350,7 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
             }
             if let Some(wait) =
                 parse_reset_duration(&text[at + trigger.len()..], trigger == "retry-after")
-                && best.is_none_or(|(seen_at, _)| at < seen_at)
+                && best.is_none_or(|(seen_at, _)| at > seen_at)
             {
                 best = Some((at, wait));
             }
@@ -366,7 +367,7 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
             }
             if let Some(wait) =
                 parse_reset_clock(&text[at + trigger.len()..], now_local_secs_of_day)
-                && best.is_none_or(|(seen_at, _)| at < seen_at)
+                && best.is_none_or(|(seen_at, _)| at > seen_at)
             {
                 best = Some((at, wait));
             }
@@ -670,6 +671,39 @@ mod reset_in_tests {
         assert_eq!(
             reset_in("limit resets in 2h", 0),
             Some(Duration::from_secs(7_200))
+        );
+    }
+
+    #[test]
+    fn reads_twelve_am_and_pm() {
+        assert_eq!(
+            reset_in("resets 12pm", 6 * 3600),
+            Some(Duration::from_secs(6 * 3600))
+        );
+        assert_eq!(
+            reset_in("resets 12am", 6 * 3600),
+            Some(Duration::from_secs(18 * 3600))
+        );
+        assert_eq!(
+            reset_in("resets at 12:30 pm", 6 * 3600),
+            Some(Duration::from_secs(6 * 3600 + 1800))
+        );
+        assert_eq!(
+            reset_in("resets at 12:30 am", 18 * 3600),
+            Some(Duration::from_secs(6 * 3600 + 1800))
+        );
+    }
+
+    #[test]
+    fn newest_mention_on_screen_wins() {
+        // Scrollback keeps the old limit line above the new one.
+        assert_eq!(
+            reset_in("limit resets in 5h\nretrying\nlimit resets in 10m", 0),
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(
+            reset_in("resets 3pm\nlater: resets in 10m", 12 * 3600),
+            Some(Duration::from_secs(600))
         );
     }
 
