@@ -1,0 +1,1622 @@
+//! One view of every live run on this machine, in the look of `src/canvas.html`.
+//!
+//! Runs are found as `h1 canvas --all` finds them: from the daemon records
+//! under H1's state folder. Looking never starts a daemon.
+
+use crate::daemon::{Daemon, Pane, panes};
+use crate::{MONO, line, plain, x_y};
+use gpui::{
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
+    Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas, div, fill, font,
+    point, prelude::*, px, quad, rgb, size,
+};
+use serde_json::{Value, json};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const PAD: f32 = 6.0;
+const HEAD: f32 = 26.0;
+const GAP: f32 = 28.0;
+const ROW: f32 = 13.0;
+const TEXT_SIZE: f32 = 11.0;
+const NODE: (f32, f32) = (220.0, 92.0);
+const COLUMN: f32 = 250.0;
+const LEVEL: f32 = 150.0;
+const INSET: f32 = 16.0;
+const TITLE: f32 = 62.0;
+const CHAT: f32 = 380.0;
+
+/// The page's colours; the desktop's theme replaces the first five.
+#[derive(Clone, Copy)]
+struct Look {
+    background: u32,
+    foreground: u32,
+    accent: u32,
+    muted: u32,
+    selection: u32,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look {
+            background: 0x0d0807,
+            foreground: 0xf3e6df,
+            accent: 0xe8402e,
+            muted: 0x9c7a70,
+            selection: 0x3d1a14,
+        }
+    }
+}
+
+fn mix(a: u32, b: u32, part: f32) -> u32 {
+    let channel = |shift: u32| {
+        let (x, y) = (((a >> shift) & 255) as f32, ((b >> shift) & 255) as f32);
+        ((x + (y - x) * part).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+impl Look {
+    fn from(theme: &Value) -> Look {
+        let mut look = Look::default();
+        let take = |name: &str, into: &mut u32| {
+            if let Some(c) = theme[name]
+                .as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .and_then(|s| u32::from_str_radix(s, 16).ok())
+            {
+                *into = c;
+            }
+        };
+        take("background", &mut look.background);
+        take("foreground", &mut look.foreground);
+        take("accent", &mut look.accent);
+        take("muted", &mut look.muted);
+        take("selection", &mut look.selection);
+        look
+    }
+
+    fn side(&self) -> u32 {
+        mix(self.background, self.foreground, 0.05)
+    }
+    fn card(&self) -> u32 {
+        mix(self.background, self.foreground, 0.08)
+    }
+    fn line(&self) -> u32 {
+        mix(self.background, self.foreground, 0.14)
+    }
+}
+
+fn state_colour(state: &str) -> u32 {
+    match state {
+        "running" | "healthy" => 0x2f9e5b,
+        "starting" | "unhealthy" => 0xc99a2e,
+        "done" => 0x3b82c4,
+        "kia" | "failed" => 0xd64545,
+        _ => 0x2b323d,
+    }
+}
+
+/// Where H1 keeps its state, by the same rules as `scope::home`.
+fn home() -> Option<PathBuf> {
+    let var = |n: &str| {
+        std::env::var_os(n)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("H1_HOME")
+        .or_else(|| var("XDG_STATE_HOME").map(|p| p.join("h1")))
+        .or_else(|| var("HOME").map(|p| p.join(".local/state/h1")))
+}
+
+/// The daemons on record: scope, address, token.
+fn records() -> Vec<(String, String, String)> {
+    let Some(entries) = home().and_then(|h| std::fs::read_dir(h.join("scopes")).ok()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path().join("daemon.json")).ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
+            Some((
+                v["scope"].as_str()?.to_owned(),
+                format!("127.0.0.1:{}", v["port"].as_u64()?),
+                v["token"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct Live {
+    scope: String,
+    panes: Vec<Pane>,
+    /// The daemon's account of its plan, or null.
+    run: Value,
+    events: Vec<Value>,
+    feed: Vec<Value>,
+    theme: Value,
+}
+
+impl Live {
+    fn read(record: (String, String, String), old: Option<&Live>, feed: bool) -> Option<Live> {
+        let (scope, host, token) = record;
+        let daemon = Daemon::at(scope.clone().into(), host, token);
+        let held: &[Pane] = old.map_or(&[], |o| &o.panes);
+        let known: HashMap<String, u64> = held.iter().map(|p| (p.id.to_string(), p.rev)).collect();
+        let v = daemon
+            .ask(
+                "state",
+                &json!({ "known": known, "screens": true, "since": 0 }),
+            )
+            .ok()?;
+        let feed = if feed || old.is_none() {
+            daemon
+                .ask("feed", &json!({}))
+                .ok()
+                .and_then(|f| f["entries"].as_array().cloned())
+                .unwrap_or_default()
+        } else {
+            old.map_or_else(Vec::new, |o| o.feed.clone())
+        };
+        Some(Live {
+            scope,
+            panes: panes(&v, held),
+            run: v["run"].clone(),
+            events: v["events"].as_array().cloned().unwrap_or_default(),
+            feed,
+            theme: v["theme"].clone(),
+        })
+    }
+
+    /// Ask every daemon at once: a hung one must not stall the rest.
+    fn all(old: &[Live], feed: bool) -> Vec<Live> {
+        let mut found: Vec<Live> = std::thread::scope(|s| {
+            let asked: Vec<_> = records()
+                .into_iter()
+                .map(|r| {
+                    let before = old.iter().find(|o| o.scope == r.0);
+                    s.spawn(move || Live::read(r, before, feed))
+                })
+                .collect();
+            asked
+                .into_iter()
+                .filter_map(|h| h.join().ok().flatten())
+                .collect()
+        });
+        found.sort_by(|a, b| a.scope.cmp(&b.scope));
+        found.dedup_by(|a, b| a.scope == b.scope);
+        found
+    }
+
+    fn list(&self, name: &str) -> &[Value] {
+        self.run[name].as_array().map_or(&[], |a| a)
+    }
+
+    fn name(&self) -> String {
+        let folder = self.scope.rsplit('/').next().unwrap_or(&self.scope);
+        match self.run["file"].as_str().and_then(|f| f.rsplit('/').next()) {
+            Some(file) => format!("{folder} · {file}"),
+            None => folder.to_owned(),
+        }
+    }
+
+    /// What a terminal's box says: the plan's view of it first.
+    fn status(&self, p: &Pane) -> (&str, String) {
+        let unit = self
+            .list("units")
+            .iter()
+            .find(|u| u["pane"].as_u64() == Some(p.id));
+        let service = self
+            .list("services")
+            .iter()
+            .find(|s| s["pane"].as_u64() == Some(p.id));
+        let mut class = if p.note.starts_with("KIA") {
+            "kia"
+        } else if p.note.starts_with("done") {
+            "done"
+        } else if let Some(state) = service.and_then(|s| s["state"].as_str()) {
+            state
+        } else {
+            match p.exit {
+                None => "running",
+                Some(0) => "exited",
+                Some(_) => "failed",
+            }
+        };
+        let doing = unit.and_then(|u| u["doing"].as_str()).unwrap_or_default();
+        let running = p.exit.is_none() && class == "running";
+        if running && (doing.starts_with("trouble") || doing.contains("reply failed")) {
+            class = "failed";
+        }
+        let label = if running && !doing.is_empty() {
+            let tokens = unit
+                .and_then(|u| u["tokens"].as_u64())
+                .map_or(String::new(), |t| format!(" · {}k", (t + 500) / 1000));
+            format!("{}{tokens}", doing.chars().take(40).collect::<String>())
+        } else if running {
+            format!("running · quiet {}s", p.quiet)
+        } else {
+            class.to_owned()
+        };
+        (class, label)
+    }
+}
+
+/// `(run, terminal)`, by scope and name, so it survives a poll.
+type Unit = (String, String);
+
+#[derive(Clone)]
+struct Node {
+    at: (f32, f32),
+    title: String,
+    small: String,
+    chips: Vec<(String, String)>,
+    edge: Option<u32>,
+}
+
+#[derive(Clone)]
+struct Tile {
+    at: (f32, f32),
+    size: (f32, f32),
+    pane: Pane,
+    class: String,
+    label: String,
+    house: String,
+    cols: usize,
+    rows: usize,
+}
+
+/// A straight piece of a plan's line: from, to, dashed.
+type Link = ((f32, f32), (f32, f32), bool);
+
+/// One run's box, everything inside placed from its corner.
+#[derive(Clone)]
+struct Front {
+    scope: String,
+    size: (f32, f32),
+    title: String,
+    tag: String,
+    counts: String,
+    nodes: Vec<Node>,
+    links: Vec<Link>,
+    tiles: Vec<Tile>,
+}
+
+fn tally(live: &Live) -> String {
+    let n = |state: &str| {
+        live.list("units")
+            .iter()
+            .filter(|u| u["state"] == state)
+            .count()
+    };
+    let alive = live.panes.iter().filter(|p| p.exit.is_none()).count();
+    let mut parts = Vec::new();
+    for state in ["running", "waiting", "queued", "done", "failed"] {
+        if n(state) > 0 {
+            parts.push(format!("{} {state}", n(state)));
+        }
+    }
+    parts.push(format!(
+        "{alive} live terminal{}",
+        if alive == 1 { "" } else { "s" }
+    ));
+    if let Some(kia) = live.run["kia"].as_u64().filter(|k| *k > 0) {
+        parts.push(format!("{kia} KIA"));
+    }
+    parts.join(" · ")
+}
+
+/// Shelves no wider than `wide`: where each box goes and what they cover.
+fn shelve(sizes: &[(f32, f32)], wide: f32) -> (Vec<(f32, f32)>, (f32, f32)) {
+    let (mut x, mut y, mut high, mut width) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut put = Vec::new();
+    for &(w, h) in sizes {
+        if x > 0.0 && x + w > wide {
+            x = 0.0;
+            y += high + GAP;
+            high = 0.0;
+        }
+        put.push((x, y));
+        x += w + GAP;
+        width = width.max(x - GAP);
+        high = high.max(h);
+    }
+    (put, (width, y + high))
+}
+
+/// The packing that shows the boxes largest in a view of this shape.
+fn pack(sizes: &[(f32, f32)], view: (f32, f32)) -> (Vec<(f32, f32)>, (f32, f32)) {
+    let (mut best, mut score, mut sum) = (shelve(sizes, f32::MAX), 0.0, 0.0);
+    for (w, _) in sizes {
+        sum += w + GAP;
+        let (put, (width, height)) = shelve(sizes, sum);
+        let z = (view.0 / width.max(1.0)).min(view.1 / height.max(1.0));
+        if z > score {
+            (best, score) = ((put, (width, height)), z);
+        }
+    }
+    best
+}
+
+fn front(live: &Live, terminals: bool, cell: f32) -> Front {
+    let agents: Vec<&Value> = live
+        .list("productions")
+        .iter()
+        .filter(|p| p["kind"] == "agent")
+        .collect();
+    // Productions come in build order, so what one waits for is already placed.
+    let mut depth: HashMap<&str, usize> = HashMap::new();
+    let mut rows: Vec<Vec<&Value>> = Vec::new();
+    for p in &agents {
+        let d = p["after"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().and_then(|a| depth.get(a)))
+            .map(|d| d + 1)
+            .max()
+            .unwrap_or(0);
+        depth.insert(p["name"].as_str().unwrap_or_default(), d);
+        rows.resize_with(rows.len().max(d + 1), Vec::new);
+        rows[d].push(p);
+    }
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut at: HashMap<&str, (f32, f32)> = HashMap::new();
+    for (d, row) in rows.iter().enumerate() {
+        for (i, p) in row.iter().enumerate() {
+            let x = INSET + (i as f32 + (wide - row.len()) as f32 / 2.0) * COLUMN;
+            at.insert(
+                p["name"].as_str().unwrap_or_default(),
+                (x, TITLE + d as f32 * LEVEL),
+            );
+        }
+    }
+    let (mut nodes, mut links) = (Vec::new(), Vec::new());
+    for p in &agents {
+        let name = p["name"].as_str().unwrap_or_default();
+        let to = at[name];
+        for after in p["after"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some(&from) = at.get(after) {
+                let (a, b) = (
+                    (from.0 + NODE.0 / 2.0, from.1 + NODE.1),
+                    (to.0 + NODE.0 / 2.0, to.1),
+                );
+                let mid = b.1 - (LEVEL - NODE.1) / 2.0;
+                links.push((a, (a.0, mid), false));
+                links.push(((a.0, mid), (b.0, mid), false));
+                links.push(((b.0, mid), b, false));
+            }
+        }
+        if p["decide"] == true {
+            let (x, y) = (to.0 + NODE.0, to.1 + 25.0);
+            links.push(((x, y), (x + 22.0, y), true));
+            links.push(((x + 22.0, y), (x + 22.0, y + 45.0), true));
+            links.push(((x + 22.0, y + 45.0), (x, y + 45.0), true));
+        }
+        let units: Vec<&Value> = live
+            .list("units")
+            .iter()
+            .filter(|u| u["production"] == name)
+            .collect();
+        let n = |state: &str| units.iter().filter(|u| u["state"] == state).count();
+        let small: Vec<String> = ["running", "done", "failed", "waiting", "queued"]
+            .iter()
+            .filter(|s| n(s) > 0)
+            .map(|s| format!("{} {s}", n(s)))
+            .collect();
+        nodes.push(Node {
+            at: to,
+            title: name.to_owned(),
+            small: if units.is_empty() {
+                "not started".to_owned()
+            } else {
+                small.join(" · ")
+            },
+            chips: units
+                .iter()
+                .take(4)
+                .map(|u| {
+                    (
+                        u["name"].as_str().unwrap_or_default().to_owned(),
+                        u["state"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect(),
+            edge: ["failed", "running", "done"]
+                .iter()
+                .find(|s| n(s) > 0)
+                .map(|s| state_colour(s)),
+        });
+    }
+    let graph = (
+        wide as f32 * COLUMN,
+        if rows.is_empty() {
+            0.0
+        } else {
+            rows.len() as f32 * LEVEL - (LEVEL - NODE.1)
+        },
+    );
+
+    // With a plan the finished terminals stay as chips; without one they are
+    // all there is to look at.
+    let shown: Vec<&Pane> = live
+        .panes
+        .iter()
+        .filter(|p| terminals && (nodes.is_empty() || p.exit.is_none()))
+        .collect();
+    let mut tiles: Vec<Tile> = shown
+        .iter()
+        .map(|p| {
+            let (class, label) = live.status(p);
+            let cols = p.used.0.max(34).min(p.cols);
+            let rows = p.used.1.max(4).min(p.rows);
+            Tile {
+                at: (0.0, 0.0),
+                size: (
+                    2.0 * PAD + cols as f32 * cell,
+                    HEAD + rows as f32 * ROW + PAD,
+                ),
+                pane: (*p).clone(),
+                class: class.to_owned(),
+                label,
+                house: p.command.rsplit('/').next().unwrap_or_default().to_owned(),
+                cols,
+                rows,
+            }
+        })
+        .collect();
+    let sizes: Vec<_> = tiles.iter().map(|t| t.size).collect();
+    let (put, held) = pack(&sizes, (16.0, 9.0));
+    let top = TITLE + if graph.1 > 0.0 { graph.1 + GAP } else { 0.0 };
+    for (tile, (x, y)) in tiles.iter_mut().zip(put) {
+        tile.at = (INSET + x, top + y);
+    }
+    let body = if tiles.is_empty() {
+        TITLE + graph.1
+    } else {
+        top + held.1
+    };
+    let title = live.name();
+    let counts = tally(live);
+    let least = (title.chars().count() as f32 * 11.0)
+        .max(counts.chars().count() as f32 * 6.5)
+        .max(260.0);
+    Front {
+        scope: live.scope.clone(),
+        size: (graph.0.max(held.0).max(least) + 2.0 * INSET, body + INSET),
+        title,
+        tag: match live.run["milestone"]["round"].as_u64() {
+            Some(round) => format!("Run · round {round}"),
+            None if live.run.is_null() => "Terminals".to_owned(),
+            None => "Run".to_owned(),
+        },
+        counts,
+        nodes,
+        links,
+        tiles,
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Hit {
+    Nothing,
+    Front(usize),
+    Node(usize, usize),
+    Tile(usize, usize),
+}
+
+#[derive(Clone, PartialEq)]
+enum Keys {
+    /// Keys move the view.
+    View,
+    /// Keys go straight into a terminal.
+    Terminal(Unit),
+    /// Keys write a message.
+    Say,
+}
+
+struct Drag {
+    scope: Option<String>,
+    from: (f32, f32),
+    start: (f32, f32),
+}
+
+pub struct All {
+    focus: FocusHandle,
+    lives: Vec<Live>,
+    fronts: Vec<Front>,
+    places: HashMap<String, (f32, f32)>,
+    moved: HashSet<String>,
+    look: Look,
+    zoom: f32,
+    offset: (f32, f32),
+    touched: bool,
+    terminals: bool,
+    chat: bool,
+    list: bool,
+    keys: Keys,
+    target: Option<Unit>,
+    info: String,
+    draft: String,
+    talk: ScrollHandle,
+    drag: Option<Drag>,
+    canvas_at: Rc<Cell<Bounds<Pixels>>>,
+    cell: f32,
+    send: mpsc::Sender<(Unit, String, bool)>,
+}
+
+impl All {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> All {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let sample = "MMMMMMMMMMMMMMMMMMMM";
+        let measured = window.text_system().shape_line(
+            sample.into(),
+            px(TEXT_SIZE),
+            &plain(sample, font(MONO), 0),
+            None,
+        );
+        let cell = f32::from(measured.width()) / 20.0;
+        // Keys leave in order, on their own thread.
+        let (send, outbox) = mpsc::channel::<(Unit, String, bool)>();
+        std::thread::spawn(move || {
+            for ((scope, name), text, enter) in outbox {
+                let Some((_, host, token)) = records().into_iter().find(|r| r.0 == scope) else {
+                    eprintln!("h1-app: {scope} is gone; {name} was not told");
+                    continue;
+                };
+                let body = json!({ "name": name, "text": text, "enter": enter });
+                if let Err(e) = Daemon::at(scope.into(), host, token).ask("send", &body) {
+                    eprintln!("h1-app: could not type into {name}: {e}");
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let mut round = 0u32;
+            loop {
+                let Ok(old) = this.read_with(cx, |v, _| v.lives.clone()) else {
+                    break;
+                };
+                let feed = round.is_multiple_of(3);
+                round = round.wrapping_add(1);
+                let lives = cx
+                    .background_executor()
+                    .spawn(async move { Live::all(&old, feed) })
+                    .await;
+                if this
+                    .update(cx, |v, cx| {
+                        v.lives = lives;
+                        v.build();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+            }
+        })
+        .detach();
+        All {
+            focus,
+            lives: Vec::new(),
+            fronts: Vec::new(),
+            places: HashMap::new(),
+            moved: HashSet::new(),
+            look: Look::default(),
+            zoom: 1.0,
+            offset: (24.0, 60.0),
+            touched: false,
+            terminals: true,
+            chat: true,
+            list: false,
+            keys: Keys::View,
+            target: None,
+            info: String::new(),
+            draft: String::new(),
+            talk: ScrollHandle::new(),
+            drag: None,
+            canvas_at: Rc::default(),
+            cell,
+            send,
+        }
+    }
+
+    /// The canvas less what floats over it.
+    fn room(&self) -> (f32, f32) {
+        let view = self.canvas_at.get().size;
+        let chat = if self.chat { CHAT + 14.0 } else { 0.0 };
+        (
+            (f32::from(view.width) - chat).max(400.0),
+            f32::from(view.height).max(300.0),
+        )
+    }
+
+    fn build(&mut self) {
+        if let Some(live) = self.lives.first() {
+            self.look = Look::from(&live.theme);
+        }
+        self.fronts = self
+            .lives
+            .iter()
+            .map(|l| front(l, self.terminals, self.cell))
+            .collect();
+        let free: Vec<&Front> = self
+            .fronts
+            .iter()
+            .filter(|f| !self.moved.contains(&f.scope))
+            .collect();
+        let sizes: Vec<_> = free.iter().map(|f| f.size).collect();
+        let (put, _) = pack(&sizes, self.room());
+        for (front, at) in free.iter().zip(put) {
+            self.places.insert(front.scope.clone(), at);
+        }
+        if !self.touched {
+            self.fit();
+        }
+    }
+
+    fn place(&self, front: &Front) -> (f32, f32) {
+        self.places.get(&front.scope).copied().unwrap_or_default()
+    }
+
+    fn show(&mut self, (x, y, w, h): (f32, f32, f32, f32), most: f32) {
+        let (vw, vh) = self.room();
+        if w < 1.0 || h < 1.0 {
+            return;
+        }
+        self.zoom = ((vw - 48.0) / w).min((vh - 100.0) / h).min(most).max(0.05);
+        self.offset = (
+            (vw - w * self.zoom) / 2.0 - x * self.zoom,
+            (vh + 46.0 - h * self.zoom) / 2.0 - y * self.zoom,
+        );
+    }
+
+    fn fit(&mut self) {
+        let mut all: Option<(f32, f32, f32, f32)> = None;
+        for f in &self.fronts {
+            let (x, y) = self.place(f);
+            let (a, b, c, d) = all.unwrap_or((x, y, x + f.size.0, y + f.size.1));
+            all = Some((a.min(x), b.min(y), c.max(x + f.size.0), d.max(y + f.size.1)));
+        }
+        if let Some((a, b, c, d)) = all {
+            self.show((a, b, c - a, d - b), 1.0);
+        }
+    }
+
+    fn zoom_at(&mut self, at: (f32, f32), by: f32) {
+        let z = (self.zoom * by).clamp(0.05, 3.0);
+        self.offset = (
+            at.0 - (at.0 - self.offset.0) * z / self.zoom,
+            at.1 - (at.1 - self.offset.1) * z / self.zoom,
+        );
+        self.zoom = z;
+        self.touched = true;
+    }
+
+    fn local(&self, p: Point<Pixels>) -> (f32, f32) {
+        let (x, y) = x_y(p);
+        let (ox, oy) = x_y(self.canvas_at.get().origin);
+        (x - ox, y - oy)
+    }
+
+    fn hit(&self, at: (f32, f32)) -> Hit {
+        let world = (
+            (at.0 - self.offset.0) / self.zoom,
+            (at.1 - self.offset.1) / self.zoom,
+        );
+        let inside = |p: (f32, f32), s: (f32, f32)| {
+            world.0 >= p.0 && world.0 <= p.0 + s.0 && world.1 >= p.1 && world.1 <= p.1 + s.1
+        };
+        for (i, f) in self.fronts.iter().enumerate().rev() {
+            let origin = self.place(f);
+            if !inside(origin, f.size) {
+                continue;
+            }
+            let shift = |p: (f32, f32)| (origin.0 + p.0, origin.1 + p.1);
+            if let Some(t) = f.tiles.iter().position(|t| inside(shift(t.at), t.size)) {
+                return Hit::Tile(i, t);
+            }
+            if let Some(n) = f.nodes.iter().position(|n| inside(shift(n.at), NODE)) {
+                return Hit::Node(i, n);
+            }
+            return Hit::Front(i);
+        }
+        Hit::Nothing
+    }
+
+    /// Choose a unit: the info box tells about it and messages go to it.
+    fn pick(&mut self, scope: &str, name: &str) {
+        self.target = Some((scope.to_owned(), name.to_owned()));
+        let Some(live) = self.lives.iter().find(|l| l.scope == scope) else {
+            return;
+        };
+        let mut rows = vec![name.to_owned()];
+        if let Some(u) = live.list("units").iter().find(|u| u["name"] == name) {
+            for key in ["state", "production", "tokens", "attempt", "doing", "note"] {
+                match &u[key] {
+                    Value::String(s) if !s.is_empty() => rows.push(format!("{key}: {s}")),
+                    Value::Number(n) => rows.push(format!("{key}: {n}")),
+                    _ => {}
+                }
+            }
+        }
+        rows.push(live.scope.clone());
+        self.info = rows.join("\n");
+    }
+
+    fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let at = self.local(e.position);
+        let hit = self.hit(at);
+        self.keys = Keys::View;
+        let (mut rect, mut grabbed) = (None, None);
+        match hit {
+            Hit::Tile(i, t) => {
+                let front = self.fronts[i].clone();
+                let (tile, origin) = (&front.tiles[t], self.place(&front));
+                self.pick(&front.scope, &tile.pane.name);
+                self.keys = Keys::Terminal((front.scope.clone(), tile.pane.name.clone()));
+                rect = Some((
+                    origin.0 + tile.at.0,
+                    origin.1 + tile.at.1,
+                    tile.size.0,
+                    tile.size.1,
+                ));
+                grabbed = Some(front.scope);
+            }
+            Hit::Node(i, n) => {
+                let front = self.fronts[i].clone();
+                let (node, origin) = (&front.nodes[n], self.place(&front));
+                let unit = node
+                    .chips
+                    .iter()
+                    .find(|c| c.1 == "running")
+                    .or(node.chips.first());
+                match unit {
+                    Some((name, _)) => self.pick(&front.scope, name),
+                    None => self.info = format!("{}\n{}", node.title, node.small),
+                }
+                rect = Some((origin.0 + node.at.0, origin.1 + node.at.1, NODE.0, NODE.1));
+                grabbed = Some(front.scope);
+            }
+            Hit::Front(i) => {
+                let front = &self.fronts[i];
+                let (x, y) = self.place(front);
+                rect = Some((x, y, front.size.0, front.size.1));
+                grabbed = Some(front.scope.clone());
+            }
+            Hit::Nothing => self.info.clear(),
+        }
+        if e.click_count == 2 {
+            self.touched = rect.is_some();
+            match rect {
+                Some(rect) => self.show(rect, 1.6),
+                None => self.fit(),
+            }
+        } else {
+            let start = grabbed
+                .as_ref()
+                .and_then(|k| self.places.get(k))
+                .copied()
+                .unwrap_or(self.offset);
+            self.drag = Some(Drag {
+                scope: grabbed,
+                from: at,
+                start,
+            });
+        }
+        cx.notify();
+    }
+
+    fn pull(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.local(e.position);
+        let Some(drag) = &self.drag else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        let by = (at.0 - drag.from.0, at.1 - drag.from.1);
+        if by.0.hypot(by.1) < 4.0 {
+            return;
+        }
+        match &drag.scope {
+            Some(scope) => {
+                let to = (
+                    drag.start.0 + by.0 / self.zoom,
+                    drag.start.1 + by.1 / self.zoom,
+                );
+                self.places.insert(scope.clone(), to);
+                self.moved.insert(scope.clone());
+            }
+            None => self.offset = (drag.start.0 + by.0, drag.start.1 + by.1),
+        }
+        self.touched = true;
+        cx.notify();
+    }
+
+    fn release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.drag = None;
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (dx, dy) = x_y(e.delta.pixel_delta(px(24.0)));
+        if e.modifiers.control || e.modifiers.platform {
+            let at = self.local(e.position);
+            self.zoom_at(at, (dy * 0.006).exp());
+        } else {
+            self.offset = (self.offset.0 + dx, self.offset.1 + dy);
+            self.touched = true;
+        }
+        cx.notify();
+    }
+
+    fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.local(e.position);
+        self.zoom_at(at, (1.0 + e.delta).max(0.5));
+        cx.notify();
+    }
+
+    /// Send the draft to the chosen unit, or to the one `@name` picks.
+    fn say(&mut self) {
+        let mut text = self.draft.trim().to_owned();
+        let mut to = self.target.clone();
+        if let Some(rest) = text.strip_prefix('@')
+            && let Some((name, said)) = rest.split_once(char::is_whitespace)
+        {
+            let holds = |l: &&Live| l.panes.iter().any(|p| p.name == name);
+            // The chosen run first: two runs may both have a `muse-1`.
+            let chosen = to.as_ref().map(|t| t.0.clone());
+            let found = self
+                .lives
+                .iter()
+                .filter(|l| Some(&l.scope) == chosen.as_ref())
+                .find(holds)
+                .or_else(|| self.lives.iter().find(holds));
+            match found {
+                Some(live) => to = Some((live.scope.clone(), name.to_owned())),
+                None => {
+                    self.info = format!("No terminal is called {name}.");
+                    return;
+                }
+            }
+            text = said.trim().to_owned();
+        }
+        match to {
+            Some(unit) if !text.is_empty() => {
+                self.info = format!("Sent to {}: {text}", unit.1);
+                self.target = Some(unit.clone());
+                let _ = self.send.send((unit, text, true));
+                self.draft.clear();
+                self.talk.scroll_to_bottom();
+            }
+            None => self.info = "Click a block or start with @name.".to_owned(),
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if k.modifiers.platform {
+            return;
+        }
+        match self.keys.clone() {
+            Keys::View => {
+                if matches!(k.key.as_str(), "f" | "escape") {
+                    self.touched = false;
+                    self.fit();
+                }
+            }
+            Keys::Say => match k.key.as_str() {
+                "enter" => self.say(),
+                "backspace" => {
+                    self.draft.pop();
+                }
+                "escape" => self.keys = Keys::View,
+                "v" if k.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        self.draft.push_str(&text.replace('\n', " "));
+                    }
+                }
+                _ => {
+                    if let Some(text) = k.key_char.as_ref().filter(|_| !k.modifiers.control) {
+                        self.draft.push_str(text);
+                    }
+                }
+            },
+            Keys::Terminal(unit) => {
+                let named = match k.key.as_str() {
+                    "enter" => Some("\r"),
+                    "tab" => Some("\t"),
+                    "escape" => Some("\x1b"),
+                    "backspace" => Some("\x7f"),
+                    "up" => Some("\x1b[A"),
+                    "down" => Some("\x1b[B"),
+                    "right" => Some("\x1b[C"),
+                    "left" => Some("\x1b[D"),
+                    _ => None,
+                };
+                let data = match named {
+                    Some(n) => Some(n.to_owned()),
+                    None if k.modifiers.control => k
+                        .key
+                        .chars()
+                        .next()
+                        .filter(|c| k.key.len() == 1 && c.is_ascii_alphabetic())
+                        .map(|c| ((c.to_ascii_uppercase() as u8 & 31) as char).to_string()),
+                    None => k.key_char.clone(),
+                };
+                if let Some(data) = data {
+                    let _ = self.send.send((unit, data, false));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn board(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (z, offset, look, cell) = (self.zoom, self.offset, self.look, self.cell);
+        let at = self.canvas_at.clone();
+        let fronts: Vec<(Front, (f32, f32))> = self
+            .fronts
+            .iter()
+            .map(|f| (f.clone(), self.place(f)))
+            .collect();
+        let target = self.target.clone();
+        let painted = canvas(
+            move |b, _, _| at.set(b),
+            move |b, _, window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                    paint(
+                        window,
+                        cx,
+                        b,
+                        &fronts,
+                        target.as_ref(),
+                        z,
+                        offset,
+                        look,
+                        cell,
+                    );
+                });
+            },
+        )
+        .size_full();
+        div()
+            .size_full()
+            .overflow_hidden()
+            .on_scroll(cx.listener(Self::wheel))
+            .on_pinch(cx.listener(Self::pinch))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_move(cx.listener(Self::pull))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .child(painted)
+            .into_any_element()
+    }
+
+    fn button(&self, id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+        let look = self.look;
+        div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(rgb(look.line()))
+            .bg(rgb(look.card()))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(rgb(look.muted)))
+            .child(label.into())
+    }
+
+    fn bar(&self, cx: &mut Context<Self>) -> Div {
+        let live: usize = self
+            .lives
+            .iter()
+            .map(|l| l.panes.iter().filter(|p| p.exit.is_none()).count())
+            .sum();
+        let runs = self.fronts.len();
+        div()
+            .absolute()
+            .left_0()
+            .right(px(if self.chat { CHAT + 14.0 } else { 0.0 }))
+            .top_0()
+            .h(px(46.0))
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Battlefield"))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(self.look.muted))
+                            .child(if runs == 0 {
+                                "no run is live on this machine".to_owned()
+                            } else {
+                                format!(
+                                    "{runs} live run{} · {live} live terminals",
+                                    if runs == 1 { "" } else { "s" }
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                self.button("list", "List")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.list = !v.list;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                self.button("terminals", "Terminals")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.terminals = !v.terminals;
+                        v.touched = false;
+                        v.build();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                self.button("chat", "Chat")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.chat = !v.chat;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                self.button("tidy", "Tidy")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.moved.clear();
+                        v.touched = false;
+                        v.build();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn side(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let rows = self.fronts.iter().enumerate().map(|(i, f)| {
+            div()
+                .id(("run", i))
+                .px_2()
+                .py_1()
+                .rounded(px(7.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(look.card())))
+                .child(div().truncate().child(f.title.clone()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(look.muted))
+                        .child(f.counts.clone()),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(f) = v.fronts.get(i) {
+                        let ((x, y), size) = (v.place(f), f.size);
+                        v.touched = true;
+                        v.show((x, y, size.0, size.1), 1.4);
+                        cx.notify();
+                    }
+                }))
+        });
+        div()
+            .id("side")
+            .absolute()
+            .left_0()
+            .top(px(46.0))
+            .bottom_0()
+            .w(px(232.0))
+            .overflow_y_scroll()
+            .p_2()
+            .bg(rgb(look.side()))
+            .border_r_1()
+            .border_color(rgb(look.line()))
+            .occlude()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn feed(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        // (when, who, words, tool, to it, run)
+        let mut said: Vec<(i64, String, String, bool, bool, String)> = Vec::new();
+        for l in &self.lives {
+            for m in &l.feed {
+                said.push((
+                    m["at"].as_i64().unwrap_or(0),
+                    text(&m["who"]),
+                    text(&m["text"]),
+                    m["tool"] == true,
+                    m["to_it"] == true,
+                    l.scope.clone(),
+                ));
+            }
+            for e in &l.events {
+                let kind = text(&e["kind"]);
+                if ["spawn", "spawned", "done", "kia", "killed", "failed"].contains(&kind.as_str())
+                {
+                    let detail: String = text(&e["detail"]).chars().take(120).collect();
+                    said.push((
+                        e["at_ms"].as_i64().unwrap_or(0) / 1000,
+                        text(&e["pane"]),
+                        format!("{kind} {detail}"),
+                        true,
+                        false,
+                        l.scope.clone(),
+                    ));
+                }
+            }
+        }
+        said.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let from = said.len().saturating_sub(40);
+        let messages = said.split_off(from).into_iter().enumerate().map(
+            |(i, (_, who, words, tool, to_it, scope))| {
+                let run = scope.rsplit('/').next().unwrap_or_default().to_owned();
+                let head = format!("{}{who} · {run}", if to_it { "to " } else { "" });
+                let name = who.clone();
+                div()
+                    .id(("said", i))
+                    .flex_none()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(10.0))
+                    .cursor_pointer()
+                    .when(tool, |d| {
+                        d.border_1()
+                            .border_color(rgb(look.line()))
+                            .text_size(px(11.0))
+                    })
+                    .when(!tool, |d| d.bg(rgb(look.card())))
+                    .when(to_it, |d| d.bg(rgb(look.selection)).ml(px(40.0)))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(look.muted))
+                            .child(head),
+                    )
+                    .child(words.chars().take(600).collect::<String>())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.pick(&scope, &name);
+                        cx.notify();
+                    }))
+            },
+        );
+        let typing = self.keys == Keys::Say;
+        let hint = match &self.target {
+            Some((_, name)) => format!("Message {name}  (@name picks another)"),
+            None => "@name your message".to_owned(),
+        };
+        div()
+            .absolute()
+            .right(px(14.0))
+            .top(px(14.0))
+            .bottom(px(14.0))
+            .w(px(CHAT))
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(16.0))
+            .bg(rgb(look.side()))
+            .border_1()
+            .border_color(rgb(look.line()))
+            .occlude()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Live"))
+            .child(
+                div()
+                    .id("feed")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.talk)
+                    .children(messages),
+            )
+            .child(
+                div()
+                    .id("say")
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.0))
+                    .bg(rgb(look.card()))
+                    .border_1()
+                    .border_color(rgb(if typing { look.accent } else { look.line() }))
+                    .cursor_text()
+                    .when(self.draft.is_empty(), |d| d.text_color(rgb(look.muted)))
+                    .child(if self.draft.is_empty() {
+                        hint
+                    } else {
+                        self.draft.clone()
+                    })
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        v.focus.focus(window, cx);
+                        v.keys = Keys::Say;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint(
+    window: &mut Window,
+    cx: &mut App,
+    b: Bounds<Pixels>,
+    fronts: &[(Front, (f32, f32))],
+    target: Option<&Unit>,
+    z: f32,
+    offset: (f32, f32),
+    look: Look,
+    cell: f32,
+) {
+    let (ox, oy) = x_y(b.origin);
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    window.paint_quad(fill(b, rgb(look.background)));
+    let step = 24.0 * z * if z < 0.4 { 4.0 } else { 1.0 };
+    if step > 6.0 {
+        let mut x = offset.0.rem_euclid(step);
+        while x < w {
+            let mut y = offset.1.rem_euclid(step);
+            while y < h {
+                window.paint_quad(fill(
+                    Bounds::new(point(px(ox + x), px(oy + y)), size(px(1.5), px(1.5))),
+                    rgb(mix(look.background, look.muted, 0.33)),
+                ));
+                y += step;
+            }
+            x += step;
+        }
+    }
+    let ui = font(".SystemUIFont");
+    let mut bold = ui.clone();
+    bold.weight = FontWeight::SEMIBOLD;
+    for (front, origin) in fronts {
+        let place = |p: (f32, f32)| {
+            point(
+                px(ox + offset.0 + (origin.0 + p.0) * z),
+                px(oy + offset.1 + (origin.1 + p.1) * z),
+            )
+        };
+        let rect =
+            |p: (f32, f32), s: (f32, f32)| Bounds::new(place(p), size(px(s.0 * z), px(s.1 * z)));
+        let whole = rect((0.0, 0.0), front.size);
+        if !whole.intersects(&b) {
+            continue;
+        }
+        let boxed = |window: &mut Window,
+                     r: Bounds<Pixels>,
+                     radius: f32,
+                     bg: u32,
+                     edge: u32,
+                     width: f32| {
+            window.paint_quad(quad(
+                r,
+                px(radius * z),
+                rgb(bg),
+                px(width),
+                rgb(edge),
+                BorderStyle::Solid,
+            ));
+        };
+        // Words too small to read are left out.
+        let words = |window: &mut Window,
+                     cx: &mut App,
+                     p: (f32, f32),
+                     text: &str,
+                     size_px: f32,
+                     colour: u32,
+                     heavy: bool| {
+            if size_px * z >= 4.0 {
+                let face = if heavy { bold.clone() } else { ui.clone() };
+                line(
+                    window,
+                    cx,
+                    place(p),
+                    text.to_owned(),
+                    size_px * z,
+                    plain(text, face, colour),
+                    None,
+                );
+            }
+        };
+        boxed(window, whole, 14.0, look.side(), look.accent, 2.0);
+        words(
+            window,
+            cx,
+            (INSET, 8.0),
+            &front.tag,
+            11.0,
+            look.accent,
+            true,
+        );
+        words(
+            window,
+            cx,
+            (INSET, 21.0),
+            &front.title,
+            19.0,
+            look.foreground,
+            true,
+        );
+        words(
+            window,
+            cx,
+            (INSET, 45.0),
+            &front.counts,
+            11.0,
+            look.muted,
+            false,
+        );
+        for &(a, c, dashed) in &front.links {
+            let colour = if dashed { look.accent } else { look.muted };
+            let (x, y) = (a.0.min(c.0), a.1.min(c.1));
+            let (long, tall) = ((a.0 - c.0).abs(), (a.1 - c.1).abs());
+            let (length, flat) = (long.max(tall), long >= tall);
+            // A dashed line is short pieces with room between.
+            let (piece, every) = if dashed {
+                (7.0, 13.0)
+            } else {
+                (length, length.max(1.0))
+            };
+            let mut at = 0.0;
+            while at < length {
+                let run = piece.min(length - at);
+                let (p, s) = if flat {
+                    ((x + at, y - 0.75), (run, 1.5))
+                } else {
+                    ((x - 0.75, y + at), (1.5, run))
+                };
+                window.paint_quad(fill(rect(p, s), rgb(colour)));
+                at += every;
+            }
+        }
+        for node in &front.nodes {
+            let edge = node.edge.unwrap_or(look.line());
+            boxed(window, rect(node.at, NODE), 12.0, look.card(), edge, 2.0);
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: rect(node.at, NODE),
+                }),
+                |window| {
+                    let (x, y) = node.at;
+                    words(
+                        window,
+                        cx,
+                        (x + 12.0, y + 9.0),
+                        &node.title,
+                        15.0,
+                        look.foreground,
+                        true,
+                    );
+                    words(
+                        window,
+                        cx,
+                        (x + 12.0, y + 30.0),
+                        &node.small,
+                        12.0,
+                        look.muted,
+                        false,
+                    );
+                    for (i, (name, state)) in node.chips.iter().enumerate() {
+                        let at = (
+                            x + 12.0 + (i % 2) as f32 * 100.0,
+                            y + 50.0 + (i / 2) as f32 * 19.0,
+                        );
+                        let picked = target.is_some_and(|t| t.0 == front.scope && &t.1 == name);
+                        let edge = if picked {
+                            look.accent
+                        } else {
+                            state_colour(state)
+                        };
+                        boxed(window, rect(at, (96.0, 16.0)), 8.0, look.card(), edge, 1.0);
+                        let short: String = name.chars().take(14).collect();
+                        words(
+                            window,
+                            cx,
+                            (at.0 + 7.0, at.1 + 1.0),
+                            &short,
+                            11.0,
+                            look.foreground,
+                            false,
+                        );
+                    }
+                },
+            );
+        }
+        for tile in &front.tiles {
+            let whole = rect(tile.at, tile.size);
+            if !whole.intersects(&b) {
+                continue;
+            }
+            let colour = state_colour(&tile.class);
+            let picked = target.is_some_and(|t| t.0 == front.scope && t.1 == tile.pane.name);
+            boxed(window, whole, 10.0, look.background, colour, 0.0);
+            window.with_content_mask(Some(ContentMask { bounds: whole }), |window| {
+                let (x, y) = tile.at;
+                window.paint_quad(fill(
+                    rect(tile.at, (tile.size.0, HEAD)),
+                    rgb(look.selection),
+                ));
+                let name = format!("{}  {}", tile.pane.name, tile.house);
+                words(
+                    window,
+                    cx,
+                    (x + 6.0, y + 6.0),
+                    &name,
+                    12.0,
+                    look.foreground,
+                    true,
+                );
+                let room = tile.size.0 - name.chars().count() as f32 * 7.0 - 24.0;
+                let label: String = tile
+                    .label
+                    .chars()
+                    .take((room / 6.5).max(0.0) as usize)
+                    .collect();
+                let at = x + tile.size.0 - label.chars().count() as f32 * 6.0 - 8.0;
+                words(
+                    window,
+                    cx,
+                    (at, y + 7.0),
+                    &label,
+                    11.0,
+                    look.foreground,
+                    false,
+                );
+                terminal(window, cx, tile, place((x + PAD, y + HEAD)), z, cell);
+                if tile.class == "kia" || tile.class == "done" {
+                    let high = 34.0f32.min(tile.size.1 / 4.0);
+                    let top = y + (tile.size.1 - high) / 2.0;
+                    window.paint_quad(fill(rect((x, top), (tile.size.0, high)), rgb(colour)));
+                    let text = if tile.class == "done" {
+                        "done"
+                    } else {
+                        &tile.pane.note
+                    };
+                    let left = x + (tile.size.0 - text.chars().count() as f32 * high * 0.36) / 2.0;
+                    words(
+                        window,
+                        cx,
+                        (left.max(x + 4.0), top + high * 0.12),
+                        text,
+                        high * 0.65,
+                        0xffffff,
+                        true,
+                    );
+                }
+            });
+            window.paint_quad(quad(
+                whole,
+                px(10.0 * z),
+                gpui::transparent_black(),
+                px(if picked { 3.0 } else { 1.5 }),
+                rgb(if picked { look.accent } else { colour }),
+                BorderStyle::Solid,
+            ));
+        }
+    }
+}
+
+/// A terminal's words, or a bar for each when they are too small to read.
+fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z: f32, cell: f32) {
+    let (left, top) = x_y(at);
+    let (size_px, row_high) = (TEXT_SIZE * z, ROW * z);
+    if row_high < 1.4 {
+        return;
+    }
+    let mono = font(MONO);
+    let mut heavy = mono.clone();
+    heavy.weight = FontWeight::BOLD;
+    for (row, runs) in tile.pane.screen.iter().take(tile.rows).enumerate() {
+        let y = top + row as f32 * row_high;
+        if row_high < 5.5 {
+            let mut col = 0;
+            for run in runs {
+                if !run.text.trim().is_empty() {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(px(left + col as f32 * cell * z), px(y + row_high * 0.25)),
+                            size(
+                                px(run.text.trim_end().chars().count() as f32 * cell * z),
+                                px(row_high * 0.5),
+                            ),
+                        ),
+                        rgb(run.fg.unwrap_or(0x6f6f6f)),
+                    ));
+                }
+                col += run.text.chars().count();
+            }
+            continue;
+        }
+        let mut text = String::new();
+        let mut styled = Vec::new();
+        let mut col = 0;
+        for run in runs {
+            if run.text.is_empty() || col >= tile.cols {
+                continue;
+            }
+            col += run.text.chars().count();
+            text.push_str(&run.text);
+            styled.push(gpui::TextRun {
+                len: run.text.len(),
+                font: if run.bold {
+                    heavy.clone()
+                } else {
+                    mono.clone()
+                },
+                color: rgb(run.fg.unwrap_or(0xc9cdd3)).into(),
+                background_color: run.bg.map(|c| rgb(c).into()),
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        line(
+            window,
+            cx,
+            point(px(left), px(y)),
+            text,
+            size_px,
+            styled,
+            Some(cell * z),
+        );
+    }
+}
+
+impl Render for All {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .bg(rgb(self.look.background))
+            .text_color(rgb(self.look.foreground))
+            .text_size(px(13.0))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(self.board(cx))
+            .child(self.bar(cx))
+            .when(self.list, |d| d.child(self.side(cx)))
+            .when(!self.info.is_empty(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(if self.list { 246.0 } else { 14.0 }))
+                        .top(px(54.0))
+                        .max_w(px(360.0))
+                        .px(px(10.0))
+                        .py_2()
+                        .rounded(px(10.0))
+                        .bg(rgb(self.look.side()))
+                        .border_1()
+                        .border_color(rgb(self.look.accent))
+                        .occlude()
+                        .child(self.info.clone()),
+                )
+            })
+            .when(self.chat, |d| d.child(self.feed(cx)))
+    }
+}

@@ -31,8 +31,10 @@ pub mod services;
 pub mod session;
 pub mod sessions;
 pub mod signin;
+#[cfg(feature = "usage")]
 pub mod tracker;
 pub mod units;
+#[cfg(feature = "usage")]
 pub mod usage;
 pub mod versions;
 

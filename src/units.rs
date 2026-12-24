@@ -678,6 +678,25 @@ impl Units {
             }
             "tool_done" => {
                 u.tools.remove(&text);
+                // Each action that changed files gets its own version. Only
+                // the tool's name is taken: never its arguments or result.
+                let tool: String = body["tool"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .take(40)
+                    .collect();
+                if !matches!(tool.as_str(), "read" | "grep" | "find" | "ls")
+                    && let Some(w) = &self.versions
+                {
+                    let why = format!("tool {tool}");
+                    w.snapshot(
+                        crate::versions::Who::new(&u.name, u.attempt),
+                        crate::versions::Paths::All,
+                        why.trim_end(),
+                    );
+                }
                 (false, String::new())
             }
             "call" => {
@@ -1255,6 +1274,11 @@ impl Units {
                 let u = &mut self.list[i];
                 u.pane = Some(id);
                 u.state = State::Running;
+                if let Some(w) = &self.versions {
+                    // Where this unit began: what `restore` undoes it to.
+                    let who = crate::versions::Who::new(&u.name, u.attempt);
+                    w.snapshot(who, crate::versions::Paths::All, "start");
+                }
                 u.note.clear();
                 u.signin_keys = signin_keys;
                 u.note.clear();
@@ -1390,6 +1414,11 @@ impl Units {
                 let u = &mut self.list[i];
                 u.pane = Some(pane);
                 u.state = State::Running;
+                if let Some(w) = &self.versions {
+                    // Where this unit began: what `restore` undoes it to.
+                    let who = crate::versions::Who::new(&u.name, u.attempt);
+                    w.snapshot(who, crate::versions::Paths::All, "start");
+                }
                 u.note.clear();
                 self.log_check(plan, i, "spawn", true, "");
             }

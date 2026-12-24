@@ -246,6 +246,10 @@ or file contents.
 
 These commands are refused inside a unit. Plans do not act on the numbers yet.
 
+Usage and the tracker are behind the `usage` Cargo feature, on by default.
+Build without them with `cargo build --no-default-features`: the `h1 usage`
+and `h1 tracker` commands are then left out entirely.
+
 ## When H1 runs in the background
 
 H1 starts its processes when a command needs them and stops them when there is
@@ -295,12 +299,10 @@ never pass through into them. One chat box under the canvas and the conversation
 is the only way to write: click an agent to pick it, or write to one with `@name`.
 Chat is one group conversation of the agents whose session folders `h1.chat.json`
 lists (`members`: `name`, `sessions`), shown unmasked; pick several there.
-The Modules view draws `h1.modules.svg` from the scope and follows it as it
-changes; `{{working:a,b}}` in the drawing turns on while terminal `a` or `b` is writing. It builds on
-its own, so the runtime needs no desktop libraries.
+It builds on its own, so the runtime needs no desktop libraries.
 
     cargo build --release --manifest-path app/Cargo.toml
-    h1-app [--scope DIR] [--h1 PATH] [--view canvas|focus|modules]
+    h1-app [--all] [--scope DIR] [--h1 PATH] [--view canvas|chat]
 
 ## What happens to a unit
 

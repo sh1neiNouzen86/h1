@@ -5,9 +5,13 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, logs, scope, sessions, signin, tracker, usage};
+use h1::{bunker, daemon, logs, scope, sessions, signin};
+#[cfg(feature = "usage")]
+use h1::{tracker, usage};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+#[cfg(feature = "usage")]
+use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -168,6 +172,7 @@ enum Cmd {
         #[arg(long)]
         print: bool,
     },
+    #[cfg(feature = "usage")]
     /// What is left of each service's limits
     #[command(args_conflicts_with_subcommands = true)]
     Usage {
@@ -179,6 +184,7 @@ enum Cmd {
         #[arg(long)]
         host: Option<String>,
     },
+    #[cfg(feature = "usage")]
     /// The one process that holds the usage numbers
     Tracker {
         #[command(subcommand)]
@@ -231,6 +237,7 @@ enum Cmd {
     },
 }
 
+#[cfg(feature = "usage")]
 #[derive(Subcommand)]
 enum UsageCmd {
     /// Record one JSON object from stdin
@@ -269,6 +276,7 @@ enum UsageCmd {
     },
 }
 
+#[cfg(feature = "usage")]
 #[derive(Subcommand)]
 enum TrackerCmd {
     /// Hold the numbers; other commands start this themselves
@@ -969,8 +977,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .iter()
                 .map(|path| std::path::absolute(path).map_err(|e| e.to_string()))
                 .collect::<Result<_, _>>()?;
-            version_store(&scope)?.restore(&VersionId(id.clone()), &paths)?;
+            let store = version_store(&scope)?;
+            let id = VersionId(id);
+            // What is here now, so that a restore can be undone.
+            let before =
+                store.snapshot(&Who::shared(), h1::versions::Paths::All, "before restore")?;
+            store.restore(&id, &paths)?;
             println!("restored from {id}");
+            println!("what was here is version {before}");
+            if paths.is_empty() {
+                let left = store.added(&id, &before)?;
+                if !left.is_empty() {
+                    println!("newer files left in place (name them to remove them):");
+                    println!("  h1 restore {id} -- {}", left.join(" "));
+                }
+            }
         }
         Cmd::Fork { id, dir } => {
             if std::env::var_os("H1_UNIT").is_some() {
@@ -1055,11 +1076,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 println!("nothing found");
             }
             for hit in &found {
-                println!(
-                    "{:.2}  {}",
-                    hit["score"].as_f64().unwrap_or(0.0),
-                    hit["unit"].as_str().unwrap_or("")
-                );
+                let score = hit["score"].as_f64().unwrap_or(0.0);
+                let unit = hit["unit"].as_str().unwrap_or("");
+                match unit.split_once('@') {
+                    Some((unit, id)) => {
+                        println!("{score:.2}  {unit}  version {id}  (h1 restore {id})");
+                    }
+                    None => println!("{score:.2}  {unit}"),
+                }
                 for line in hit["text"].as_str().unwrap_or("").lines() {
                     println!("    {line}");
                 }
@@ -1242,13 +1266,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             None => println!("nothing is running in {}", scope.display()),
         },
         Cmd::Daemon => daemon::serve(scope)?,
+        #[cfg(feature = "usage")]
         Cmd::Usage {
             command: Some(UsageCmd::Statusline { kind, then }),
             ..
         } => usage::statusline(&scope::home(), &kind, then.as_deref()),
+        #[cfg(feature = "usage")]
         Cmd::Usage { .. } | Cmd::Tracker { .. } if std::env::var_os("H1_UNIT").is_some() => {
             return Err("usage numbers are not for units".into());
         }
+        #[cfg(feature = "usage")]
         Cmd::Usage {
             command: Some(UsageCmd::Report),
             ..
@@ -1264,6 +1291,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let record: Value = serde_json::from_str(&text).map_err(|e| format!("stdin: {e}"))?;
             tracker::ask(&scope::home(), &json!({ "op": "report", "record": record }))?;
         }
+        #[cfg(feature = "usage")]
         Cmd::Usage {
             command: Some(UsageCmd::Sessions { json }),
             ..
@@ -1274,10 +1302,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 print!("{}", usage::sessions_text(&scope::home()));
             }
         }
+        #[cfg(feature = "usage")]
         Cmd::Usage {
             command: Some(UsageCmd::Listen { port }),
             ..
         } => usage::listen(&scope::home(), port)?,
+        #[cfg(feature = "usage")]
         Cmd::Usage {
             command: Some(UsageCmd::Telemetry { json }),
             ..
@@ -1290,6 +1320,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 print!("{}", usage::telemetry_text(&scope::home()));
             }
         }
+        #[cfg(feature = "usage")]
         Cmd::Usage {
             command:
                 Some(UsageCmd::Install {
@@ -1301,6 +1332,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => {
             print!("{}", usage::install(&kind, settings.as_deref(), dry_run)?)
         }
+        #[cfg(feature = "usage")]
         Cmd::Usage { json, host, .. } => {
             let records = match host {
                 Some(host) => tracker::remote(&host)?,
@@ -1316,9 +1348,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 print!("{}", tracker::table(&records, tracker::now()));
             }
         }
+        #[cfg(feature = "usage")]
         Cmd::Tracker {
             command: TrackerCmd::Serve,
         } => tracker::serve(&scope::home())?,
+        #[cfg(feature = "usage")]
         Cmd::Tracker {
             command: TrackerCmd::Stop,
         } => {

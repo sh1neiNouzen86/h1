@@ -88,7 +88,6 @@ pub struct State {
     pub scope: String,
     pub panes: Vec<Pane>,
     pub plan: Option<Plan>,
-    pub modules: Option<String>,
     pub chat: crate::chat::Chat,
 }
 
@@ -171,6 +170,55 @@ fn plan(fronts: &Value) -> Option<Plan> {
     })
 }
 
+/// The terminals of a `state` answer. Screens already held at the same
+/// revision are kept.
+pub fn panes(v: &Value, old: &[Pane]) -> Vec<Pane> {
+    let list = v["panes"].as_array().cloned().unwrap_or_default();
+    list.iter()
+        .map(|p| {
+            let (id, cols, rows) = (
+                number(&p["id"]),
+                number(&p["cols"]) as usize,
+                number(&p["rows"]) as usize,
+            );
+            let before = old.iter().find(|o| o.id == id);
+            let fresh = screen(&p["screen"]);
+            let same_size = before.is_some_and(|o| (o.cols, o.rows) == (cols, rows));
+            let used = match (&fresh, before) {
+                // Grows with what is shown; shrinks only on a resize.
+                (Some(s), Some(o)) if same_size => {
+                    let now = extent(s);
+                    (now.0.max(o.used.0), now.1.max(o.used.1))
+                }
+                (Some(s), _) => extent(s),
+                (None, Some(o)) => o.used,
+                (None, None) => (0, 0),
+            };
+            Pane {
+                id,
+                name: word(&p["name"]),
+                cols,
+                rows,
+                exit: p["exit"].as_i64(),
+                note: word(&p["note"]),
+                rev: if fresh.is_some() {
+                    number(&p["rev"])
+                } else {
+                    before.map_or(0, |o| o.rev)
+                },
+                quiet: number(&p["quiet"]),
+                age: number(&p["age"]),
+                pid: number(&p["pid"]),
+                command: word(&p["command"]),
+                screen: fresh
+                    .or_else(|| before.map(|o| o.screen.clone()))
+                    .unwrap_or_default(),
+                used,
+            }
+        })
+        .collect()
+}
+
 impl Daemon {
     pub fn new(h1: String, scope: PathBuf) -> Daemon {
         Daemon {
@@ -179,6 +227,19 @@ impl Daemon {
             address: None,
             chat: Default::default(),
         }
+    }
+
+    /// A daemon already running at a known address.
+    pub fn at(scope: PathBuf, host: String, token: String) -> Daemon {
+        Daemon {
+            address: Some((host, token)),
+            ..Daemon::new("h1".to_owned(), scope)
+        }
+    }
+
+    /// One request to the address held, never starting a daemon.
+    pub fn ask(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.post(path, body)
     }
 
     fn connect(&mut self) -> Result<(), String> {
@@ -247,56 +308,11 @@ impl Daemon {
             "state",
             &json!({ "known": known, "screens": true, "since": 0 }),
         )?;
-        let panes = v["panes"].as_array().cloned().unwrap_or_default();
-        let panes = panes
-            .iter()
-            .map(|p| {
-                let (id, cols, rows) = (
-                    number(&p["id"]),
-                    number(&p["cols"]) as usize,
-                    number(&p["rows"]) as usize,
-                );
-                let before = old.iter().find(|o| o.id == id);
-                let fresh = screen(&p["screen"]);
-                let same_size = before.is_some_and(|o| (o.cols, o.rows) == (cols, rows));
-                let used = match (&fresh, before) {
-                    // Grows with what is shown; shrinks only on a resize.
-                    (Some(s), Some(o)) if same_size => {
-                        let now = extent(s);
-                        (now.0.max(o.used.0), now.1.max(o.used.1))
-                    }
-                    (Some(s), _) => extent(s),
-                    (None, Some(o)) => o.used,
-                    (None, None) => (0, 0),
-                };
-                Pane {
-                    id,
-                    name: word(&p["name"]),
-                    cols,
-                    rows,
-                    exit: p["exit"].as_i64(),
-                    note: word(&p["note"]),
-                    rev: if fresh.is_some() {
-                        number(&p["rev"])
-                    } else {
-                        before.map_or(0, |o| o.rev)
-                    },
-                    quiet: number(&p["quiet"]),
-                    age: number(&p["age"]),
-                    pid: number(&p["pid"]),
-                    command: word(&p["command"]),
-                    screen: fresh
-                        .or_else(|| before.map(|o| o.screen.clone()))
-                        .unwrap_or_default(),
-                    used,
-                }
-            })
-            .collect();
+        let panes = panes(&v, old);
         Ok(State {
             scope: word(&v["scope"]),
             panes,
             plan: plan(&v["fronts"]),
-            modules: crate::modules::read(&self.scope),
             chat: {
                 self.chat.read(&self.scope);
                 self.chat.clone()

@@ -1,9 +1,9 @@
 //! The H1 desktop app: the canvas and a chat-like view of the agents, with
 //! docked and floating panels. Native (GPUI); a client of the daemon.
 
+mod all;
 mod chat;
 mod daemon;
-mod modules;
 mod plan_graph;
 mod plan_view;
 
@@ -48,7 +48,6 @@ const GRAPH: &str = "\0graph";
 enum Tab {
     Canvas,
     Focus,
-    Modules,
 }
 
 #[derive(Clone, PartialEq)]
@@ -353,7 +352,6 @@ impl View {
                 scope: String::new(),
                 panes: Vec::new(),
                 plan: None,
-                modules: None,
                 chat: Default::default(),
             },
             error: None,
@@ -364,8 +362,7 @@ impl View {
             places: HashMap::new(),
             moved: HashSet::new(),
             selected: Selected::Nothing,
-            // The diagram gets the whole window when it is opened on its own.
-            sidebar: tab != Tab::Modules,
+            sidebar: true,
             details: false,
             settings: false,
             dots: true,
@@ -686,7 +683,7 @@ impl View {
                 "b" => self.sidebar = !self.sidebar,
                 "i" => self.details = !self.details,
                 "," => self.settings = !self.settings,
-                "v" if self.tab != Tab::Modules => {
+                "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         self.draft.push_str(&text.replace('\n', " "));
                     }
@@ -706,7 +703,7 @@ impl View {
         {
             self.touched = false;
             self.fit();
-        } else if self.tab != Tab::Modules {
+        } else {
             match k.key.as_str() {
                 "enter" => {
                     let known: Vec<String> =
@@ -858,7 +855,6 @@ impl View {
             (Selected::Section(i), Some(plan)) if *i < plan.sections.len() => {
                 plan.sections[*i].name.clone()
             }
-            _ if self.tab == Tab::Modules => "Modules".to_owned(),
             (_, Some(plan)) if self.tab == Tab::Canvas => plan.name.clone(),
             _ if self.tab == Tab::Focus && self.members.is_empty() => {
                 "Conversation: everyone".to_owned()
@@ -1526,18 +1522,10 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = match self.tab {
             Tab::Canvas => self.board(cx),
             Tab::Focus => self.chat(cx),
-            Tab::Modules => {
-                // Less the bars and panels around it.
-                let mut space = window.viewport_size();
-                space.height -= px(46.0);
-                space.width -= px(if self.sidebar { 248.0 } else { 0.0 });
-                space.width -= px(if self.details { 280.0 } else { 0.0 });
-                modules::view(self.state.modules.as_deref(), &self.state.panes, space)
-            }
         };
         div()
             .size_full()
@@ -1565,7 +1553,7 @@ impl Render for View {
                             .child(main)
                             .when(self.details, |d| d.child(self.panel())),
                     )
-                    .when(self.tab != Tab::Modules, |d| d.child(self.composer())),
+                    .child(self.composer()),
             )
             .when(self.settings, |d| d.child(self.floating(cx)))
     }
@@ -1575,16 +1563,20 @@ fn main() {
     let mut h1 = std::env::var("H1_BIN").unwrap_or_else(|_| "h1".to_owned());
     let mut scope = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut tab = Tab::Canvas;
+    let mut all = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--all" {
+            all = true;
+            continue;
+        }
         match (arg.as_str(), args.next()) {
             ("--scope", Some(dir)) => scope = PathBuf::from(dir),
             ("--h1", Some(path)) => h1 = path,
             ("--view", Some(view)) if view == "chat" || view == "focus" => tab = Tab::Focus,
-            ("--view", Some(view)) if view == "modules" => tab = Tab::Modules,
             ("--view", Some(_)) => {}
             _ => {
-                eprintln!("usage: h1-app [--scope DIR] [--h1 PATH] [--view canvas|chat|modules]");
+                eprintln!("usage: h1-app [--all] [--scope DIR] [--h1 PATH] [--view canvas|chat]");
                 std::process::exit(2);
             }
         }
@@ -1604,7 +1596,7 @@ fn main() {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Battle plan".into()),
+                title: Some(if all { "Battlefield" } else { "Battle plan" }.into()),
                 ..Default::default()
             }),
             // The system draws the frame, as for any other app.
@@ -1612,9 +1604,16 @@ fn main() {
             app_id: Some("h1".to_owned()),
             ..Default::default()
         };
-        let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| View::new(daemon, tab, window, cx))
-        });
+        let task = if all {
+            let opening =
+                cx.open_window(options, |window, cx| cx.new(|cx| all::All::new(window, cx)));
+            cx.spawn(async move |_| opening.await.map(|_| ()))
+        } else {
+            let opening = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| View::new(daemon, tab, window, cx))
+            });
+            cx.spawn(async move |_| opening.await.map(|_| ()))
+        };
         cx.spawn(async move |cx| {
             if let Err(e) = task.await {
                 eprintln!("h1-app: cannot open a window: {e:#}");

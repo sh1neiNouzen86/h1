@@ -8,7 +8,11 @@ description = "One runtime per scope: environment, terminals, services and agent
 publish = false
 
 [workspace]
-members = ["crates/h1-vec"]
+members = ["crates/h1-vec", "crates/h1-lib"]
+
+[features]
+default = ["usage"]
+usage = []
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }

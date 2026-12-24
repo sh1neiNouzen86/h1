@@ -509,6 +509,7 @@ fn replacement_waits_for_a_stubborn_terminal_to_die() {
     mux.kill_all();
 }
 
+#[cfg(feature = "usage")]
 #[test]
 fn usage_records_keep_the_unknown_and_drop_the_expired() {
     use h1::tracker::{parse_agy, parse_report, seconds};
