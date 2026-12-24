@@ -6,12 +6,14 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One deadline for a whole daemon request: connect, write and reply.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `h1 canvas --print` may take to say where the daemon is.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The largest reply accepted from the daemon.
 const MAX_REPLY: usize = 16 * 1024 * 1024;
 
@@ -281,16 +283,64 @@ impl Daemon {
     }
 
     fn connect(&mut self) -> Result<(), String> {
-        let out = Command::new(&self.h1)
+        self.connect_within(CONNECT_TIMEOUT)
+    }
+
+    /// Ask `h1 canvas --print` where the daemon is, killing it if it hangs.
+    fn connect_within(&mut self, timeout: Duration) -> Result<(), String> {
+        let mut child = Command::new(&self.h1)
             .args(["canvas", "--print"])
             .current_dir(&self.scope)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("cannot run {}: {e}", self.h1))?;
-        let text = String::from_utf8_lossy(&out.stdout);
+        // Read both pipes while waiting, so a chatty child cannot block on
+        // a full pipe and look hung.
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("cannot run {}", self.h1));
+        };
+        let out_reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+        });
+        let err_reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            bytes
+        });
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // The readers end on their own once the pipes close.
+                    return Err(format!("{} canvas --print timed out", self.h1));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cannot run {}: {e}", self.h1));
+                }
+            }
+        }
+        let stdout = out_reader.join().unwrap_or_default();
+        let stderr = err_reader.join().unwrap_or_default();
+        let text = String::from_utf8_lossy(&stdout);
         let url = text
             .split_whitespace()
             .find_map(|w| w.strip_prefix("http://"))
-            .ok_or_else(|| format!("no daemon: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
+            .ok_or_else(|| format!("no daemon: {}", String::from_utf8_lossy(&stderr).trim()))?;
         let (host, token) = url.split_once("/#t=").ok_or("unreadable daemon address")?;
         self.address = Some((host.to_owned(), token.to_owned()));
         Ok(())
@@ -430,6 +480,20 @@ mod tests {
         )
     }
 
+    /// A fake `h1` script in a fresh folder: the folder, and the script.
+    fn fake_h1(name: &str, body: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("h1-app-net-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("h1");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (dir, script.to_string_lossy().into_owned())
+    }
+
     #[test]
     fn silent_server_times_out() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -544,5 +608,32 @@ mod tests {
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(received.load(Ordering::SeqCst), 1, "{err}");
+    }
+
+    #[test]
+    fn connect_reads_the_daemon_address() {
+        let (dir, script) = fake_h1("connect", "echo 'http://127.0.0.1:1234/#t=token'");
+        let mut daemon = Daemon::new(script, dir.clone());
+        daemon.connect_within(Duration::from_secs(2)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            daemon.address,
+            Some(("127.0.0.1:1234".to_owned(), "token".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_hung_canvas_print_is_killed() {
+        let (dir, script) = fake_h1("connect-timeout", "exec sleep 5");
+        let mut daemon = Daemon::new(script, dir.clone());
+        let started = Instant::now();
+        let err = daemon
+            .connect_within(Duration::from_millis(200))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("timed out"), "{err}");
+        assert!(elapsed < Duration::from_secs(2), "{err}");
+        assert!(daemon.address.is_none());
     }
 }
