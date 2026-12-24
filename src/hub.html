@@ -6,66 +6,89 @@
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:#111;color:#ddd;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-header{display:flex;gap:16px;align-items:baseline;padding:14px 18px;border-bottom:1px solid #333;position:sticky;top:0;background:#111;z-index:2}
+html,body{height:100%}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#111;color:#ddd;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header.top{display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid #333;background:#111}
 h1{font-size:16px;margin:0}
-#status{color:#999}
-main{padding:18px;display:grid;gap:28px}
-.scope>h2{font-size:14px;margin:0 0 10px;color:#9cd}
-.terminals{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:14px}
-.terminal{border:1px solid #333;border-radius:8px;overflow:hidden;background:#000}
-.terminal header{position:static;padding:8px 10px;border-bottom:1px solid #222;background:#1a1a1a;display:flex;justify-content:space-between;gap:10px}
+#counts{color:#eee}
+#counts .waiting{color:#fd8}
+#status{color:#999;margin-left:auto}
+main{flex:1;min-height:0;padding:14px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));grid-auto-rows:minmax(140px,1fr);overflow:auto}
+.terminal{border:1px solid #333;border-radius:8px;overflow:hidden;background:#000;display:flex;flex-direction:column;min-height:0}
+.terminal header{padding:8px 10px;border-bottom:1px solid #222;background:#1a1a1a;display:flex;justify-content:space-between;gap:10px;align-items:baseline}
 .name{color:#eee;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scope{color:#9cd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 .meta{color:#888;white-space:nowrap}
-.alive{color:#8d8}.dead{color:#e88}
-pre{margin:0;padding:10px;min-height:120px;max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#ccc}
-.empty{color:#888;padding:18px}
+.alive{color:#8d8}.dead{color:#e88}.waiting{color:#fd8}
+.note{padding:6px 10px;border-bottom:1px solid #222;color:#bbb;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+pre{margin:0;padding:10px;flex:1;min-height:0;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#ccc}
+.empty{color:#888;padding:18px;align-self:start}
 </style>
-<header><h1>h1 canvas — all scopes</h1><span id=status>loading…</span></header>
+<header class=top><h1>h1 canvas — all scopes</h1><span id=counts>loading…</span><span id=status></span></header>
 <main id=app></main>
 <script>
 const token=new URLSearchParams(location.hash.slice(1)).get('t')||'';
 const app=document.getElementById('app');
+const countsEl=document.getElementById('counts');
 const status=document.getElementById('status');
+let refreshing=false;
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
 function screenText(t){
   if(typeof t.text==='string'&&t.text)return t.text;
   if(!Array.isArray(t.screen))return '';
   return t.screen.map(row=>Array.isArray(row)?row.map(r=>r.t||'').join('').trimEnd():'').join('\n').trimEnd();
 }
+function totals(data,scopes){
+  if(data.counts)return data.counts;
+  const sum={working:0,waiting_owner:0,done:0};
+  for(const s of scopes){const c=s.counts||{};sum.working+=c.working||0;sum.waiting_owner+=c.waiting_owner||0;sum.done+=c.done||0}
+  return sum;
+}
 function render(data){
-  app.replaceChildren();
   const scopes=Array.isArray(data.scopes)?data.scopes:[];
+  const c=totals(data,scopes);
+  countsEl.replaceChildren(
+    el('span',null,(c.working||0)+' working · '),
+    el('span','waiting',(c.waiting_owner||0)+' waiting on the owner'),
+    el('span',null,' · '+(c.done||0)+' done'));
+  const scrolls=new Map();
+  for(const pre of app.querySelectorAll('pre'))scrolls.set(pre.dataset.key,pre.scrollTop);
+  app.replaceChildren();
   let total=0;
   for(const s of scopes){
-    const section=el('section','scope');
-    section.append(el('h2',null,s.path||s.scope||'(scope)'));
-    const grid=el('div','terminals');
     const terms=Array.isArray(s.terminals)?s.terminals:[];
-    total+=terms.length;
-    if(!terms.length)grid.append(el('div','empty','no terminals'));
     for(const t of terms){
+      total++;
       const card=el('article','terminal');
       const head=el('header');
-      head.append(el('span','name',t.name||('#'+t.id)));
+      const title=el('span','name',t.name||('#'+t.id));
+      title.title=(s.path||s.scope||'')+' · '+(t.name||'');
+      head.append(title);
+      head.append(el('span','scope',s.path||s.scope||''));
       const alive=t.alive!==false&&t.exit==null;
-      head.append(el('span','meta '+(alive?'alive':'dead'),alive?'alive':'exit '+t.exit));
+      const waiting=typeof t.note==='string'&&t.note.startsWith('waiting on the owner');
+      head.append(el('span','meta '+(waiting?'waiting':alive?'alive':'dead'),waiting?'waiting on the owner':alive?'alive':'exit '+t.exit));
       card.append(head);
-      card.append(el('pre',null,screenText(t)||' '));
-      grid.append(card);
+      if(t.note)card.append(el('div','note',t.note));
+      const pre=el('pre',null,screenText(t)||' ');
+      pre.dataset.key=(s.path||s.scope||'')+'/'+t.id+'/'+(t.name||'');
+      card.append(pre);
+      app.append(card);
+      pre.scrollTop=scrolls.has(pre.dataset.key)?scrolls.get(pre.dataset.key):pre.scrollHeight;
     }
-    section.append(grid);
-    app.append(section);
   }
-  if(!scopes.length)app.append(el('div','empty','no live scopes'));
+  if(!total)app.append(el('div','empty',scopes.length?'no terminals':'no live scopes'));
   status.textContent=scopes.length+' scope(s), '+total+' terminal(s) · '+new Date().toLocaleTimeString();
 }
 async function refresh(){
+  if(refreshing)return;
+  refreshing=true;
   try{
-    const r=await fetch('/v1/all',{method:'POST',headers:{'x-h1-token':token,'content-type':'application/json'},body:'{}'});
+    const r=await fetch('/v1/all',{method:'POST',cache:'no-store',headers:{'x-h1-token':token,'content-type':'application/json'},body:'{}'});
     if(!r.ok)throw new Error('HTTP '+r.status);
     render(await r.json());
   }catch(e){status.textContent='error: '+e.message}
+  refreshing=false;
 }
 refresh();
 setInterval(refresh,2000);
