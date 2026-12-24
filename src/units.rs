@@ -541,6 +541,7 @@ impl Units {
                 slots: h.slots,
                 busy: 0,
                 down_until: None,
+                failures: 0,
                 ready: h.probe.is_none(),
             })
             .collect();

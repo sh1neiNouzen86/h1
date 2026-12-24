@@ -176,6 +176,8 @@ pub struct Slot {
     pub busy: u32,
     /// Rested until then.
     pub down_until: Option<Instant>,
+    /// Provider failures in a row; a win or five good minutes clears it.
+    pub failures: u32,
     /// Passed its probe; houses without a probe are always ready.
     pub ready: bool,
 }
@@ -246,6 +248,71 @@ impl Houses {
         if let Some(h) = self.get(name) {
             h.down_until = Some(until);
         }
+    }
+
+    /// Count one more provider failure in a row and rest the house.
+    /// Returns how long it rests.
+    pub fn fail(
+        &mut self,
+        name: &str,
+        cooldown: Duration,
+        reset: Option<Duration>,
+        now: Instant,
+    ) -> Option<Duration> {
+        let h = self.get(name)?;
+        h.failures = h.failures.saturating_add(1);
+        let rest = rest_length(h.failures, cooldown, reset);
+        h.down_until = Some(now + rest);
+        Some(rest)
+    }
+
+    /// The house ran well: the row of failures ends.
+    pub fn clear_failures(&mut self, name: &str) {
+        if let Some(h) = self.get(name) {
+            h.failures = 0;
+        }
+    }
+}
+
+/// How long a house rests after a provider failure. A named reset rests
+/// until a minute past it; otherwise the cooldown doubles for each failure
+/// in a row, at most an hour. No single rest is over two hours: after it,
+/// try again, so an overnight run outwaits any limit.
+pub fn rest_length(failures: u32, cooldown: Duration, reset: Option<Duration>) -> Duration {
+    const HOUR: Duration = Duration::from_secs(3600);
+    if let Some(reset) = reset {
+        return reset.saturating_add(Duration::from_secs(60)).min(2 * HOUR);
+    }
+    let doublings = failures.saturating_sub(1).min(20);
+    cooldown
+        .saturating_mul(1u32 << doublings)
+        .min(HOUR)
+}
+
+#[cfg(test)]
+mod rest_length_tests {
+    use super::rest_length;
+    use std::time::Duration;
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn reset_rests_a_minute_past_it_capped_at_two_hours() {
+        assert_eq!(rest_length(1, secs(120), Some(secs(7800))), secs(7200));
+        assert_eq!(rest_length(3, secs(120), Some(secs(2100))), secs(2160));
+        assert_eq!(rest_length(1, secs(120), Some(secs(90))), secs(150));
+    }
+
+    #[test]
+    fn cooldown_doubles_per_failure_capped_at_an_hour() {
+        assert_eq!(rest_length(1, secs(120), None), secs(120));
+        assert_eq!(rest_length(2, secs(120), None), secs(240));
+        assert_eq!(rest_length(3, secs(120), None), secs(480));
+        assert_eq!(rest_length(6, secs(120), None), secs(3600));
+        assert_eq!(rest_length(99, secs(120), None), secs(3600));
+        assert_eq!(rest_length(1, secs(7200), None), secs(3600));
     }
 }
 
