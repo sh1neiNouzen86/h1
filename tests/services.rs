@@ -195,6 +195,10 @@ fn a_killed_daemon_resumes_its_plan() {
             .current_dir(&dir)
             .env("H1_HOME", dir.join("home"))
             .env("H1_SCOPE", &dir)
+            .env_remove("H1_UNIT")
+            .env_remove("H1_UNIT_TOKEN")
+            .env_remove("H1_UNIT_URL")
+            .env("H1_MIN_FREE_MB", "0")
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
@@ -276,6 +280,9 @@ fn a_killed_daemon_keeps_a_waiting_unit_once() {
             .env("H1_HOME", dir.join("home"))
             .env_remove("H1_UNIT")
             .env_remove("H1_SCOPE")
+            .env_remove("H1_UNIT_TOKEN")
+            .env_remove("H1_UNIT_URL")
+            .env("H1_MIN_FREE_MB", "0")
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
