@@ -24,6 +24,38 @@ fn secs(name: &str, or: Duration) -> Duration {
     let set = std::env::var(name).ok().and_then(|v| v.parse().ok());
     set.map_or(or, Duration::from_secs)
 }
+
+/// Free space a new spawn needs on the scope and unit filesystems.
+/// `H1_MIN_FREE_MB` overrides it; 0 turns the guard off.
+fn min_free_mb() -> u64 {
+    std::env::var("H1_MIN_FREE_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(500)
+}
+
+/// Bytes free for an unprivileged writer on `path`'s filesystem,
+/// looking at the nearest ancestor that exists.
+#[cfg(unix)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    for at in path.ancestors() {
+        let Ok(c) = std::ffi::CString::new(at.as_os_str().as_bytes()) else {
+            continue;
+        };
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0 {
+            return Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64));
+        }
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
 /// Replace a unit that never starts working, when no observer sets the time.
 const SPAWN_MS: u64 = 180_000;
 /// Screen text of a question h1 must not answer, lower case.
@@ -159,6 +191,10 @@ pub struct Units {
     has_validate: bool,
     tries: u32,
     objection: String,
+    /// Free MB a spawn needs; see `min_free_mb`.
+    pub min_free_mb: u64,
+    /// The low-disk event for this episode has been logged.
+    disk_low: bool,
 }
 
 /// How a unit with a shell keeps a note.
@@ -348,6 +384,8 @@ impl Units {
             has_validate: plan.observer.as_ref().is_some_and(|o| o.validate.is_some()),
             tries: 0,
             objection: String::new(),
+            min_free_mb: min_free_mb(),
+            disk_low: false,
             versions: None,
         }
     }
@@ -1754,6 +1792,44 @@ impl Units {
         }
     }
 
+    /// A full disk is nobody's failure: hold new spawns, say so once,
+    /// and carry on by itself once space is back. Running units and
+    /// houses are untouched.
+    fn disk_blocked(&mut self, plan: &Plan, mux: &mut Mux) -> bool {
+        if self.min_free_mb == 0 {
+            self.disk_low = false;
+            return false;
+        }
+        let need = self.min_free_mb.saturating_mul(1024 * 1024);
+        let low = [&plan.scope, &self.dir]
+            .into_iter()
+            .filter_map(|p| free_bytes(p).map(|free| (p, free)))
+            .filter(|(_, free)| *free < need)
+            .min_by_key(|(_, free)| *free);
+        match low {
+            Some((path, free)) => {
+                if !self.disk_low {
+                    self.disk_low = true;
+                    mux.event(
+                        "disk",
+                        "",
+                        format!(
+                            "not spawning new units: {} has {} MB free, under H1_MIN_FREE_MB={} MB; waiting for space",
+                            path.display(),
+                            free / (1024 * 1024),
+                            self.min_free_mb
+                        ),
+                    );
+                }
+                true
+            }
+            None => {
+                self.disk_low = false;
+                false
+            }
+        }
+    }
+
     pub fn tick(&mut self, plan: &Plan, mux: &mut Mux, services: &Services, jobs: &mut Vec<Job>) {
         if let Some(a) = &mut self.agents {
             a.tick(mux);
@@ -1806,6 +1882,9 @@ impl Units {
                         .iter()
                         .any(|p| p.name == self.list[i].name && p.alive())
                     {
+                        continue;
+                    }
+                    if self.disk_blocked(plan, mux) {
                         continue;
                     }
                     if now < self.next_spawn {
