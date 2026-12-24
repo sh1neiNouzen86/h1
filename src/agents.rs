@@ -27,6 +27,11 @@ struct Owner {
     pane: u64,
     house: String,
     shown: HashMap<String, String>,
+    /// The turn ended. The session stays open until it is closed, but
+    /// only one prompt is ever sent, so a tool update arriving now is
+    /// late: reporting it would close a tool twice or count a finished
+    /// tool as running again with no later turn end to clear it.
+    ended: bool,
     /// MCP servers the plan gives this unit, without H1's own.
     servers: Vec<String>,
 }
@@ -48,8 +53,7 @@ fn tool_report(unit: &str, id: &str, status: &str) -> Value {
 
 /// Reports closing every tool still open when a turn or session ends.
 /// A lost ACP tool_done must not leave the unit counting as tool-running
-/// until the tool limit; clearing `shown` also lets the same tool id
-/// report again next turn.
+/// until the tool limit.
 fn close_tools(entry: &mut Owner) -> Vec<(String, Value)> {
     let unit = entry.unit.clone();
     let mut open: Vec<String> = entry
@@ -125,6 +129,7 @@ impl Agents {
                 pane,
                 house: s.house.to_owned(),
                 shown: HashMap::new(),
+                ended: false,
                 servers,
             },
         );
@@ -149,6 +154,9 @@ impl Agents {
                 let Some(entry) = self.owners.get_mut(owner) else {
                     return Vec::new();
                 };
+                if entry.ended {
+                    return Vec::new();
+                }
                 let unit = entry.unit.clone();
                 // Same status again is progress noise, not a new signal:
                 // reporting it would reset the heard clock, and a tool
@@ -185,6 +193,7 @@ impl Agents {
                     return Vec::new();
                 };
                 mux.feed(entry.pane, "\n");
+                entry.ended = true;
                 let unit = entry.unit.clone();
                 let mut reports = close_tools(entry);
                 reports.push((unit.clone(), json!({ "unit": unit, "kind": "idle" })));
@@ -194,6 +203,7 @@ impl Agents {
                 let Some(entry) = self.owners.get_mut(owner) else {
                     return Vec::new();
                 };
+                entry.ended = true;
                 let unit = entry.unit.clone();
                 let mut reports = close_tools(entry);
                 reports.push((
