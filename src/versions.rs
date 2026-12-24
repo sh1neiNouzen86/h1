@@ -568,16 +568,46 @@ impl GitVersions {
             .collect())
     }
 
-    /// Restore a version exactly: bring everything it holds back, then
-    /// remove the files `before` has that it does not. Only files held by
+    /// Restore a version exactly: remove the files `before` has that it
+    /// does not, then bring everything it holds back. Only files held by
     /// `before` are removed, so restoring `before` brings them back.
     /// Returns the removed paths, relative to the scope.
     pub fn restore_exact(&self, id: &VersionId, before: &VersionId) -> Result<Vec<String>, String> {
+        refuse_unit()?;
         let added = self.added(id, before)?;
-        self.restore(id, &[])?;
+        // Remove first: a file in `before` may sit where `id` holds a
+        // folder, or the other way round, and writing first would stop
+        // on that clash. Folders left empty by a removal go too, so a
+        // file can take their place; a folder holding anything else
+        // (an untracked file, say) stays, and the write then refuses.
         for path in &added {
-            self.restore(id, &[self.scope.join(path)])?;
+            // Remove directly, not via `restore`: when `id` holds a
+            // folder at this path, `restore` would try to write the
+            // folder's files over the file still sitting there.
+            refuse_link(&self.scope, Path::new(path))?;
+            let dest = self.scope.join(path);
+            if dest.is_dir() && !dest.is_symlink() {
+                return Err(format!("{} is a folder here", dest.display()));
+            }
+            let _ = fs::remove_file(&dest);
         }
+        let mut folders: Vec<PathBuf> = added
+            .iter()
+            .flat_map(|path| {
+                Path::new(path)
+                    .ancestors()
+                    .skip(1)
+                    .filter(|a| !a.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        folders.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+        folders.dedup();
+        for folder in folders {
+            let _ = fs::remove_dir(self.scope.join(folder));
+        }
+        self.restore(id, &[])?;
         Ok(added)
     }
 

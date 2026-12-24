@@ -83,6 +83,31 @@ fn exact_restore_removes_newer_files_and_undo_brings_them_back() {
 }
 
 #[test]
+fn exact_restore_handles_a_file_that_became_a_folder_and_back() {
+    let dir = folder("restore-exact-kind");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("thing"), "file\n").unwrap();
+    fs::write(scope.join("keep.txt"), "one\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::remove_file(scope.join("thing")).unwrap();
+    fs::create_dir(scope.join("thing")).unwrap();
+    fs::write(scope.join("thing/inner.txt"), "inner\n").unwrap();
+    fs::write(scope.join("keep.txt"), "two\n").unwrap();
+    let before = take(&store, "u", "before restore");
+
+    let removed = store.restore_exact(&start, &before).unwrap();
+    assert_eq!(removed, ["thing/inner.txt"]);
+    assert_eq!(read(&scope.join("thing")), "file\n");
+    assert_eq!(read(&scope.join("keep.txt")), "one\n");
+
+    let removed = store.restore_exact(&before, &start).unwrap();
+    assert_eq!(removed, ["thing"]);
+    assert!(scope.join("thing").is_dir());
+    assert_eq!(read(&scope.join("thing/inner.txt")), "inner\n");
+    assert_eq!(read(&scope.join("keep.txt")), "two\n");
+}
+
+#[test]
 fn a_fork_goes_its_own_way() {
     let dir = folder("fork");
     let (store, scope) = open(&dir);
