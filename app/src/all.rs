@@ -833,6 +833,8 @@ struct Shown {
     error: Option<String>,
     /// The version whose changes are shown.
     open: Option<String>,
+    /// The recap is shown where a version's diff would be.
+    recap: bool,
     diff: String,
     asked: Option<Instant>,
     closed: bool,
@@ -845,6 +847,7 @@ impl Shown {
             rows: Vec::new(),
             error: None,
             open: None,
+            recap: false,
             diff: String::new(),
             asked: None,
             closed: false,
@@ -859,12 +862,26 @@ struct Loaded {
 }
 
 const VERSIONS_EVERY: Duration = Duration::from_secs(3);
-/// The most lines of a diff shown; `h1 diff` has the rest.
+/// The most lines of a diff or recap shown; h1 has the rest.
 const DIFF_LINES: usize = 200;
+
+fn capped(all: &str, more: &str) -> String {
+    let mut shown: Vec<&str> = all.lines().take(DIFF_LINES).collect();
+    if all.lines().count() > DIFF_LINES {
+        shown.push(more);
+    }
+    shown.join("\n")
+}
 
 /// Ask h1 for a unit's versions and, for an opened one, what it changed.
 /// Only reads: it needs no daemon.
-fn load_versions(h1: &str, scope: &str, name: &str, open: Option<&str>) -> Result<Loaded, String> {
+fn load_versions(
+    h1: &str,
+    scope: &str,
+    name: &str,
+    open: Option<&str>,
+    recap: bool,
+) -> Result<Loaded, String> {
     let ask = |args: &[&str]| {
         let (out, err) = output(h1, Path::new(scope), args, Duration::from_secs(10))?;
         let out = String::from_utf8_lossy(&out).into_owned();
@@ -874,19 +891,16 @@ fn load_versions(h1: &str, scope: &str, name: &str, open: Option<&str>) -> Resul
         Ok(out)
     };
     let rows = parse_versions(&ask(&["log", name])?);
-    let diff = match open {
-        None => String::new(),
-        Some(id) => match version_before(&rows, id) {
-            None => "the first version: there is nothing before it".to_owned(),
-            Some(before) => {
-                let all = ask(&["diff", before, id])?;
-                let mut shown: Vec<&str> = all.lines().take(DIFF_LINES).collect();
-                if all.lines().count() > DIFF_LINES {
-                    shown.push("… more: h1 diff");
-                }
-                shown.join("\n")
-            }
-        },
+    let diff = if recap {
+        capped(&ask(&["recap", name])?, "… more: h1 recap")
+    } else {
+        match open {
+            None => String::new(),
+            Some(id) => match version_before(&rows, id) {
+                None => "the first version: there is nothing before it".to_owned(),
+                Some(before) => capped(&ask(&["diff", before, id])?, "… more: h1 diff"),
+            },
+        }
     };
     Ok(Loaded { rows, diff })
 }
@@ -973,17 +987,19 @@ impl All {
                 let Ok(due) = this.update(cx, |v, _| v.versions_due()) else {
                     break;
                 };
-                let Some((h1, (scope, name), open)) = due else {
+                let Some((h1, (scope, name), open, recap)) = due else {
                     continue;
                 };
                 let unit = (scope.clone(), name.clone());
                 let asked = open.clone();
                 let loaded = cx
                     .background_executor()
-                    .spawn(async move { load_versions(&h1, &scope, &name, asked.as_deref()) })
+                    .spawn(
+                        async move { load_versions(&h1, &scope, &name, asked.as_deref(), recap) },
+                    )
                     .await;
                 let done = this.update(cx, |v, cx| {
-                    v.versions_loaded(&unit, open, loaded);
+                    v.versions_loaded(&unit, open, recap, loaded);
                     cx.notify();
                 });
                 if done.is_err() {
@@ -1196,7 +1212,7 @@ impl All {
 
     /// What to read now, if the panel is open and its copy is old.
     #[allow(clippy::type_complexity)]
-    fn versions_due(&mut self) -> Option<(String, Unit, Option<String>)> {
+    fn versions_due(&mut self) -> Option<(String, Unit, Option<String>, bool)> {
         let Some(target) = self.target.clone() else {
             self.shown = None;
             return None;
@@ -1209,7 +1225,12 @@ impl All {
             return None;
         }
         shown.asked = Some(Instant::now());
-        Some((self.h1.clone(), shown.unit.clone(), shown.open.clone()))
+        Some((
+            self.h1.clone(),
+            shown.unit.clone(),
+            shown.open.clone(),
+            shown.recap,
+        ))
     }
 
     /// Keep an answer only if the panel still asks the same thing.
@@ -1217,12 +1238,13 @@ impl All {
         &mut self,
         unit: &Unit,
         open: Option<String>,
+        recap: bool,
         loaded: Result<Loaded, String>,
     ) {
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        if &shown.unit != unit || shown.open != open {
+        if &shown.unit != unit || shown.open != open || shown.recap != recap {
             return;
         }
         match loaded {
@@ -1260,13 +1282,16 @@ impl All {
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(s) = v.shown.as_mut() {
                         s.open = (s.open.as_deref() != Some(id.as_str())).then(|| id.clone());
+                        s.recap = false;
                         s.diff = "reading…".to_owned();
                         s.asked = None;
                         cx.notify();
                     }
                 }))
         });
-        let restore = shown.open.as_deref().map(restore_line);
+        let restore = (!shown.recap)
+            .then(|| shown.open.as_deref().map(restore_line))
+            .flatten();
         div()
             .absolute()
             .left(px(if self.list { LIST + 14.0 } else { 14.0 }))
@@ -1292,6 +1317,21 @@ impl All {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Versions of {}", shown.unit.1)),
                     )
+                    .child(
+                        self.button("recap", "Recap")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(s) = v.shown.as_mut() {
+                                    s.recap = !s.recap;
+                                    s.diff = if s.recap || s.open.is_some() {
+                                        "reading…".to_owned()
+                                    } else {
+                                        String::new()
+                                    };
+                                    s.asked = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
                     .child(self.button("close-versions", "Close").on_click(cx.listener(
                         |v, _, _, cx| {
                             if let Some(s) = v.shown.as_mut() {
@@ -1314,8 +1354,7 @@ impl All {
                     .overflow_y_scroll()
                     .children(rows),
             )
-            .when_some(restore, |d, line| {
-                let copied = line.clone();
+            .when(shown.recap || restore.is_some(), |d| {
                 d.child(
                     div()
                         .id("diff")
@@ -1328,18 +1367,23 @@ impl All {
                         .text_size(px(11.0))
                         .child(shown.diff.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().font_family(MONO).child(line))
-                        .child(self.button("copy-restore", "Copy").on_click(cx.listener(
-                            move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                            },
-                        ))),
-                )
+                .when_some(restore, |d, line| {
+                    let copied = line.clone();
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().font_family(MONO).child(line))
+                            .child(self.button("copy-restore", "Copy").on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copied.clone(),
+                                    ));
+                                },
+                            ))),
+                    )
+                })
             })
             .into_any_element()
     }
