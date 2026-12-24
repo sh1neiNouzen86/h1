@@ -613,4 +613,31 @@ mod tests {
             "{only}"
         );
     }
+
+    #[test]
+    fn job_text_tells_the_next_agent_how_to_pick_up() {
+        let events = [
+            event(1, "kia", "beta", "stalled"),
+            event(2, "failed", "beta", "stalled; gave up after 3 tries"),
+        ];
+        let versions = [
+            version("v1", None, "beta", 1, "start"),
+            version("v22", Some("v1"), "beta", 3, "end: src/a.rs"),
+        ];
+        let units = collect(&events, &versions, &Who::new("", 0));
+        assert_eq!(units.len(), 1);
+        let text = job_text(&units[0]);
+        assert!(text.contains("# beta — finish this unit"), "{text}");
+        assert!(
+            text.contains("- How it ended: failed — stalled; gave up after 3 tries"),
+            "{text}"
+        );
+        assert!(text.contains("- Attempts so far: 3"), "{text}");
+        assert!(text.contains("- Files it changed: `src/a.rs`"), "{text}");
+        assert!(text.contains("- Last version: `v22`"), "{text}");
+        assert!(text.contains("`h1 diff v1 v22`"), "{text}");
+        assert!(text.contains("`h1 fork v22 <new-folder>`"), "{text}");
+        assert_eq!(job_file_stem("a/b c.d_e-f"), "a-b-c-d_e-f");
+        assert_eq!(job_file_stem(""), "unit");
+    }
 }
