@@ -138,6 +138,14 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
         };
         let detail = one_line(&event.detail);
         match event.kind.as_str() {
+            "spawned" => {
+                unit.ending = Ending::Going;
+                unit.reason = if detail.is_empty() {
+                    "running".into()
+                } else {
+                    format!("spawned: {detail}")
+                };
+            }
             "done" => {
                 unit.ending = Ending::Done;
                 unit.reason = if detail.is_empty() {
@@ -326,6 +334,18 @@ mod tests {
         );
         assert!(text.contains("- Last version: `v22`"), "{text}");
         assert!(text.contains("Every unit finished done."), "{text}");
+    }
+
+    #[test]
+    fn a_rerun_after_done_is_still_going() {
+        let events = [
+            event(1, "spawned", "alpha", "pi"),
+            event(2, "done", "alpha", "objective met"),
+            event(3, "spawned", "alpha", "pi"),
+        ];
+        let text = recap(&events, &[], &Who::new("", 0));
+        assert!(text.contains("- Ending: still going"), "{text}");
+        assert!(!text.contains("Every unit finished done."), "{text}");
     }
 
     #[test]
