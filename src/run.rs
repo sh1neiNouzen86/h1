@@ -152,6 +152,12 @@ impl Run {
         self.services.list.iter().any(|s| s.state != State::Failed) || !self.units.finished()
     }
 
+    /// Nothing but agent units, and every one of them done. Such a run is
+    /// over: looking at it no longer keeps it up.
+    pub fn over(&self) -> bool {
+        self.services.list.is_empty() && self.units.all_done()
+    }
+
     pub fn status(&self) -> Value {
         let order: Vec<&str> = self
             .plan

@@ -954,6 +954,11 @@ impl Units {
                 .all(|u| matches!(u.state, State::Done | State::Failed))
     }
 
+    /// Every unit there was to do is done: nothing is left to look into.
+    pub fn all_done(&self) -> bool {
+        self.finished() && !self.list.is_empty() && self.list.iter().all(|u| u.state == State::Done)
+    }
+
     /// A production this one waits for that has ended with a failed unit.
     fn failed_dep(&self, plan: &Plan, at: usize) -> Option<String> {
         let dep = plan.productions[at].after.iter().find(|dep| {

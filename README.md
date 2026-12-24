@@ -328,7 +328,9 @@ The daemon of a folder stays while any of these holds:
 - a `h1 run` command is still running
 - a plan has a service up, or a unit working or still to come
 - finished work is still being indexed for `h1 find`
-- someone is looking: an open canvas, `h1 events -f`, `h1 wait`, or any command
+- someone is looking: an open canvas, `h1 events -f`, `h1 wait`, or any command.
+  This does not hold a run whose every unit is done and that has no service:
+  it stops a minute after the last one, even with the desktop app open
 
 After a minute with none of these it stops by itself, as `h1 down` would, and
 records `idle_stop`. `h1 status` then says nothing is running; `h1 logs` still

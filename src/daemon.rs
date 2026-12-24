@@ -664,8 +664,10 @@ impl Daemon {
 
     /// Something of H1 is running or still to run, or someone is looking.
     fn busy(&self) -> bool {
-        ASKED.swap(false, Ordering::SeqCst)
-            || OPEN.load(Ordering::SeqCst) > 0
+        // The app and canvases ask every few seconds, which would keep every
+        // finished run up, and on screen, for as long as they are open.
+        let looked = ASKED.swap(false, Ordering::SeqCst) || OPEN.load(Ordering::SeqCst) > 0;
+        (looked && !self.run.as_ref().is_some_and(Run::over))
             || self.indexing.load(Ordering::SeqCst) > 0
             || self.run.as_ref().is_some_and(Run::active)
             || self.mux.panes.iter().any(|p| p.alive())
