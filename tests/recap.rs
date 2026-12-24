@@ -107,3 +107,29 @@ fn recap_survives_a_long_why_and_weird_file_names() {
     assert!(text.contains("a`b.txt"), "{text}");
     assert!(!text.contains("c\nd.txt"), "{text}");
 }
+
+#[test]
+fn write_jobs_never_overwrites_an_existing_file() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("recap-jobs");
+    let _ = fs::remove_dir_all(&dir);
+    let jobs = dir.join("jobs");
+    let events = [
+        event(1, "done", "alpha", "objective met"),
+        event(2, "kia", "beta", "stalled"),
+        event(3, "failed", "beta", "stalled; gave up after 2 tries"),
+    ];
+    // DIR is created, only the unfinished unit gets a file.
+    let first = recap::write_jobs(&jobs, &events, &[], &Who::new("", 0)).unwrap();
+    assert_eq!(first.written, [jobs.join("beta.md")]);
+    assert!(first.skipped.is_empty());
+    assert!(!jobs.join("alpha.md").exists());
+    // An existing file is skipped and left byte for byte as it was.
+    fs::write(jobs.join("beta.md"), "keep me\n").unwrap();
+    let second = recap::write_jobs(&jobs, &events, &[], &Who::new("", 0)).unwrap();
+    assert!(second.written.is_empty());
+    assert_eq!(second.skipped, [jobs.join("beta.md")]);
+    assert_eq!(
+        fs::read_to_string(jobs.join("beta.md")).unwrap(),
+        "keep me\n"
+    );
+}

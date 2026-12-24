@@ -75,6 +75,8 @@ struct Prod {
     decide_next: bool,
     queue: Option<i64>,
     queue_next: bool,
+    jobs: Option<String>,
+    jobs_next: bool,
 }
 
 struct Observer {
@@ -320,6 +322,7 @@ fn observer_from_next(lines: &[(usize, String)]) -> Option<Observer> {
             || line.starts_with('}')
             || keyword(line, "decide").is_some()
             || keyword(line, "queue").is_some()
+            || keyword(line, "jobs").is_some()
             || starts_block(line)
         {
             break;
@@ -331,6 +334,22 @@ fn observer_from_next(lines: &[(usize, String)]) -> Option<Observer> {
         }
     }
     Some(observer)
+}
+
+fn jobs_value(rest: &str) -> Option<String> {
+    let value = rest.strip_prefix('=')?.trim().trim_end_matches('}').trim();
+    if let Some(quoted) = value.strip_prefix('"') {
+        quoted
+            .split('"')
+            .next()
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_owned)
+    } else {
+        value
+            .split_whitespace()
+            .next()
+            .map(|dir| dir.trim_end_matches('}').to_owned())
+    }
 }
 
 fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
@@ -353,6 +372,8 @@ fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
                 decide_next: false,
                 queue: num(attr(block, "queue")),
                 queue_next: false,
+                jobs: text_of(attr(block, "jobs")),
+                jobs_next: false,
             };
             for (line_no, line) in next {
                 if *line_no <= block.line || *line_no >= end {
@@ -367,6 +388,9 @@ fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
                         .and_then(|v| v.split_whitespace().next())
                         .and_then(|v| v.trim_end_matches('}').parse().ok());
                     prod.queue_next = prod.queue.is_some();
+                } else if let Some(rest) = keyword(line, "jobs") {
+                    prod.jobs = jobs_value(rest);
+                    prod.jobs_next = prod.jobs.is_some();
                 }
             }
             prod
@@ -478,14 +502,29 @@ fn node_height(lines: usize) -> f32 {
 }
 
 fn prod_lines(prod: &Prod) -> Vec<Line> {
-    let mut lines = vec![Line {
-        text: if prod.units == 1 {
-            "1 agent".into()
-        } else {
-            format!("{} agents", prod.units)
-        },
-        muted: false,
-    }];
+    let mut lines = Vec::new();
+    match &prod.jobs {
+        Some(jobs) if !prod.jobs_next => lines.push(Line {
+            text: format!("jobs: {jobs}"),
+            muted: false,
+        }),
+        _ => {
+            lines.push(Line {
+                text: if prod.units == 1 {
+                    "1 agent".into()
+                } else {
+                    format!("{} agents", prod.units)
+                },
+                muted: false,
+            });
+            if let Some(jobs) = &prod.jobs {
+                lines.push(Line {
+                    text: format!("jobs: {jobs}"),
+                    muted: true,
+                });
+            }
+        }
+    }
     if prod.decide {
         lines.push(Line {
             text: "spawn 1, more?".into(),
@@ -717,6 +756,23 @@ production "fusion_core" {
             node(&graph, "fusion_core").cx(),
             node(&graph, "factory").cx()
         );
+    }
+
+    #[test]
+    fn jobs_production_shows_folder_without_unit_count() {
+        let text = "production \"first\" { jobs = \"briefs\" }\nproduction \"own\" {\n  jobs = \"more briefs\"\n}\nproduction \"later\" { units = 2\n# next: jobs = \"queued\"\n}";
+        let graph = graph(text).unwrap();
+        let first = node(&graph, "first");
+        assert_eq!(first.lines.len(), 1);
+        assert_eq!(first.lines[0].text, "jobs: briefs");
+        assert!(!first.lines[0].muted);
+        let own = node(&graph, "own");
+        assert_eq!(own.lines.len(), 1);
+        assert_eq!(own.lines[0].text, "jobs: more briefs");
+        let later = node(&graph, "later");
+        assert_eq!(later.lines[0].text, "2 agents");
+        assert_eq!(later.lines[1].text, "jobs: queued");
+        assert!(later.lines[1].muted);
     }
 
     #[test]

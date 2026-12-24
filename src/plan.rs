@@ -84,6 +84,9 @@ pub struct Agent {
     /// Folder whose `*.md` files are jobs, one unit per file, forever.
     #[serde(default)]
     pub jobs: Option<PathBuf>,
+    /// A fresh session judges each finished unit and may send it back.
+    #[serde(default)]
+    pub review: Option<Decide>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -926,6 +929,28 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                         problems.push(format!("{what}: decide: no house \"{}\"", d.house));
                     }
                 }
+                let review = f
+                    .take(
+                        "review",
+                        "a map with house and question",
+                        &mut problems,
+                        pairs,
+                    )
+                    .map(|m| Decide {
+                        house: m.get("house").cloned().unwrap_or_default(),
+                        question: m
+                            .get("question")
+                            .cloned()
+                            .unwrap_or_else(|| "Is the job done, and done well?".into()),
+                    });
+                if let Some(r) = &review {
+                    if has_decide {
+                        problems.push(format!("{what}: give it `decide` or `review`, not both"));
+                    }
+                    if r.house.is_empty() || !houses.iter().any(|x| x.name == r.house) {
+                        problems.push(format!("{what}: review: no house \"{}\"", r.house));
+                    }
+                }
                 let queue = f.take("queue", "a number", &mut problems, number);
                 let brief = f
                     .take("brief", "a string", &mut problems, string)
@@ -992,6 +1017,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                     respawn: respawn.unwrap_or(if checked { 20 } else { 2 }),
                     decide,
                     jobs,
+                    review,
                 })
             }
             _ => {
