@@ -1849,8 +1849,17 @@ impl All {
                 let kind = text(&e["kind"]);
                 // Who came and went, plus why a run is waiting or not yet done.
                 let shown = [
-                    "spawn", "spawned", "done", "kia", "killed", "failed", "house", "job",
+                    "spawn",
+                    "spawned",
+                    "done",
+                    "kia",
+                    "killed",
+                    "failed",
+                    "house",
+                    "job",
                     "not_done",
+                    "reviewed",
+                    "sent_back",
                 ];
                 if shown.contains(&kind.as_str()) {
                     let detail: String = text(&e["detail"]).chars().take(120).collect();

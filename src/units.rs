@@ -14,6 +14,9 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Reviews that may object to one unit before it counts as failed.
+const MAX_REVIEWS: u32 = 3;
+
 const DONE_EVERY: Duration = Duration::from_secs(2);
 const HEALTH_EVERY: Duration = Duration::from_secs(5);
 /// Extra lives for deaths that were the provider's fault.
@@ -287,6 +290,18 @@ pub struct Unit {
     pub tokens: Option<u64>,
     pub note: String,
     pub doing: String,
+    /// For a review unit: the unit it judges. Empty for every other unit.
+    #[serde(skip)]
+    review_of: String,
+    /// This review unit's answer has been acted on.
+    #[serde(skip)]
+    judged: bool,
+    /// Times a review sent this unit back.
+    #[serde(skip)]
+    reviews: u32,
+    /// What the last review said was wrong.
+    #[serde(skip)]
+    objection: String,
     #[serde(skip)]
     said: String,
     #[serde(skip)]
@@ -528,6 +543,10 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         signin_keys: Vec::new(),
         decision: false,
         watch: false,
+        review_of: String::new(),
+        judged: false,
+        reviews: 0,
+        objection: String::new(),
         job: String::new(),
     }
 }
@@ -662,7 +681,8 @@ impl Units {
         let mut names: Vec<String> = self
             .list
             .iter()
-            .filter(|u| u.state == State::Done)
+            .filter(|u| u.state == State::Done && u.review_of.is_empty())
+            .filter(|u| !self.list.iter().any(|r| r.review_of == u.name && !r.judged))
             .map(|u| u.name.clone())
             .collect();
         // A done job whose file was gone at this restart has no unit in
@@ -975,7 +995,7 @@ impl Units {
                     .productions
                     .iter()
                     .position(|p| &p.name == dep)
-                    .is_some_and(|pos| self.asking.contains(&pos))
+                    .is_some_and(|pos| self.asking.contains(&pos) || self.under_review(pos))
                 {
                     return true;
                 }
@@ -1071,6 +1091,42 @@ impl Units {
             return format!(
                 "{}\n\nThe production lines were:\n{lines}\nWrite the single word yes or no to the file {}/{}.answer, then run: h1 done",
                 own(&o.question),
+                self.dir.display(),
+                u.name,
+            );
+        }
+        if let Some(r) = &a.review
+            && let Some(w) = self.list.iter().find(|w| w.name == u.review_of)
+        {
+            // Placeholders mean the unit under review, not the reviewer.
+            let its = |text: &str| {
+                bp::expand(text, |name| match name {
+                    "unit" => Some(w.name.clone()),
+                    "index" => Some(w.index.to_string()),
+                    "units" => Some(a.units.to_string()),
+                    "round" => Some(self.round.to_string()),
+                    _ => None,
+                })
+            };
+            let done = match &a.done {
+                Some(Check::File(f)) => {
+                    format!("the file {} exists", its(&f.display().to_string()))
+                }
+                Some(Check::Cmd(c)) => format!("`{}` exits 0", its(c)),
+                _ => "the objective is complete".into(),
+            };
+            let job = its(&format!("{}\n\n{}", a.brief, w.job));
+            return format!(
+                "{}\n\nYou did not do this work. Unit {} says it finished this job:\n\n{}\n\n\
+                 Done means: {done}. Work is in: {}\n\
+                 `h1 history {}` lists what it did. Run what you need to check it; change nothing.\n\
+                 If the job is done and done well, write the single word yes to the file {}/{}.answer. \
+                 Otherwise write there what is wrong, plainly, for that unit to fix. Then run: h1 done",
+                own(&r.question),
+                w.name,
+                job.trim(),
+                cwd.display(),
+                w.name,
                 self.dir.display(),
                 u.name,
             );
@@ -1183,6 +1239,13 @@ impl Units {
             text.push_str(&format!(
                 "\nH1 died while these tool calls were running, so nobody knows whether they happened: {}. Check before you do any of them again.",
                 u.unsure.join(", ")
+            ));
+        }
+        if !u.objection.is_empty() {
+            text.push_str(&format!(
+                "\n\nYou said this was done. A fresh session reviewed it and sent it back:\n{}\n\
+                 Fix that; do not start over.",
+                u.objection
             ));
         }
         if !self.objection.is_empty() && first_line(plan) == Some(u.at) {
@@ -1740,6 +1803,94 @@ impl Units {
         }
         u.note = why.to_owned();
         mux.event("done", &u.name, why);
+        self.ask_review(plan, i);
+    }
+
+    /// Put a fresh unit on judging what unit `i` says it finished.
+    fn ask_review(&mut self, plan: &Plan, i: usize) {
+        let u = &self.list[i];
+        if u.decision || agent(plan, u.at).is_none_or(|a| a.review.is_none()) {
+            return;
+        }
+        let of = u.name.clone();
+        let n = 1 + self.list.iter().filter(|r| r.review_of == of).count() as u32;
+        let name = format!("{of}-review-{n}");
+        let _ = std::fs::remove_file(self.dir.join(format!("{name}.answer")));
+        let mut unit = blank_unit(name, u.production.clone(), n, u.at, true);
+        unit.decision = true;
+        unit.review_of = of;
+        self.list.push(unit);
+    }
+
+    /// Whether a finished unit of this production still awaits its review.
+    fn under_review(&self, at: usize) -> bool {
+        self.list
+            .iter()
+            .any(|u| u.at == at && !u.review_of.is_empty() && !u.judged)
+    }
+
+    /// Act on the reviews that have ended: accept, send back, or give up.
+    fn judge(&mut self, plan: &Plan, mux: &mut Mux) {
+        for i in 0..self.list.len() {
+            let r = &self.list[i];
+            if r.review_of.is_empty() || r.judged || !matches!(r.state, State::Done | State::Failed)
+            {
+                continue;
+            }
+            let mut text = std::fs::read_to_string(self.dir.join(format!("{}.answer", r.name)))
+                .unwrap_or_default();
+            let of = r.review_of.clone();
+            self.list[i].judged = true;
+            for value in &plan.secrets {
+                text = text.replace(value, "<secret>");
+            }
+            let text: String = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(2000)
+                .collect();
+            let Some(u) = self.list.iter_mut().find(|u| u.name == of) else {
+                continue;
+            };
+            if u.state != State::Done {
+                continue;
+            }
+            if text
+                .strip_suffix('.')
+                .unwrap_or(&text)
+                .eq_ignore_ascii_case("yes")
+            {
+                u.objection.clear();
+                mux.event("reviewed", &of, "accepted");
+            } else if text.is_empty() {
+                // No verdict is not a verdict against the work.
+                mux.event("reviewed", &of, "no answer from the review");
+            } else if u.reviews + 1 >= MAX_REVIEWS {
+                u.state = State::Failed;
+                u.note = format!("review still objects: {text}");
+                mux.event("failed", &of, u.note.clone());
+            } else {
+                u.reviews += 1;
+                u.objection = text.clone();
+                u.state = State::Waiting;
+                u.done = false;
+                u.claimed = None;
+                u.probing = false;
+                u.last_look = false;
+                u.checked = true;
+                u.redo = true;
+                u.attempt = 0;
+                u.house_deaths = 0;
+                u.limit_deaths = 0;
+                // The check passed before the review did not like it, so
+                // only the unit's own `h1 done` asks it again.
+                u.next_done = Instant::now() + Duration::from_secs(86400);
+                mux.event("sent_back", &of, text);
+            }
+        }
     }
 
     /// `h1 done` from inside a unit. A declared check still has the last word.
@@ -1800,6 +1951,8 @@ impl Units {
                     && agent(plan, u.at).is_some_and(|a| {
                         if u.watch {
                             plan.observer.as_ref().is_some_and(|o| o.house == h.name)
+                        } else if !u.review_of.is_empty() {
+                            a.review.as_ref().is_some_and(|r| r.house == h.name)
                         } else if u.decision {
                             a.decide.as_ref().is_some_and(|d| d.house == h.name)
                         } else {
@@ -2080,7 +2233,7 @@ impl Units {
                     .iter()
                     .filter(|u| u.at == first && !u.decision)
                     .all(|u| u.state == State::Done);
-                if done {
+                if done && !self.under_review(first) {
                     let _ = std::fs::remove_file(self.dir.join(format!("{name}.answer")));
                     let mut unit = blank_unit(name, "observer".into(), 1, first, true);
                     unit.decision = true;
@@ -2333,6 +2486,11 @@ impl Units {
                     {
                         only = vec![o.house.clone()];
                         &only
+                    } else if !self.list[i].review_of.is_empty()
+                        && let Some(r) = &a.review
+                    {
+                        only = vec![r.house.clone()];
+                        &only
                     } else if self.list[i].decision
                         && let Some(d) = &a.decide
                     {
@@ -2353,6 +2511,8 @@ impl Units {
                 State::Done | State::Failed => {}
             }
         }
+        // Before asking whether the run is over: a review may reopen a unit.
+        self.judge(plan, mux);
         if !self.complete && !self.list.is_empty() && self.finished() {
             self.complete = true;
             let done = self.list.iter().filter(|u| u.state == State::Done).count();
@@ -2510,7 +2670,7 @@ impl Units {
         if u.decision
             && !pane.alive()
             && (Self::answer_in(&self.dir, &u.name).is_some()
-                || (u.name.starts_with("observer-validate-")
+                || ((u.name.starts_with("observer-validate-") || !u.review_of.is_empty())
                     && std::fs::read_to_string(self.dir.join(format!("{}.answer", u.name)))
                         .is_ok_and(|text| !text.trim().is_empty())))
         {
