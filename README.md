@@ -467,3 +467,18 @@ the folder and command instead of running it.
   the environment tests only. Take zig from Homebrew there (`brew install
   zig@0.15`): ziglang.org's 0.15.2 cannot link against the macOS 26 SDK.
   Windows is untried. `h1 mem` needs /proc.
+
+## Waiting and disk variables
+
+The daemon reads these from its own environment, so a live run can change one
+and prove a rule quickly. Each is checked with `grep` in `src/`; defaults are
+what `Limits::default()` and the scope code give when the variable is unset.
+
+| Variable | What it waits on | Default | Where it is checked |
+| --- | --- | --- | --- |
+| `H1_HANG_S` | seconds a reporting unit says it is working without a word from its model, before the request counts as hung | 720 (12 min) | `src/units.rs` (`hang: secs("H1_HANG_S", ...)`) |
+| `H1_TOOL_MAX_S` | the longest one tool call may run | 2700 (45 min) | `src/units.rs` (`tool_max: secs("H1_TOOL_MAX_S", ...)`) |
+| `H1_PROMPT_GRACE_S` | how long a question for the owner holds a unit before it moves on | 300 (5 min) | `src/units.rs` (`prompt_grace: secs("H1_PROMPT_GRACE_S", ...)`) |
+| `H1_TRY_MAX_S` | the longest one try may take, whatever its screen shows | 10800 (3 h) | `src/units.rs` (`try_max: secs("H1_TRY_MAX_S", ...)`) |
+| `H1_IDLE` | how long H1's background processes stay with nothing running before they stop; 0 keeps them until `h1 down` | 60 s | `src/scope.rs` (`idle_limit()`) |
+| `H1_MIN_FREE_MB` | MB free a new spawn needs on the scope and unit filesystems; under it, spawning waits and `h1 status` shows a disk event; 0 turns the guard off | 500 MB | `src/units.rs` (`min_free_mb()`) |

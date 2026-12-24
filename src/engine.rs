@@ -208,6 +208,34 @@ impl Houses {
         None
     }
 
+    /// Why no house in the ladder can take a unit now, for its note.
+    /// Cooling is named first: it is the wait with a known end.
+    pub fn why_waiting(&self, ladder: &[String], now: Instant) -> String {
+        for name in ladder {
+            if let Some(h) = self.0.iter().find(|h| &h.name == name)
+                && let Some(until) = h.down_until
+                && now < until
+            {
+                return format!(
+                    "waiting: house {} cooling {}s",
+                    h.name,
+                    (until - now).as_secs().max(1)
+                );
+            }
+        }
+        for name in ladder {
+            if let Some(h) = self.0.iter().find(|h| &h.name == name) {
+                if !h.ready {
+                    return format!("waiting: house {} not ready", h.name);
+                }
+                if h.busy >= h.slots {
+                    return format!("waiting: house {} full", h.name);
+                }
+            }
+        }
+        "waiting: no house available".into()
+    }
+
     pub fn release(&mut self, name: &str) {
         if let Some(h) = self.get(name) {
             h.busy = h.busy.saturating_sub(1);
