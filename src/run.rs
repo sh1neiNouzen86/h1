@@ -44,7 +44,7 @@ impl Run {
         for job in services {
             let sink = self.sink.clone();
             std::thread::spawn(move || {
-                let ok = probe::run(&job.check, &job.cwd, &job.env, probe::LIMIT);
+                let ok = probe::run(&job.check, &job.cwd, &job.env, probe::LIMIT).ok;
                 sink(Probed::Service {
                     index: job.service,
                     pane: job.pane,
@@ -66,10 +66,10 @@ impl Run {
                         unit, check, cwd, ..
                     } => Probed::Done {
                         unit,
-                        ok: probe::run(&check, &cwd, &env, probe::DONE_LIMIT),
+                        ok: probe::run(&check, &cwd, &env, probe::DONE_LIMIT).ok,
                     },
                     Job::House { name, check, .. } => Probed::House {
-                        ok: probe::run(&check, &scope, &env, probe::LIMIT),
+                        ok: probe::run(&check, &scope, &env, probe::LIMIT).ok,
                         name,
                     },
                 });
