@@ -323,7 +323,9 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
         .to_ascii_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        .replace("a.m.", "am")
+        .replace("p.m.", "pm");
     let mut best: Option<(usize, Duration)> = None;
     for trigger in [
         "resets in",
@@ -626,6 +628,23 @@ mod reset_in_tests {
         assert_eq!(
             reset_in("session limit \u{00b7} resets\n3pm", 12 * 3600),
             Some(Duration::from_secs(3 * 3600))
+        );
+    }
+
+    #[test]
+    fn reads_dotted_am_pm() {
+        let noon = 12 * 3600;
+        assert_eq!(
+            reset_in("resets 3 p.m.", noon),
+            Some(Duration::from_secs(3 * 3600))
+        );
+        assert_eq!(
+            reset_in("resets at 3:00 p.m.", noon),
+            Some(Duration::from_secs(3 * 3600))
+        );
+        assert_eq!(
+            reset_in("resets at 3:00 a.m.", noon),
+            Some(Duration::from_secs(15 * 3600))
         );
     }
 
