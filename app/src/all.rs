@@ -101,16 +101,62 @@ impl Look {
     }
 }
 
-/// Cut to `most` characters, marking the cut so a clipped name does not
-/// read as the whole name.
+/// Display cells a character takes: wide scripts and emoji take two,
+/// combining marks and joiners take none, the rest one. Enough for the
+/// label fits below; terminal screens arrive already cell-padded.
+fn cell(c: char) -> usize {
+    match c as u32 {
+        0x300..=0x36f
+        | 0x483..=0x489
+        | 0x591..=0x5bd
+        | 0x610..=0x61a
+        | 0x64b..=0x65f
+        | 0x20d0..=0x20f0
+        | 0xfe00..=0xfe0f
+        | 0xfe20..=0xfe2f
+        | 0x200d => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0x33ff
+        | 0x3400..=0x4dbf
+        | 0x4e00..=0x9fff
+        | 0xa000..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe10..=0xfe19
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1f64f
+        | 0x1f900..=0x1f9ff
+        | 0x20000..=0x2fffd
+        | 0x30000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+fn cells(text: &str) -> usize {
+    text.chars().map(cell).sum()
+}
+
+/// Cut to `most` display cells, marking the cut so a clipped name does
+/// not read as the whole name.
 fn short(text: &str, most: usize) -> String {
-    if text.chars().count() <= most {
+    if cells(text) <= most {
         return text.to_owned();
     }
     if most == 0 {
         return String::new();
     }
-    let mut cut: String = text.chars().take(most - 1).collect();
+    let mut cut = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if used + cell(c) > most - 1 {
+            break;
+        }
+        used += cell(c);
+        cut.push(c);
+    }
     cut.push('…');
     cut
 }
@@ -564,8 +610,8 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
     };
     let title = live.name();
     let counts = tally(live);
-    let least = (title.chars().count() as f32 * 11.0)
-        .max(counts.chars().count() as f32 * 6.5)
+    let least = (cells(&title) as f32 * 11.0)
+        .max(cells(&counts) as f32 * 6.5)
         .max(260.0);
     Front {
         scope: live.scope.clone(),
@@ -1634,9 +1680,9 @@ fn paint(
                     look.foreground,
                     true,
                 );
-                let room = tile.size.0 - name.chars().count() as f32 * 7.0 - 24.0;
+                let room = tile.size.0 - cells(&name) as f32 * 7.0 - 24.0;
                 let label = short(&tile.label, (room / 6.5).max(0.0) as usize);
-                let at = x + tile.size.0 - label.chars().count() as f32 * 6.0 - 8.0;
+                let at = x + tile.size.0 - cells(&label) as f32 * 6.0 - 8.0;
                 words(
                     window,
                     cx,
@@ -1660,7 +1706,7 @@ fn paint(
                     // and letting the mask clip its tail off.
                     let fit = ((tile.size.0 - 8.0) / (high * 0.36)).max(0.0) as usize;
                     let text = short(full, fit);
-                    let left = x + (tile.size.0 - text.chars().count() as f32 * high * 0.36) / 2.0;
+                    let left = x + (tile.size.0 - cells(&text) as f32 * high * 0.36) / 2.0;
                     words(
                         window,
                         cx,
@@ -1791,5 +1837,27 @@ impl Render for All {
                 )
             })
             .when(self.chat, |d| d.child(self.feed(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cells, short};
+
+    #[test]
+    fn wide_and_combining_characters_count_by_cells() {
+        assert_eq!(cells("ab"), 2);
+        assert_eq!(cells("中文"), 4);
+        let accented = format!("e{}", char::from_u32(0x301).unwrap());
+        assert_eq!(cells(&accented), 1);
+    }
+
+    #[test]
+    fn short_cuts_by_cells_and_marks_the_cut() {
+        assert_eq!(short("abcdef", 4), "abc…");
+        assert_eq!(short("中文中文", 5), "中文…");
+        assert_eq!(short("中文", 2), "…");
+        assert_eq!(short("ab", 0), "");
+        assert_eq!(short("中文", 4), "中文");
     }
 }
