@@ -735,6 +735,17 @@ enum Keys {
     Terminal(Unit),
     /// Keys write a message.
     Say,
+    /// Keys write the feed filter.
+    Filter,
+}
+
+/// The web canvas rule: an empty filter keeps everything, otherwise the
+/// filter must appear in "who words", ignoring case.
+fn feed_matches(filter: &str, who: &str, words: &str) -> bool {
+    filter.is_empty()
+        || format!("{who} {words}")
+            .to_lowercase()
+            .contains(&filter.to_lowercase())
 }
 
 struct Drag {
@@ -760,6 +771,7 @@ pub struct All {
     target: Option<Unit>,
     info: String,
     draft: String,
+    filter: String,
     talk: ScrollHandle,
     drag: Option<Drag>,
     canvas_at: Rc<Cell<Bounds<Pixels>>>,
@@ -870,6 +882,7 @@ impl All {
             target: None,
             info: String::new(),
             draft: String::new(),
+            filter: String::new(),
             talk: ScrollHandle::new(),
             drag: None,
             canvas_at: Rc::default(),
@@ -1220,6 +1233,30 @@ impl All {
                     }
                 }
             },
+            Keys::Filter => match k.key.as_str() {
+                "enter" if !k.modifiers.control && !k.modifiers.alt => {}
+                "backspace" if !k.modifiers.control && !k.modifiers.alt => {
+                    self.filter.pop();
+                }
+                "escape" if !k.modifiers.control && !k.modifiers.alt => {
+                    self.filter.clear();
+                    self.keys = Keys::View;
+                }
+                "v" if k.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        self.filter.push_str(&text.replace('\n', " "));
+                    }
+                }
+                _ => {
+                    if let Some(text) = k
+                        .key_char
+                        .as_ref()
+                        .filter(|_| !k.modifiers.control && !k.modifiers.alt)
+                    {
+                        self.filter.push_str(text);
+                    }
+                }
+            },
             Keys::Terminal(unit) => {
                 let data = key_bytes(
                     &k.key,
@@ -1443,6 +1480,7 @@ impl All {
                 }
             }
         }
+        said.retain(|(_, who, words, ..)| feed_matches(&self.filter, who, words));
         said.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let from = said.len().saturating_sub(40);
         let messages = said.split_off(from).into_iter().enumerate().map(
@@ -1478,6 +1516,7 @@ impl All {
             },
         );
         let typing = self.keys == Keys::Say;
+        let filtering = self.keys == Keys::Filter;
         let hint = match &self.target {
             Some((_, name)) => format!("Message {name}  (@name picks another)"),
             None => "@name your message".to_owned(),
@@ -1498,6 +1537,28 @@ impl All {
             .border_color(rgb(look.line()))
             .occlude()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Live"))
+            .child(
+                div()
+                    .id("filter")
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.0))
+                    .bg(rgb(look.card()))
+                    .border_1()
+                    .border_color(rgb(if filtering { look.accent } else { look.line() }))
+                    .cursor_text()
+                    .when(self.filter.is_empty(), |d| d.text_color(rgb(look.muted)))
+                    .child(if self.filter.is_empty() {
+                        "Filter by name or words".to_owned()
+                    } else {
+                        self.filter.clone()
+                    })
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        v.focus.focus(window, cx);
+                        v.keys = Keys::Filter;
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .id("feed")
@@ -1928,7 +1989,7 @@ impl Render for All {
 
 #[cfg(test)]
 mod tests {
-    use super::{Live, cells, clip, front, key_bytes, pack, shelve, short};
+    use super::{Live, cells, clip, feed_matches, front, key_bytes, pack, shelve, short};
     use crate::daemon::Pane;
     use serde_json::json;
     use std::sync::Arc;
@@ -1956,6 +2017,16 @@ mod tests {
             screen: Arc::new(Vec::new()),
             used,
         }
+    }
+
+    #[test]
+    fn feed_matches_by_name_or_words_ignoring_case() {
+        assert!(feed_matches("", "Ada", "hello"));
+        assert!(feed_matches("ada", "Ada", "hello"));
+        assert!(feed_matches("HELLO", "Ada", "hello there"));
+        assert!(feed_matches("a hello", "Ada", "hello"));
+        assert!(!feed_matches("bob", "Ada", "hello"));
+        assert!(!feed_matches("ada bob", "Ada", "hello"));
     }
 
     #[test]
