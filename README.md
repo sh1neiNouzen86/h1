@@ -38,6 +38,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 down                    # stop everything in this scope
     h1 log [UNIT]              # versions snapshotted from this scope
     h1 history [UNIT]          # what happened, oldest first: events and versions
+    h1 recap [UNIT]            # Markdown recap per unit, for the next plan
     h1 diff A B                # what changed between two versions
     h1 restore ID [--exact | -- PATH...]  # bring paths back from a version
     h1 fork ID DIR | forks     # write a version out as an alternative
@@ -383,6 +384,16 @@ even after its event has aged out of the saved events (only the last 4096
 are kept); token counts are skipped. `UNIT` filters as it does for `h1 log`
 (`NAME` or `NAME/ATTEMPT`). The last line says how to get a state back:
 `h1 restore <ID>`, or `h1 fork <ID> <DIR>`.
+
+### Recap
+
+`h1 recap [UNIT]` makes the same records into a Markdown recap a planner
+can use, with no daemon running and no agent report needed: one section
+per unit with how it ended (done, failed, still going, or unknown) and
+the reason, how many attempts it took, the files its versions changed,
+and its last version id. A final "Not finished" section lists every unit
+that did not end done, with the reason, ready to paste into a new plan's
+briefs. The same records always give the same text.
 
 ## Secrets
 
