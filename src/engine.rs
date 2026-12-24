@@ -353,6 +353,9 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
 }
 
 fn parse_reset_duration(mut rest: &str, bare_seconds: bool) -> Option<Duration> {
+    // No provider limit outlasts this; a larger stated wait is still a
+    // wait, so cap it instead of overflowing or dropping it to None.
+    const CAP: Duration = Duration::from_secs(30 * 86_400);
     let mut total = Duration::ZERO;
     let mut parts = 0;
     loop {
@@ -366,7 +369,7 @@ fn parse_reset_duration(mut rest: &str, bare_seconds: bool) -> Option<Duration> 
         if digits == 0 {
             break;
         }
-        let value: u64 = rest[..digits].parse().ok()?;
+        let value: u64 = rest[..digits].parse().unwrap_or(u64::MAX);
         rest = &rest[digits..];
         let mut fraction = "";
         if let Some(after) = rest.strip_prefix('.')
@@ -387,14 +390,29 @@ fn parse_reset_duration(mut rest: &str, bare_seconds: bool) -> Option<Duration> 
             _ if parts == 0 => return None,
             _ => break,
         };
-        let mut part = Duration::from_secs(value.checked_mul(multiplier)?);
+        let Some(secs) = value.checked_mul(multiplier) else {
+            return Some(CAP);
+        };
+        let mut part = Duration::from_secs(secs);
         if !fraction.is_empty() {
             let scale = 10u128.checked_pow(fraction.len() as u32)?;
             let nanos =
                 fraction.parse::<u128>().ok()? * u128::from(multiplier) * 1_000_000_000 / scale;
-            part += Duration::from_nanos(u64::try_from(nanos).ok()?);
+            let Ok(nanos) = u64::try_from(nanos) else {
+                return Some(CAP);
+            };
+            let Some(sum) = part.checked_add(Duration::from_nanos(nanos)) else {
+                return Some(CAP);
+            };
+            part = sum;
         }
-        total = total.checked_add(part)?;
+        let Some(sum) = total.checked_add(part) else {
+            return Some(CAP);
+        };
+        total = sum;
+        if total >= CAP {
+            return Some(CAP);
+        }
         parts += 1;
         rest = &rest[letters..];
     }
@@ -576,6 +594,17 @@ mod reset_in_tests {
             reset_in("resets tomorrow at 9:00", 8 * 3600),
             Some(Duration::from_secs(90_000))
         );
+    }
+
+    #[test]
+    fn huge_durations_cap_instead_of_panicking_or_vanishing() {
+        let cap = Duration::from_secs(30 * 86_400);
+        assert_eq!(reset_in("resets in 18446744073709551615.5s", 0), Some(cap));
+        assert_eq!(
+            reset_in("resets in 99999999999999999999999999 days", 0),
+            Some(cap)
+        );
+        assert_eq!(reset_in("resets in 99999999999999999999999999", 0), None);
     }
 
     #[test]
