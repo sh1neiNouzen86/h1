@@ -8,6 +8,10 @@ done
 test -z "$(git status --porcelain --untracked-files=no)"
 # untracked sources could make a broken merge look green; plan/ and .wt/ stay allowed
 test -z "$(git status --porcelain -- src tests crates README.md Cargo.toml Cargo.lock)"
+# each job must pass its own check before the merge counts; they take the lock themselves
+for n in barracks factory starport; do
+    sh "$root/plan/round-1/$n.check" || { echo "job check failed: $n" >&2; exit 1; }
+done
 . "$root/plan/round-1/env.sh"
 # nothing outside the three file lists (plan/ aside)
 git diff --name-only --no-renames b5d0f3b HEAD -- . ':!plan' | while read -r f; do
@@ -21,4 +25,6 @@ cargo_ build -q
 # the regression surface barracks and factory both touch through shared APIs
 cargo_ test -q --test steer --test library --test hub --test engine --test mux
 cargo_ test -q --lib
-. "$root/plan/round-1/live-canvas.sh"
+# subshells: each script sets its own EXIT trap and environment
+( . "$root/plan/round-1/live-steer.sh" )
+( . "$root/plan/round-1/live-canvas.sh" )
