@@ -4,11 +4,51 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// One deadline for a whole daemon request: connect, write and reply.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `h1 canvas --print` may take to say where the daemon is.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest reply accepted from the daemon.
+const MAX_REPLY: usize = 16 * 1024 * 1024;
+
+fn io_err(e: std::io::Error) -> String {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ) {
+        "daemon request timed out".to_owned()
+    } else {
+        e.to_string()
+    }
+}
+
+/// Why a request failed: whether its bytes may have reached the daemon
+/// decides whether sending it again could deliver it twice.
+enum PostError {
+    /// Nothing was written: no connection, or no address to connect to.
+    Undelivered(String),
+    /// The request was written, so the daemon may already have acted on it.
+    Delivered(String),
+}
+
+impl PostError {
+    fn message(self) -> String {
+        match self {
+            PostError::Undelivered(message) | PostError::Delivered(message) => message,
+        }
+    }
+
+    /// Only an undelivered request, or one that only reads, may go again.
+    fn may_resend(&self, path: &str) -> bool {
+        matches!(self, PostError::Undelivered(_)) || path == "state"
+    }
+}
 
 #[derive(Clone)]
 pub struct Daemon {
@@ -239,66 +279,171 @@ impl Daemon {
 
     /// One request to the address held, never starting a daemon.
     pub fn ask(&self, path: &str, body: &Value) -> Result<Value, String> {
-        self.post(path, body)
+        self.post(path, body).map_err(PostError::message)
     }
 
     fn connect(&mut self) -> Result<(), String> {
-        let out = Command::new(&self.h1)
+        self.connect_within(CONNECT_TIMEOUT)
+    }
+
+    /// Ask `h1 canvas --print` where the daemon is, killing it if it hangs.
+    fn connect_within(&mut self, timeout: Duration) -> Result<(), String> {
+        let mut child = Command::new(&self.h1)
             .args(["canvas", "--print"])
             .current_dir(&self.scope)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("cannot run {}: {e}", self.h1))?;
-        let text = String::from_utf8_lossy(&out.stdout);
+        // Read both pipes while waiting, so a chatty child cannot block on
+        // a full pipe and look hung.
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("cannot run {}", self.h1));
+        };
+        let out_reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+        });
+        let err_reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            bytes
+        });
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // The readers end on their own once the pipes close.
+                    return Err(format!("{} canvas --print timed out", self.h1));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cannot run {}: {e}", self.h1));
+                }
+            }
+        }
+        let stdout = out_reader.join().unwrap_or_default();
+        let stderr = err_reader.join().unwrap_or_default();
+        let text = String::from_utf8_lossy(&stdout);
         let url = text
             .split_whitespace()
             .find_map(|w| w.strip_prefix("http://"))
-            .ok_or_else(|| format!("no daemon: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
+            .ok_or_else(|| format!("no daemon: {}", String::from_utf8_lossy(&stderr).trim()))?;
         let (host, token) = url.split_once("/#t=").ok_or("unreadable daemon address")?;
         self.address = Some((host.to_owned(), token.to_owned()));
         Ok(())
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let (host, token) = self.address.as_ref().ok_or("not connected")?;
+    fn post(&self, path: &str, body: &Value) -> Result<Value, PostError> {
+        self.post_within(path, body, REQUEST_TIMEOUT, MAX_REPLY)
+    }
+
+    fn post_within(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+        cap: usize,
+    ) -> Result<Value, PostError> {
+        let (host, token) = self
+            .address
+            .as_ref()
+            .ok_or_else(|| PostError::Undelivered("not connected".to_owned()))?;
         let body = body.to_string();
-        let mut stream = TcpStream::connect(host).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + timeout;
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .ok_or_else(|| "daemon request timed out".to_owned())
+        };
+        let addr = match host.parse::<std::net::SocketAddr>() {
+            Ok(addr) => addr,
+            Err(_) => host
+                .to_socket_addrs()
+                .map_err(|e| PostError::Undelivered(io_err(e)))?
+                .next()
+                .ok_or_else(|| PostError::Undelivered("unreadable daemon address".to_owned()))?,
+        };
+        // Until the request is written, a failure delivered nothing.
+        let mut stream =
+            TcpStream::connect_timeout(&addr, remaining().map_err(PostError::Undelivered)?)
+                .map_err(|e| PostError::Undelivered(io_err(e)))?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .map_err(|e| e.to_string())?;
+            .set_write_timeout(Some(remaining().map_err(PostError::Undelivered)?))
+            .map_err(|e| PostError::Undelivered(io_err(e)))?;
         // HTTP/1.0: the answer comes whole, never in chunks.
-        write!(
-            stream,
+        let request = format!(
             "POST /v1/{path} HTTP/1.0\r\nHost: {host}\r\nx-h1-token: {token}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
-        )
-        .map_err(|e| e.to_string())?;
+        );
+        // A failed write may still have delivered part of the request.
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|e| PostError::Delivered(io_err(e)))?;
         let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).map_err(|e| e.to_string())?;
+        let mut chunk = [0u8; 8192];
+        loop {
+            stream
+                .set_read_timeout(Some(remaining().map_err(PostError::Delivered)?))
+                .map_err(|e| PostError::Delivered(io_err(e)))?;
+            let read = stream
+                .read(&mut chunk)
+                .map_err(|e| PostError::Delivered(io_err(e)))?;
+            if read == 0 {
+                break;
+            }
+            if reply.len() + read > cap {
+                return Err(PostError::Delivered(format!(
+                    "daemon reply over {cap} bytes"
+                )));
+            }
+            reply.extend_from_slice(&chunk[..read]);
+        }
         let split = reply
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
-            .ok_or("short answer from the daemon")?;
+            .ok_or_else(|| PostError::Delivered("short answer from the daemon".to_owned()))?;
         let head = String::from_utf8_lossy(&reply[..split]);
         if !head
             .split_whitespace()
             .nth(1)
             .is_some_and(|code| code == "200")
         {
-            return Err(head.lines().next().unwrap_or("request refused").to_owned());
+            return Err(PostError::Delivered(
+                head.lines().next().unwrap_or("request refused").to_owned(),
+            ));
         }
-        serde_json::from_slice(&reply[split + 4..]).map_err(|e| e.to_string())
+        serde_json::from_slice(&reply[split + 4..]).map_err(|e| PostError::Delivered(e.to_string()))
     }
 
-    /// One request, looking the daemon up again if it moved.
+    /// One request, looking the daemon up again if it moved. A request the
+    /// daemon may already have taken is never sent a second time.
     pub fn call(&mut self, path: &str, body: &Value) -> Result<Value, String> {
         if self.address.is_none() {
             self.connect()?;
         }
-        self.post(path, body).or_else(|_| {
-            self.connect()?;
-            self.post(path, body)
-        })
+        match self.post(path, body) {
+            Ok(value) => Ok(value),
+            Err(error) if error.may_resend(path) => {
+                self.connect()?;
+                self.post(path, body).map_err(PostError::message)
+            }
+            Err(error) => Err(error.message()),
+        }
     }
 
     /// Everything on show. Screens already held at the same revision are kept.
@@ -318,5 +463,177 @@ impl Daemon {
                 self.chat.clone()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn daemon(listener: &TcpListener) -> Daemon {
+        Daemon::at(
+            PathBuf::from("."),
+            listener.local_addr().unwrap().to_string(),
+            "token".to_owned(),
+        )
+    }
+
+    /// A fake `h1` script in a fresh folder: the folder, and the script.
+    fn fake_h1(name: &str, body: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("h1-app-net-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("h1");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (dir, script.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn silent_server_times_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let daemon = daemon(&listener);
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_secs(2));
+        });
+        let started = Instant::now();
+        let err = daemon
+            .post_within("state", &json!({}), Duration::from_millis(200), MAX_REPLY)
+            .unwrap_err()
+            .message();
+        assert!(started.elapsed() < Duration::from_secs(2), "{err}");
+    }
+
+    #[test]
+    fn oversized_reply_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let daemon = daemon(&listener);
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let _ = stream.write_all(&vec![b'x'; 64 * 1024]);
+        });
+        let started = Instant::now();
+        let err = daemon
+            .post_within("state", &json!({}), Duration::from_secs(2), 1024)
+            .unwrap_err()
+            .message();
+        assert!(err.contains("over 1024 bytes"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{err}");
+    }
+
+    #[test]
+    fn resend_only_when_undelivered_or_reading_state() {
+        assert!(PostError::Undelivered("x".to_owned()).may_resend("send"));
+        assert!(PostError::Delivered("x".to_owned()).may_resend("state"));
+        assert!(!PostError::Delivered("x".to_owned()).may_resend("send"));
+    }
+
+    #[test]
+    fn a_send_the_daemon_read_is_not_sent_again() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let received = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let received = Arc::clone(&received);
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            let mut request = Vec::new();
+                            let mut chunk = [0u8; 1024];
+                            while !request.windows(5).any(|w| w == b"hello") {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                                }
+                            }
+                            if request.windows(5).any(|w| w == b"hello") {
+                                received.fetch_add(1, Ordering::SeqCst);
+                            }
+                            // Close without answering: the send was taken,
+                            // but no reply comes back.
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        // If call() looked the daemon up again, this script would point it
+        // back at the same server, so a second send would be counted.
+        let dir = std::env::temp_dir().join(format!("h1-app-net-send-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("h1");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho 'http://{addr}/#t=token'\n"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut daemon = Daemon::at(dir.clone(), addr.to_string(), "token".to_owned());
+        daemon.h1 = script.to_string_lossy().into_owned();
+
+        let err = daemon
+            .call("send", &json!({ "text": "hello" }))
+            .unwrap_err();
+        thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(received.load(Ordering::SeqCst), 1, "{err}");
+    }
+
+    #[test]
+    fn connect_reads_the_daemon_address() {
+        let (dir, script) = fake_h1("connect", "echo 'http://127.0.0.1:1234/#t=token'");
+        let mut daemon = Daemon::new(script, dir.clone());
+        daemon.connect_within(Duration::from_secs(2)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            daemon.address,
+            Some(("127.0.0.1:1234".to_owned(), "token".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_hung_canvas_print_is_killed() {
+        let (dir, script) = fake_h1("connect-timeout", "exec sleep 5");
+        let mut daemon = Daemon::new(script, dir.clone());
+        let started = Instant::now();
+        let err = daemon
+            .connect_within(Duration::from_millis(200))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("timed out"), "{err}");
+        assert!(elapsed < Duration::from_secs(2), "{err}");
+        assert!(daemon.address.is_none());
     }
 }
