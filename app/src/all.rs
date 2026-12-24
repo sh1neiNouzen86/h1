@@ -1803,8 +1803,12 @@ impl All {
             }
             for e in &l.events {
                 let kind = text(&e["kind"]);
-                if ["spawn", "spawned", "done", "kia", "killed", "failed"].contains(&kind.as_str())
-                {
+                // Who came and went, plus why a run is waiting or not yet done.
+                let shown = [
+                    "spawn", "spawned", "done", "kia", "killed", "failed", "house", "job",
+                    "not_done",
+                ];
+                if shown.contains(&kind.as_str()) {
                     let detail: String = text(&e["detail"]).chars().take(120).collect();
                     said.push((
                         e["at_ms"].as_i64().unwrap_or(0) / 1000,
