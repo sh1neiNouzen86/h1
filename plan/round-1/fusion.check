@@ -1,0 +1,24 @@
+set -e
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+for n in barracks factory starport; do
+    test "$(git rev-list --count b5d0f3b..evolve/r1-$n 2>/dev/null || echo 0)" -gt 0
+    git merge-base --is-ancestor evolve/r1-$n HEAD
+done
+test -z "$(git status --porcelain --untracked-files=no)"
+# untracked sources could make a broken merge look green; plan/ and .wt/ stay allowed
+test -z "$(git status --porcelain -- src tests crates README.md Cargo.toml Cargo.lock)"
+. "$root/plan/round-1/env.sh"
+# nothing outside the three file lists (plan/ aside)
+git diff --name-only --no-renames b5d0f3b HEAD -- . ':!plan' | while read -r f; do
+    case " src/units.rs src/daemon.rs tests/steer.rs src/hub.rs src/lib.rs src/main.rs src/client.rs src/hub.html tests/hub.rs README.md src/library.rs src/bin/h1-lib.rs tests/library.rs " in *" $f "*) ;; *) echo "off limits: $f" >&2; exit 1 ;; esac
+done
+lock
+cargo_ fmt --check
+cargo_ clippy -q --all-targets -- -D warnings
+cargo_ build -q
+# merged-result proof beyond the live canvas: each job's tests plus engine,
+# the regression surface barracks and factory both touch through shared APIs
+cargo_ test -q --test steer --test library --test hub --test engine --test mux
+cargo_ test -q --lib
+. "$root/plan/round-1/live-canvas.sh"

@@ -1,0 +1,18 @@
+set -e
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root/.wt/barracks" 2>/dev/null || exit 1
+. "$root/plan/round-1/env.sh"
+# cheap gates first: the check runs often
+only src/units.rs src/daemon.rs tests/steer.rs
+grep -q 'fn send_survives_respawn' tests/steer.rs
+grep -q 'fn respawn_clears_stale_note' tests/steer.rs
+test -z "$(git status --porcelain)"
+test "$(git rev-list --count b5d0f3b..HEAD)" -gt 0
+lock
+cargo_ fmt --check
+cargo_ clippy -q --all-targets -- -D warnings
+cargo_ test -q --test steer
+cargo_ test -q --test engine
+cargo_ test -q --test mux
+cargo_ build -q
+. "$root/plan/round-1/live-steer.sh"
