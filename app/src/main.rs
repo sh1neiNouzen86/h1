@@ -77,8 +77,6 @@ struct View {
     places: HashMap<String, (f32, f32)>,
     moved: HashSet<String>,
     selected: Selected,
-    /// The agent that keys typed on the canvas go to.
-    typing: Option<String>,
     sidebar: bool,
     details: bool,
     settings: bool,
@@ -366,7 +364,6 @@ impl View {
             places: HashMap::new(),
             moved: HashSet::new(),
             selected: Selected::Nothing,
-            typing: None,
             // The diagram gets the whole window when it is opened on its own.
             sidebar: tab != Tab::Modules,
             details: false,
@@ -610,9 +607,9 @@ impl View {
         self.settings = false;
         let at = self.local(e.position);
         let hit = self.hit(at);
-        self.typing = hit.clone().filter(|k| k != PLAN && k != GRAPH);
-        if let Some(name) = &self.typing {
+        if let Some(name) = hit.as_ref().filter(|k| *k != PLAN && *k != GRAPH) {
             self.selected = Selected::Agent(name.clone());
+            self.members = vec![name.clone()];
         }
         if e.click_count == 2 {
             match hit.as_deref().and_then(|k| self.rect_of(k)) {
@@ -689,7 +686,7 @@ impl View {
                 "b" => self.sidebar = !self.sidebar,
                 "i" => self.details = !self.details,
                 "," => self.settings = !self.settings,
-                "v" if self.tab == Tab::Focus => {
+                "v" if self.tab != Tab::Modules => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         self.draft.push_str(&text.replace('\n', " "));
                     }
@@ -701,7 +698,15 @@ impl View {
                 return;
             }
         }
-        if self.tab == Tab::Focus {
+        if self.tab == Tab::Canvas
+            && self.draft.is_empty()
+            // Plain f starts a message in the chat box; Ctrl+F and Escape fit.
+            && (command || k.key.len() > 1)
+            && matches!(k.key.as_str(), "escape" | "f")
+        {
+            self.touched = false;
+            self.fit();
+        } else if self.tab != Tab::Modules {
             match k.key.as_str() {
                 "enter" => {
                     let known: Vec<String> =
@@ -725,27 +730,6 @@ impl View {
                     }
                 }
             }
-        } else if let Some(name) = self.typing.clone() {
-            let text = match k.key.as_str() {
-                "enter" => Some("\r".to_owned()),
-                "tab" => Some("\t".to_owned()),
-                "escape" => Some("\x1b".to_owned()),
-                "backspace" => Some("\x7f".to_owned()),
-                "up" => Some("\x1b[A".to_owned()),
-                "down" => Some("\x1b[B".to_owned()),
-                "right" => Some("\x1b[C".to_owned()),
-                "left" => Some("\x1b[D".to_owned()),
-                key if k.modifiers.control && key.len() == 1 => {
-                    Some(((key.as_bytes()[0].to_ascii_uppercase() & 31) as char).to_string())
-                }
-                _ => k.key_char.clone(),
-            };
-            if let Some(text) = text {
-                self.send(&name, &text, false);
-            }
-        } else if matches!(k.key.as_str(), "escape" | "f") {
-            self.touched = false;
-            self.fit();
         }
         cx.notify();
     }
@@ -757,8 +741,7 @@ impl View {
             Selected::Section(_) => Some(PLAN.to_owned()),
             Selected::Nothing => None,
         };
-        self.typing = key.clone().filter(|k| k != PLAN && k != GRAPH);
-        if let (Tab::Focus, Selected::Agent(name)) = (self.tab, &self.selected) {
+        if let (Tab::Focus | Tab::Canvas, Selected::Agent(name)) = (self.tab, &self.selected) {
             self.members = vec![name.clone()];
             self.terminal = false;
             self.talk.scroll_to_bottom();
@@ -1304,7 +1287,7 @@ impl View {
                     p.clone(),
                     self.shown(p),
                     rect,
-                    self.typing.as_deref() == Some(&p.name),
+                    self.selected == Selected::Agent(p.name.clone()),
                 ))
             })
             .collect();
@@ -1581,7 +1564,8 @@ impl Render for View {
                             .flex()
                             .child(main)
                             .when(self.details, |d| d.child(self.panel())),
-                    ),
+                    )
+                    .when(self.tab != Tab::Modules, |d| d.child(self.composer())),
             )
             .when(self.settings, |d| d.child(self.floating(cx)))
     }
