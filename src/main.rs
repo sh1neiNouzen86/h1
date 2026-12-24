@@ -141,6 +141,9 @@ enum Cmd {
         /// Only print the address
         #[arg(long)]
         print: bool,
+        /// Show every live scope in one window (starts nothing)
+        #[arg(long)]
+        all: bool,
     },
     /// Stop everything in this scope, the daemon included
     Down,
@@ -1220,7 +1223,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
         }
-        Cmd::Canvas { print } => {
+        Cmd::Canvas { print, all: true } => h1::hub::serve(print, &open_browser)?,
+        Cmd::Canvas { print, all: false } => {
             let c = Client::start(&scope)?;
             let url = format!("http://127.0.0.1:{}/#t={}", c.info.port, c.info.token);
             if print {

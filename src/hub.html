@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang=en>
+<meta charset=utf-8>
+<meta name=viewport content='width=device-width, initial-scale=1'>
+<title>h1 canvas — all scopes</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#111;color:#ddd;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;gap:16px;align-items:baseline;padding:14px 18px;border-bottom:1px solid #333;position:sticky;top:0;background:#111;z-index:2}
+h1{font-size:16px;margin:0}
+#status{color:#999}
+main{padding:18px;display:grid;gap:28px}
+.scope>h2{font-size:14px;margin:0 0 10px;color:#9cd}
+.terminals{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:14px}
+.terminal{border:1px solid #333;border-radius:8px;overflow:hidden;background:#000}
+.terminal header{position:static;padding:8px 10px;border-bottom:1px solid #222;background:#1a1a1a;display:flex;justify-content:space-between;gap:10px}
+.name{color:#eee;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{color:#888;white-space:nowrap}
+.alive{color:#8d8}.dead{color:#e88}
+pre{margin:0;padding:10px;min-height:120px;max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#ccc}
+.empty{color:#888;padding:18px}
+</style>
+<header><h1>h1 canvas — all scopes</h1><span id=status>loading…</span></header>
+<main id=app></main>
+<script>
+const token=new URLSearchParams(location.hash.slice(1)).get('t')||'';
+const app=document.getElementById('app');
+const status=document.getElementById('status');
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
+function screenText(t){
+  if(typeof t.text==='string'&&t.text)return t.text;
+  if(!Array.isArray(t.screen))return '';
+  return t.screen.map(row=>Array.isArray(row)?row.map(r=>r.t||'').join('').trimEnd():'').join('\n').trimEnd();
+}
+function render(data){
+  app.replaceChildren();
+  const scopes=Array.isArray(data.scopes)?data.scopes:[];
+  let total=0;
+  for(const s of scopes){
+    const section=el('section','scope');
+    section.append(el('h2',null,s.path||s.scope||'(scope)'));
+    const grid=el('div','terminals');
+    const terms=Array.isArray(s.terminals)?s.terminals:[];
+    total+=terms.length;
+    if(!terms.length)grid.append(el('div','empty','no terminals'));
+    for(const t of terms){
+      const card=el('article','terminal');
+      const head=el('header');
+      head.append(el('span','name',t.name||('#'+t.id)));
+      const alive=t.alive!==false&&t.exit==null;
+      head.append(el('span','meta '+(alive?'alive':'dead'),alive?'alive':'exit '+t.exit));
+      card.append(head);
+      card.append(el('pre',null,screenText(t)||' '));
+      grid.append(card);
+    }
+    section.append(grid);
+    app.append(section);
+  }
+  if(!scopes.length)app.append(el('div','empty','no live scopes'));
+  status.textContent=scopes.length+' scope(s), '+total+' terminal(s) · '+new Date().toLocaleTimeString();
+}
+async function refresh(){
+  try{
+    const r=await fetch('/v1/all',{method:'POST',headers:{'x-h1-token':token,'content-type':'application/json'},body:'{}'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    render(await r.json());
+  }catch(e){status.textContent='error: '+e.message}
+}
+refresh();
+setInterval(refresh,2000);
+</script>
+</html>
