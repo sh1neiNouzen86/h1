@@ -64,6 +64,9 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 tracker stop
 
 Inside a unit, `h1 done` reports the objective complete.
+With a `done` check in the plan, the check decides. If it fails after a unit
+said it was done, H1 types why into the unit, once: what the command last
+printed, or that the file does not exist.
 
 ## Folder trust
 
@@ -112,6 +115,15 @@ unit cannot turn it on or off.
       done = "file:${unit}.md"                   # or cmd:...; without it, `h1 done`
       stall = "10m" budget = 60000 respawn = 20   # default 20 with done, else 2
     }
+
+When `fail` text blames the provider, the house rests. If the screen names
+when the limit resets ("resets in 2h 10m", "try again in 35 minutes",
+"retry after 90s", "resets 11:30am", "resets at 14:00"), it rests until
+that time plus a minute, at most 2 hours, and the try counts against
+neither the unit's `respawn` allowance nor the house-failure limit: a
+limit is nobody's failure. Otherwise it rests `cooldown`, doubled for
+each failure in a row of that house, at most 1 hour. A unit that wins in
+the house, or runs well for 5 minutes, ends the row.
 
 The brief is passed as the last argument of the house's command, followed by the
 unit's post, the done condition and the tools found on this host.
@@ -171,6 +183,25 @@ allowed; any other needs `<server>_<tool>` in `allow`.
 
 Terminal units of pi, Codex, OpenCode (`opencode run`) and Claude Code are given
 the plan's MCP servers too.
+
+## A run that keeps working
+
+    production "work" {
+      houses = ["muse"] jobs = "jobs" queue = 3
+      brief = "Common rules for every job."
+      done = "file:reports/${unit}.md"
+    }
+
+With `jobs`, a folder is the open list. Every `*.md` file in it is one unit,
+`work-<file name>`, briefed with `brief` and then the file's text. Drop a file
+in while the run is going and it is taken within a few seconds, with nobody
+prompting; `queue` caps how many run at once. Such a run never finishes: it
+waits for the next file until `h1 down`.
+
+File names use letters, digits, `-` and `_`. Changing or removing a file does
+nothing to a job already taken. A job is not repeated while the run lives, a
+daemon restart included; after `h1 down`, a new `h1 up` does every file in the
+folder again, so move finished ones out.
 
 ## Bunker
 
@@ -334,7 +365,7 @@ It builds on its own, so the runtime needs no desktop libraries.
 | done check passes | stopped, counted done |
 | process left, or killed | KIA, replaced (up to `respawn`) |
 | screen says nothing new for `stall` | KIA, replaced. Spinners and clocks do not count |
-| died on start, or `fail` text on a still screen | the house rests, next house in the ladder |
+| died on start, or `fail` text on a still screen | the house rests (until a named reset time plus a minute, at most 2 hours; else `cooldown` doubled per failure in a row, at most 1 hour), next house in the ladder. A named limit does not count toward `respawn` |
 | a pi reply fails | asked again twice, then the house rests |
 | half of `budget` | pi compacts and is told its objective and progress again; other programs get the house's `compact` command typed |
 | all of `budget` | KIA, replaced |
