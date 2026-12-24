@@ -82,18 +82,27 @@
     background: var(--side); border: 1px solid var(--line); opacity: .55; transition: opacity .15s; }
   #chat:hover, #chat:focus-within, body.deep #chat, body.dock #chat { opacity: 1; }
   body.nochat #chat { display: none; }
-  body.dock #chat { right: 0; top: 0; bottom: 0; border-radius: 0; }
+  /* Dock and deep focus win over a floated position; leaving them restores it. */
+  body.dock #chat { left: auto !important; right: 0 !important; top: 0 !important; bottom: 0 !important;
+    width: 380px !important; height: auto !important; border-radius: 0; }
   body.dock #field { margin-right: 380px; }
   body.dock #bar { right: 380px; }
-  body.deep #chat { left: 8%; right: 8%; width: auto; top: 30px; bottom: 30px; }
-  #chat header { display: flex; gap: 6px; align-items: center; }
+  body.deep #chat { left: 8% !important; right: 8% !important; width: auto !important; height: auto !important;
+    top: 30px !important; bottom: 30px !important; }
+  #chat header { display: flex; gap: 6px; align-items: center; cursor: grab; touch-action: none; }
+  #chat header button { cursor: pointer; }
+  #chat.dragging { opacity: 1; z-index: 5; }
+  #chat.dragging header, #info.dragging { cursor: grabbing; user-select: none; }
+  #info.dragging { z-index: 5; }
   #chat header span { flex: 1; font-weight: 600; }
   #chat input { background: var(--card); color: var(--foreground); border: 1px solid var(--line); border-radius: 10px;
     padding: 8px 12px; font: inherit; outline: none; }
   #chat input:focus { border-color: var(--accent); }
   body:not(.deep) #filter { display: none; }
-  #info { padding: 8px 10px; border: 1px solid var(--accent); border-radius: 10px; white-space: pre-wrap;
-    overflow-wrap: anywhere; max-height: 30%; overflow: auto; user-select: text; }
+  #info { position: fixed; z-index: 4; left: 14px; top: 54px; width: min(360px, calc(100vw - 28px));
+    box-sizing: border-box; padding: 8px 10px; background: var(--side); border: 1px solid var(--accent);
+    border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto;
+    user-select: text; cursor: grab; touch-action: none; }
   #info:empty { display: none; }
   #feed { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 6px; user-select: text; }
   .msg { flex: none; padding: 6px 10px; border-radius: 10px; background: var(--card); white-space: pre-wrap;
@@ -122,10 +131,10 @@
   </main>
 </div>
 <div id="log" hidden></div>
+<div id="info"></div>
 <section id="chat">
   <header><span>Live</span><button id="deep">Deep focus</button><button id="dock">Dock</button></header>
   <input id="filter" placeholder="Filter by name or words">
-  <div id="info"></div>
   <div id="feed"></div>
   <input id="say" autocomplete="off">
 </section>
@@ -898,6 +907,72 @@ $("say").addEventListener("keydown", async e => {
   } catch (err) {
     $("info").textContent = `Not sent to ${to}: ${err.message}`;
   }
+});
+
+/* Floating panels: drag the chat by its header and the info box by
+   itself, anywhere in the window. Where they land is kept in
+   localStorage; agent text still reaches them only via textContent. */
+const floatPos = (() => {
+  try { return JSON.parse(localStorage.getItem('h1float') || '{}') || {}; } catch { return {}; }
+})();
+const clampFloat = (v, size, room) => Math.min(Math.max(0, v), Math.max(0, room - size));
+function placeFloat(el, pos, keepSize) {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+  if (keepSize && Number.isFinite(pos.w)) el.style.width = Math.min(pos.w, innerWidth) + 'px';
+  if (keepSize && Number.isFinite(pos.h)) el.style.height = Math.min(pos.h, innerHeight) + 'px';
+  el.style.right = 'auto';
+  el.style.bottom = 'auto';
+  el.style.left = clampFloat(pos.x, el.offsetWidth || pos.w || 360, innerWidth) + 'px';
+  el.style.top = clampFloat(pos.y, el.offsetHeight || pos.h || 0, innerHeight) + 'px';
+}
+function makeFloat(el, handle, key, keepSize) {
+  handle.title = 'Drag to move';
+  placeFloat(el, floatPos[key], keepSize);
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('button, input, a')) return;
+    const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    let moved = false;
+    const move = ev => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      if (!moved) {
+        moved = true;
+        if (key === 'chat' && (document.body.classList.contains('dock') || document.body.classList.contains('deep'))) {
+          document.body.classList.remove('dock', 'deep');
+          fed = '';
+          paintFeed();
+          resize();
+        }
+        if (keepSize) { el.style.width = r.width + 'px'; el.style.height = r.height + 'px'; }
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.classList.add('dragging');
+        const sel = getSelection();
+        if (sel) sel.removeAllRanges();
+      }
+      el.style.left = clampFloat(ev.clientX - dx, el.offsetWidth, innerWidth) + 'px';
+      el.style.top = clampFloat(ev.clientY - dy, el.offsetHeight, innerHeight) + 'px';
+      ev.preventDefault();
+    };
+    const up = () => {
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', up);
+      el.classList.remove('dragging');
+      if (!moved) return;
+      floatPos[key] = { x: parseFloat(el.style.left), y: parseFloat(el.style.top),
+        w: el.offsetWidth, h: el.offsetHeight };
+      try { localStorage.setItem('h1float', JSON.stringify(floatPos)); } catch { /* private mode */ }
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', up);
+  });
+}
+makeFloat($('chat'), document.querySelector('#chat header'), 'chat', true);
+makeFloat($('info'), $('info'), 'info', false);
+addEventListener('resize', () => {
+  placeFloat($('chat'), floatPos.chat, true);
+  placeFloat($('info'), floatPos.info, false);
 });
 
 function flip(name) {
