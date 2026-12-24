@@ -416,7 +416,9 @@ fn waiting_note_names_the_reason() {
     run.tick(&mut mux);
     mux.tick();
     assert!(
-        run.units.list[1].note.starts_with("waiting: house good cooling"),
+        run.units.list[1]
+            .note
+            .starts_with("waiting: house good cooling"),
         "{:?}",
         run.units.list[1].note
     );

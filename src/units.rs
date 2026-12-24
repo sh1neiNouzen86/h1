@@ -804,27 +804,31 @@ impl Units {
         {
             return Some(plan.productions[first].name.clone());
         }
-        plan.productions[at].after.iter().find(|dep| {
-            let dep = *dep;
-            if plan
-                .productions
-                .iter()
-                .position(|p| &p.name == dep)
-                .is_some_and(|pos| self.asking.contains(&pos))
-            {
-                return true;
-            }
-            let mut units = self
-                .list
-                .iter()
-                .filter(|u| &u.production == dep && !u.decision)
-                .peekable();
-            if units.peek().is_some() {
-                !units.all(|u| u.state == State::Done)
-            } else {
-                !services.is_healthy(dep)
-            }
-        }).map(|dep| dep.clone())
+        plan.productions[at]
+            .after
+            .iter()
+            .find(|dep| {
+                let dep = *dep;
+                if plan
+                    .productions
+                    .iter()
+                    .position(|p| &p.name == dep)
+                    .is_some_and(|pos| self.asking.contains(&pos))
+                {
+                    return true;
+                }
+                let mut units = self
+                    .list
+                    .iter()
+                    .filter(|u| &u.production == dep && !u.decision)
+                    .peekable();
+                if units.peek().is_some() {
+                    !units.all(|u| u.state == State::Done)
+                } else {
+                    !services.is_healthy(dep)
+                }
+            })
+            .cloned()
     }
 
     fn notes(&self, plan: &Plan, u: &Unit) -> Notes {
