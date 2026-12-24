@@ -248,6 +248,99 @@ fn a_killed_daemon_resumes_its_plan() {
     assert!(h1(&["status"]).contains("nothing is running"));
 }
 
+/// The real binary: kill -9 the daemon while a unit waits on `after`;
+/// the next `h1 status` resumes it once, neither lost nor doubled, and
+/// it runs exactly once when the dependency opens.
+#[test]
+fn a_killed_daemon_keeps_a_waiting_unit_once() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("svc-resume-waiting");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    let bp = r#"defaults { spawn_every = "50ms" }
+        production "gate" {
+          run = ["sh", "-c", "while [ ! -e open ]; do sleep 0.1; done; echo up; sleep 60"]
+          health = "log:up"
+        }
+        house "h" { run = ["sh", "-c", "echo x >> later-runs; h1 done; sleep 60", "x"] }
+        production "later" { houses = ["h"] brief = "x" after = ["gate"] }"#;
+    std::fs::write(dir.join("t.bp"), bp).unwrap();
+    let h1 = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
+            .args(args)
+            .current_dir(&dir)
+            .env("H1_HOME", dir.join("home"))
+            .env_remove("H1_UNIT")
+            .env_remove("H1_SCOPE")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}; {}", h1(&["status"]));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let later_lines = |status: &str| status.lines().filter(|l| l.starts_with("later-1")).count();
+    let waiting_once = || {
+        let status = h1(&["status"]);
+        later_lines(&status) == 1
+            && status
+                .lines()
+                .any(|l| l.starts_with("later-1") && l.contains(" waiting "))
+    };
+
+    h1(&["up", "t.bp"]);
+    wait("the unit waits on gate", &waiting_once);
+    assert!(!dir.join("later-runs").exists());
+    std::thread::sleep(Duration::from_millis(500));
+    let scopes = std::fs::read_dir(dir.join("home/scopes")).unwrap();
+    let state = scopes.flatten().next().unwrap().path();
+    let info = std::fs::read_to_string(state.join("daemon.json")).unwrap();
+    let info: serde_json::Value = serde_json::from_str(&info).unwrap();
+    let daemon = info["pid"].to_string();
+    std::process::Command::new("kill")
+        .args(["-9", &daemon])
+        .status()
+        .unwrap();
+    let gone = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "))
+    };
+    wait("daemon gone", &|| gone(&daemon));
+
+    let said = h1(&["status"]);
+    assert!(said.contains("resuming"), "{said}");
+    wait("the waiting unit is back, once", &waiting_once);
+    assert!(
+        !dir.join("later-runs").exists(),
+        "it ran before gate opened"
+    );
+
+    std::fs::write(dir.join("open"), "x").unwrap();
+    let done_once = || {
+        let status = h1(&["status"]);
+        later_lines(&status) == 1
+            && status
+                .lines()
+                .any(|l| l.starts_with("later-1") && l.contains(" done "))
+    };
+    wait("the unit is done, once", &done_once);
+    let ran = std::fs::read_to_string(dir.join("later-runs")).unwrap();
+    assert_eq!(
+        ran.lines().count(),
+        1,
+        "the waiting unit ran more than once"
+    );
+    h1(&["down"]);
+    assert!(h1(&["status"]).contains("nothing is running"));
+}
+
 #[test]
 fn a_spell_of_health_forgives_past_restarts() {
     let mut rig = Rig::new(
