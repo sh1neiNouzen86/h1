@@ -1043,6 +1043,15 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         if !(1..=3).contains(&rounds) {
             problems.push(format!("line {}: observer: `rounds` is 1 to 3", block.line));
         }
+        if productions
+            .iter()
+            .any(|p| matches!(&p.kind, Kind::Agent(a) if a.jobs.is_some()))
+        {
+            problems.push(format!(
+                "line {}: observer: a `jobs` production never finishes, so there is nothing to judge",
+                block.line
+            ));
+        }
         observer = Some(Observer {
             house,
             question,

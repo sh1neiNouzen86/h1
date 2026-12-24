@@ -170,6 +170,25 @@ allowed; any other needs `<server>_<tool>` in `allow`.
 Terminal units of pi, Codex, OpenCode (`opencode run`) and Claude Code are given
 the plan's MCP servers too.
 
+## A run that keeps working
+
+    production "work" {
+      houses = ["muse"] jobs = "jobs" queue = 3
+      brief = "Common rules for every job."
+      done = "file:reports/${unit}.md"
+    }
+
+With `jobs`, a folder is the open list. Every `*.md` file in it is one unit,
+`work-<file name>`, briefed with `brief` and then the file's text. Drop a file
+in while the run is going and it is taken within a few seconds, with nobody
+prompting; `queue` caps how many run at once. Such a run never finishes: it
+waits for the next file until `h1 down`.
+
+File names use letters, digits, `-` and `_`. Changing or removing a file does
+nothing to a job already taken. A job is not repeated while the run lives, a
+daemon restart included; after `h1 down`, a new `h1 up` does every file in the
+folder again, so move finished ones out.
+
 ## Bunker
 
 `h1 bunker -- CMD...` runs a command that can write only the folder you are in
