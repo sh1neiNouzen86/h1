@@ -1636,17 +1636,21 @@ fn paint(
                     let high = 34.0f32.min(tile.size.1 / 4.0);
                     let top = y + (tile.size.1 - high) / 2.0;
                     window.paint_quad(fill(rect((x, top), (tile.size.0, high)), rgb(colour)));
-                    let text = if tile.class == "done" {
+                    let full = if tile.class == "done" {
                         "done"
                     } else {
                         &tile.pane.note
                     };
+                    // Fit inside the tile instead of centring a long note
+                    // and letting the mask clip its tail off.
+                    let fit = ((tile.size.0 - 8.0) / (high * 0.36)).max(0.0) as usize;
+                    let text: String = full.chars().take(fit).collect();
                     let left = x + (tile.size.0 - text.chars().count() as f32 * high * 0.36) / 2.0;
                     words(
                         window,
                         cx,
                         (left.max(x + 4.0), top + high * 0.12),
-                        text,
+                        &text,
                         high * 0.65,
                         0xffffff,
                         true,
@@ -1680,14 +1684,20 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
         if row_high < 5.5 {
             let mut col = 0;
             for run in runs {
-                if !run.text.trim().is_empty() {
+                if col >= tile.cols {
+                    break;
+                }
+                let lead = run.text.chars().take_while(|c| c.is_whitespace()).count();
+                let body = run.text.trim();
+                if !body.is_empty() && col + lead < tile.cols {
+                    let wide = body.chars().count().min(tile.cols - col - lead);
                     window.paint_quad(fill(
                         Bounds::new(
-                            point(px(left + col as f32 * cell * z), px(y + row_high * 0.25)),
-                            size(
-                                px(run.text.trim_end().chars().count() as f32 * cell * z),
-                                px(row_high * 0.5),
+                            point(
+                                px(left + (col + lead) as f32 * cell * z),
+                                px(y + row_high * 0.25),
                             ),
+                            size(px(wide as f32 * cell * z), px(row_high * 0.5)),
                         ),
                         rgb(run.fg.unwrap_or(0x6f6f6f)),
                     ));
@@ -1700,13 +1710,18 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
         let mut styled = Vec::new();
         let mut col = 0;
         for run in runs {
-            if run.text.is_empty() || col >= tile.cols {
+            if col >= tile.cols {
+                break;
+            }
+            // A run straddling the tile edge is cut there, not painted whole.
+            let piece: String = run.text.chars().take(tile.cols - col).collect();
+            if piece.is_empty() {
                 continue;
             }
-            col += run.text.chars().count();
-            text.push_str(&run.text);
+            col += piece.chars().count();
+            text.push_str(&piece);
             styled.push(gpui::TextRun {
-                len: run.text.len(),
+                len: piece.len(),
                 font: if run.bold {
                     heavy.clone()
                 } else {
