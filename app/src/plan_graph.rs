@@ -77,6 +77,8 @@ struct Prod {
     queue_next: bool,
     jobs: Option<String>,
     jobs_next: bool,
+    review: Option<String>,
+    review_next: bool,
 }
 
 struct Observer {
@@ -323,6 +325,7 @@ fn observer_from_next(lines: &[(usize, String)]) -> Option<Observer> {
             || keyword(line, "decide").is_some()
             || keyword(line, "queue").is_some()
             || keyword(line, "jobs").is_some()
+            || keyword(line, "review").is_some()
             || starts_block(line)
         {
             break;
@@ -352,6 +355,39 @@ fn jobs_value(rest: &str) -> Option<String> {
     }
 }
 
+fn review_house(value: Option<&Value>) -> Option<String> {
+    let Some(Value::Map(entries)) = value else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(key, _)| key == "house")
+        .and_then(|(_, house)| text_of(Some(house)))
+        .filter(|house| !house.is_empty())
+}
+
+fn review_value(rest: &str) -> Option<String> {
+    let table = rest.strip_prefix('=')?.trim().strip_prefix('{')?;
+    for (at, _) in table.match_indices("house") {
+        let Some(value) = keyword(&table[at..], "house")
+            .and_then(|rest| rest.strip_prefix('='))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        return if value.starts_with('"') || value.starts_with('`') {
+            quoted(value).filter(|house| !house.is_empty())
+        } else {
+            value
+                .split_whitespace()
+                .next()
+                .map(|house| house.trim_end_matches('}').to_owned())
+                .filter(|house| !house.is_empty())
+        };
+    }
+    None
+}
+
 fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
     let mut starts: Vec<usize> = blocks.iter().map(|b| b.line).collect();
     starts.sort_unstable();
@@ -374,6 +410,8 @@ fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
                 queue_next: false,
                 jobs: text_of(attr(block, "jobs")),
                 jobs_next: false,
+                review: review_house(attr(block, "review")),
+                review_next: false,
             };
             for (line_no, line) in next {
                 if *line_no <= block.line || *line_no >= end {
@@ -391,6 +429,9 @@ fn productions(blocks: &[bp::Block], next: &[(usize, String)]) -> Vec<Prod> {
                 } else if let Some(rest) = keyword(line, "jobs") {
                     prod.jobs = jobs_value(rest);
                     prod.jobs_next = prod.jobs.is_some();
+                } else if let Some(rest) = keyword(line, "review") {
+                    prod.review = review_value(rest);
+                    prod.review_next = prod.review.is_some();
                 }
             }
             prod
@@ -535,6 +576,12 @@ fn prod_lines(prod: &Prod) -> Vec<Line> {
         lines.push(Line {
             text: format!("queue {queue}"),
             muted: prod.queue_next,
+        });
+    }
+    if let Some(review) = &prod.review {
+        lines.push(Line {
+            text: format!("reviewed by {review}"),
+            muted: prod.review_next,
         });
     }
     lines
@@ -772,6 +819,20 @@ production "fusion_core" {
         let later = node(&graph, "later");
         assert_eq!(later.lines[0].text, "2 agents");
         assert_eq!(later.lines[1].text, "jobs: queued");
+        assert!(later.lines[1].muted);
+    }
+
+    #[test]
+    fn review_production_shows_reviewer_house() {
+        let text = "production \"first\" { review = { house = \"codex\" question = \"done well?\" } }\nproduction \"later\" { units = 2\n# next: review = { house = \"claude\" question = \"ok?\" }\n}";
+        let graph = graph(text).unwrap();
+        let first = node(&graph, "first");
+        assert_eq!(first.lines[0].text, "1 agent");
+        assert_eq!(first.lines[1].text, "reviewed by codex");
+        assert!(!first.lines[1].muted);
+        let later = node(&graph, "later");
+        assert_eq!(later.lines[0].text, "2 agents");
+        assert_eq!(later.lines[1].text, "reviewed by claude");
         assert!(later.lines[1].muted);
     }
 
