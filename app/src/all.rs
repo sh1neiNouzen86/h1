@@ -783,10 +783,10 @@ impl All {
                 continue;
             }
             let shift = |p: (f32, f32)| (origin.0 + p.0, origin.1 + p.1);
-            if let Some(t) = f.tiles.iter().position(|t| inside(shift(t.at), t.size)) {
+            if let Some(t) = f.tiles.iter().rposition(|t| inside(shift(t.at), t.size)) {
                 return Hit::Tile(i, t);
             }
-            if let Some(n) = f.nodes.iter().position(|n| inside(shift(n.at), NODE)) {
+            if let Some(n) = f.nodes.iter().rposition(|n| inside(shift(n.at), NODE)) {
                 return Hit::Node(i, n);
             }
             return Hit::Front(i);
