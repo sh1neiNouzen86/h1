@@ -34,19 +34,10 @@ pub struct Found {
 }
 
 pub fn transcript(unit_dir: &Path) -> Option<String> {
-    let entries = fs::read_dir(unit_dir.join("session")).ok()?;
-    let mut newest: Option<PathBuf> = None;
-    for entry in entries.filter_map(|entry| entry.ok()) {
-        let path = entry.path();
-        let is_jsonl = path.extension().is_some_and(|ext| ext == "jsonl");
-        let better = newest
-            .as_ref()
-            .is_none_or(|n| path.file_name() > n.file_name());
-        if is_jsonl && better {
-            newest = Some(path);
-        }
-    }
-    let text = fs::read_to_string(newest?).ok()?;
+    // Same newest-session rule as the rest of the app (mtime, not
+    // file name): a resumed older session is the live transcript.
+    let newest = crate::session::newest(&unit_dir.join("session"))?;
+    let text = fs::read_to_string(newest).ok()?;
     let mut parts = Vec::new();
     let values = text
         .lines()
@@ -77,12 +68,11 @@ pub fn passages(text: &str) -> Vec<(usize, usize)> {
     while start < text.len() {
         let mut end = (start + 1600).min(text.len());
         if end < text.len() {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
             if let Some(i) = text[start..end].rfind('\n').filter(|&i| i > 800) {
                 end = start + i + 1;
-            } else {
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
             }
         }
         if !text[start..end].trim().is_empty() {
@@ -208,6 +198,9 @@ impl Recall {
     }
 
     pub fn index(&self, unit: &str, text: &str, secrets: &[String]) -> Result<usize, String> {
+        if unit.contains(['\n', '\r']) {
+            return Err("unit label has a newline".into());
+        }
         let mut clean = text.to_owned();
         for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
             clean = clean.replace(secret.as_str(), "<secret>");
@@ -218,8 +211,10 @@ impl Recall {
         let id = String::from_utf8_lossy(&out).trim().to_owned();
         let blob_pos = self.remember_blob(id)?;
         let head = blob.len() - clean.len();
+        let parts = passages(&clean);
+        let count = parts.len();
         let mut todo = Vec::new();
-        for (n, (start, len)) in passages(&clean).into_iter().enumerate() {
+        for (n, (start, len)) in parts.into_iter().enumerate() {
             let key = hash8(format!("{unit}\0{n}").as_bytes());
             let hash = hash8(&clean.as_bytes()[start..start + len]);
             let known = self.store.get(key).map_err(d)?;
@@ -227,33 +222,51 @@ impl Recall {
                 todo.push((key, hash, head + start, len));
             }
         }
-        let mut embedded = 0;
+        // Embed everything before writing any row: an embedder error
+        // halfway must not leave a partial index for a later flush
+        // to publish.
+        let mut vectors = Vec::with_capacity(todo.len());
         for batch in todo.chunks(16) {
-            let mut texts = Vec::new();
-            for &(_, _, at, len) in batch {
-                texts.push(&blob[at..at + len]);
-            }
-            let vectors = embed(&self.embedder, &texts)?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let time = now.map_or(0, |dur| dur.as_secs() as u32);
-            let mut rows = Vec::new();
-            for (&(key, hash, at, len), v) in batch.iter().zip(&vectors) {
-                let at = h1_vec::Ref {
+            let texts: Vec<_> = batch
+                .iter()
+                .map(|&(_, _, at, len)| &blob[at..at + len])
+                .collect();
+            vectors.extend(embed(&self.embedder, &texts)?);
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let time = now.map_or(0, |dur| dur.as_secs() as u32);
+        let rows: Vec<_> = todo
+            .iter()
+            .zip(&vectors)
+            .map(|(&(key, hash, at, len), v)| h1_vec::Row {
+                key,
+                hash,
+                at: h1_vec::Ref {
                     blob: blob_pos as u32,
                     offset: at as u32,
                     len: len as u32,
-                };
-                rows.push(h1_vec::Row {
-                    key,
-                    hash,
-                    at,
-                    time,
-                    tags: [0; 4],
-                    vector: Cow::Borrowed(v),
-                });
-            }
+                },
+                time,
+                tags: [0; 4],
+                vector: Cow::Borrowed(v),
+            })
+            .collect();
+        let embedded = rows.len();
+        if !rows.is_empty() {
             self.store.put(&rows).map_err(d)?;
-            embedded += rows.len();
+        }
+        let mut stale = Vec::new();
+        let mut n = count;
+        loop {
+            let key = hash8(format!("{unit}\0{n}").as_bytes());
+            if self.store.get(key).map_err(d)?.is_none() {
+                break;
+            }
+            stale.push(key);
+            n += 1;
+        }
+        if !stale.is_empty() {
+            self.store.delete(&stale).map_err(d)?;
         }
         self.store.flush().map_err(d)?;
         Ok(embedded)
@@ -290,7 +303,10 @@ impl Recall {
             let first = blob.split(|&b| b == b'\n').next().unwrap_or_default();
             let line = std::str::from_utf8(first).unwrap_or_default();
             let rest = line.strip_prefix("unit ").unwrap_or_default();
-            let unit = rest.split_whitespace().next().ok_or("blob has no unit")?;
+            let unit = rest.trim_end();
+            if unit.is_empty() {
+                return Err("blob has no unit".into());
+            }
             out.push(Found {
                 unit: unit.to_owned(),
                 score: hit.score,
@@ -326,4 +342,142 @@ fn run(command: &mut Command, stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passages_never_cut_a_character() {
+        let text = "\u{20ac}".repeat(1000);
+        let parts = passages(&text);
+        assert!(!parts.is_empty());
+        for (start, len) in parts {
+            assert!(text.is_char_boundary(start));
+            assert!(text.is_char_boundary(start + len));
+            assert!(!text[start..start + len].is_empty());
+        }
+    }
+
+    fn open_recall(name: &str, fail_at: Option<usize>) -> (Recall, PathBuf) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let split = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = buf.windows(4).position(|w| w == [13, 10, 13, 10]) {
+                        let head = String::from_utf8_lossy(&buf[..at]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= at + 4 + len {
+                            break Some(at);
+                        }
+                    }
+                };
+                let Some(at) = split else { continue };
+                let value: serde_json::Value =
+                    serde_json::from_slice(&buf[at + 4..]).unwrap_or_default();
+                let count = value["input"].as_array().map_or(0, |a| a.len());
+                let request = counter.fetch_add(1, Ordering::SeqCst);
+                let crlf = String::from_utf8(vec![13, 10]).unwrap();
+                let (status, body) = if fail_at == Some(request) {
+                    ("500 Internal Server Error", "{}".to_owned())
+                } else {
+                    let data: Vec<_> = (0..count)
+                        .map(|i| {
+                            let mut vector = vec![0.0; 64];
+                            vector[0] = 1.0;
+                            serde_json::json!({"index": i, "embedding": vector})
+                        })
+                        .collect();
+                    ("200 OK", serde_json::json!({"data": data}).to_string())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}{crlf}Content-Type: application/json{crlf}Content-Length: {}{crlf}Connection: close{crlf}{crlf}{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let dir =
+            std::env::temp_dir().join(format!("h1-recall-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let embedder = Embedder {
+            url: format!("http://{addr}/embed"),
+            model: "fake".into(),
+            dim: 64,
+        };
+        (Recall::open(&dir, embedder).unwrap(), dir)
+    }
+
+    #[test]
+    fn reindexing_a_shorter_text_drops_stale_passages() {
+        let (recall, dir) = open_recall("stale", None);
+        let long = format!(
+            "{} STALE-MARKER {}",
+            "alpha ".repeat(300),
+            "omega ".repeat(300)
+        );
+        recall.index("unit.1@abc", &long, &[]).unwrap();
+        recall.index("unit.1@abc", "short fresh text", &[]).unwrap();
+        let found = recall.find("anything", 10).unwrap();
+        assert_eq!(found.len(), 1, "stale passages still findable: {found:?}");
+        assert!(found[0].text.contains("fresh"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn find_returns_the_whole_label() {
+        let (recall, dir) = open_recall("label", None);
+        recall.index("my unit.1@abc", "some text", &[]).unwrap();
+        let found = recall.find("anything", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].unit, "my unit.1@abc");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_embedder_error_halfway_indexes_nothing() {
+        let (recall, dir) = open_recall("halfway", Some(1));
+        let long = "alpha ".repeat(6000);
+        assert!(recall.index("unit.1@abc", &long, &[]).is_err());
+        recall.index("other.1@def", "small", &[]).unwrap();
+        let found = recall.find("anything", 40).unwrap();
+        assert!(
+            found.iter().all(|hit| hit.unit != "unit.1@abc"),
+            "partial index searchable: {}",
+            found.len()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcript_picks_the_newest_session_by_mtime() {
+        let dir = std::env::temp_dir().join(format!("h1-recall-test-{}-mtime", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let session = dir.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let line = |text: &str| {
+            serde_json::json!({"message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}).to_string()
+        };
+        fs::write(session.join("zzz.jsonl"), line("stale")).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        fs::write(session.join("aaa.jsonl"), line("fresh")).unwrap();
+        assert_eq!(transcript(&dir).as_deref(), Some("fresh"));
+        let _ = fs::remove_dir_all(dir);
+    }
 }

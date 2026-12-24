@@ -201,6 +201,10 @@ fn collect(events: &[Event], versions: &[Version], filter: &Who) -> Vec<Unit> {
         };
         let detail = one_line(&event.detail);
         match event.kind.as_str() {
+            "sent_back" => {
+                unit.ending = Ending::Going;
+                unit.reason = format!("sent back by review: {detail}");
+            }
             "spawned" => {
                 unit.ending = Ending::Going;
                 unit.reason = if detail.is_empty() {
