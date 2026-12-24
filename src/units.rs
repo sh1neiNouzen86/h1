@@ -2083,8 +2083,7 @@ impl Units {
                         continue;
                     }
                     if self.disk_blocked(plan, mux) {
-                        self.list[i].note =
-                            "waiting: low disk".into();
+                        self.list[i].note = "waiting: low disk".into();
                         continue;
                     }
                     if now < self.next_spawn {
