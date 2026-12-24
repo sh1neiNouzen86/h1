@@ -284,9 +284,7 @@ pub fn rest_length(failures: u32, cooldown: Duration, reset: Option<Duration>) -
         return reset.saturating_add(Duration::from_secs(60)).min(2 * HOUR);
     }
     let doublings = failures.saturating_sub(1).min(20);
-    cooldown
-        .saturating_mul(1u32 << doublings)
-        .min(HOUR)
+    cooldown.saturating_mul(1u32 << doublings).min(HOUR)
 }
 
 #[cfg(test)]
