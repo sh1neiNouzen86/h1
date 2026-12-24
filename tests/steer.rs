@@ -75,12 +75,19 @@ fn send_survives_respawn() {
     s.h1(&["up", "h1.bp"]);
     s.wait_briefs(1);
     s.h1(&["send", "job-1", "use the blue one"]);
+    s.h1(&["send", "job-1", "use the blue one"]);
+    s.h1(&["send", "--no-enter", "job-1", "zzkeystroke"]);
     s.h1(&["kill", "job-1"]);
     s.wait_briefs(2);
+    let briefs = s.briefs();
+    let kept: usize = briefs
+        .iter()
+        .map(|b| b.matches("use the blue one").count())
+        .sum();
+    assert_eq!(kept, 1, "{briefs:?}");
     assert!(
-        s.briefs().iter().any(|b| b.contains("use the blue one")),
-        "{:?}",
-        s.briefs()
+        !briefs.iter().any(|b| b.contains("zzkeystroke")),
+        "{briefs:?}"
     );
 }
 

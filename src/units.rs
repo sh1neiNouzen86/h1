@@ -568,6 +568,21 @@ impl Units {
         for value in &plan.secrets {
             text = text.replace(value, "<secret>");
         }
+        // The same text already in the notes is not added again. Compare
+        // the line as Notes stores it: whitespace folded, capped at 600
+        // bytes, behind a "- " marker.
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut end = line.len().min(600);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        if notes
+            .read()
+            .lines()
+            .any(|l| l.strip_prefix("- ") == Some(&line[..end]))
+        {
+            return Ok("noted".into());
+        }
         notes.add(&text)?;
         Ok("noted".into())
     }
