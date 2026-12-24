@@ -246,6 +246,10 @@ or file contents.
 
 These commands are refused inside a unit. Plans do not act on the numbers yet.
 
+Usage and the tracker are behind the `usage` Cargo feature, on by default.
+Build without them with `cargo build --no-default-features`: the `h1 usage`
+and `h1 tracker` commands are then left out entirely.
+
 ## When H1 runs in the background
 
 H1 starts its processes when a command needs them and stops them when there is
