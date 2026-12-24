@@ -7,9 +7,9 @@ use crate::daemon::{Daemon, Pane, panes};
 use crate::{MONO, line, plain, x_y};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
-    Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas, div, fill, font,
-    point, prelude::*, px, quad, rgb, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas,
+    div, fill, font, point, prelude::*, px, quad, rgb, size,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -1532,24 +1532,28 @@ fn paint(
         );
         for &(a, c, dashed) in &front.links {
             let colour = if dashed { look.accent } else { look.muted };
-            let (x, y) = (a.0.min(c.0), a.1.min(c.1));
-            let (long, tall) = ((a.0 - c.0).abs(), (a.1 - c.1).abs());
-            let (length, flat) = (long.max(tall), long >= tall);
-            // A dashed line is short pieces with room between.
+            let (dx, dy) = (c.0 - a.0, c.1 - a.1);
+            let length = dx.hypot(dy);
+            if length == 0.0 {
+                continue;
+            }
+            // A dashed line is short pieces with room between, measured
+            // along the segment so a diagonal dashes like a straight one.
             let (piece, every) = if dashed {
                 (7.0, 13.0)
             } else {
-                (length, length.max(1.0))
+                (length, length)
             };
             let mut at = 0.0;
             while at < length {
                 let run = piece.min(length - at);
-                let (p, s) = if flat {
-                    ((x + at, y - 0.75), (run, 1.5))
-                } else {
-                    ((x - 0.75, y + at), (1.5, run))
-                };
-                window.paint_quad(fill(rect(p, s), rgb(colour)));
+                let (from, to) = (at / length, (at + run) / length);
+                let mut path = PathBuilder::stroke(px(1.5 * z));
+                path.move_to(place((a.0 + dx * from, a.1 + dy * from)));
+                path.line_to(place((a.0 + dx * to, a.1 + dy * to)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(colour));
+                }
                 at += every;
             }
         }
