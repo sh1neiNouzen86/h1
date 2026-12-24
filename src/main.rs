@@ -230,6 +230,11 @@ enum Cmd {
     Recap {
         /// Only this unit
         unit: Option<String>,
+        /// Also write DIR/<unit>.md for every unit that did not end
+        /// done, ready for a production with jobs = "DIR"; existing
+        /// files are never overwritten
+        #[arg(long)]
+        jobs: Option<PathBuf>,
     },
     /// What changed between two versions
     Diff { a: String, b: String },
@@ -1011,7 +1016,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             println!("get a state back with: h1 restore <ID>  (or h1 fork <ID> <DIR>)");
         }
-        Cmd::Recap { unit } => {
+        Cmd::Recap { unit, jobs } => {
             // No daemon needed: the saved events on disk and the version
             // store are both read directly, as for History.
             let name = unit
@@ -1022,6 +1027,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let versions = version_store(&scope)?.log(&filter)?;
             let events = outbox::recover(&scope::state_dir(&scope).join("events")).events;
             print!("{}", recap::recap(&events, &versions, &filter));
+            if let Some(dir) = jobs {
+                let files = recap::write_jobs(&dir, &events, &versions, &filter)?;
+                for path in &files.written {
+                    println!("wrote {}", path.display());
+                }
+                for path in &files.skipped {
+                    println!("skipped {} (already exists)", path.display());
+                }
+            }
         }
         Cmd::Diff { a, b } => {
             let diff = version_store(&scope)?.diff(&VersionId(a), &VersionId(b))?;

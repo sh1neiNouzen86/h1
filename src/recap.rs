@@ -10,6 +10,9 @@
 use crate::bus::Event;
 use crate::versions::{Version, Who};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -39,6 +42,7 @@ struct Unit {
     files: BTreeSet<String>,
     more_files: bool,
     last_version: Option<String>,
+    last_parent: Option<String>,
 }
 
 fn one_line(text: &str) -> String {
@@ -149,7 +153,7 @@ fn tries_in(detail: &str) -> u32 {
 /// with its reason, ready to paste into a new plan's briefs. `filter`
 /// works as it does for `h1 history`: an empty unit keeps everything.
 /// Deterministic: same records, same text.
-pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
+fn collect(events: &[Event], versions: &[Version], filter: &Who) -> Vec<Unit> {
     let wanted = |unit: &str| filter.unit.is_empty() || filter.unit == unit;
     let mut units: BTreeMap<String, Unit> = BTreeMap::new();
     let unit = |units: &mut BTreeMap<String, Unit>, name: &str, at_ms: i64| {
@@ -162,6 +166,7 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
             files: BTreeSet::new(),
             more_files: false,
             last_version: None,
+            last_parent: None,
         });
         entry.first_ms = entry.first_ms.min(at_ms);
     };
@@ -276,17 +281,22 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
                 unit.more_files |= more;
             }
         }
-        unit.last_version = mine
+        let last = mine
             .iter()
             .filter(|v| !parents.contains(v.id.0.as_str()))
-            .max_by(|a, b| (a.time, &a.id.0).cmp(&(b.time, &b.id.0)))
-            .map(|v| v.id.to_string());
+            .max_by(|a, b| (a.time, &a.id.0).cmp(&(b.time, &b.id.0)));
+        unit.last_version = last.map(|v| v.id.to_string());
+        unit.last_parent = last.and_then(|v| v.parent.as_ref().map(|p| p.to_string()));
         unit.attempts = unit.attempts.max(1);
     }
 
     let mut units: Vec<Unit> = units.into_values().collect();
     units.sort_by(|a, b| (a.first_ms, &a.name).cmp(&(b.first_ms, &b.name)));
+    units
+}
 
+pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
+    let units = collect(events, versions, filter);
     let mut lines: Vec<String> = vec!["# Recap".into(), String::new()];
     if units.is_empty() {
         lines.push("No units recorded.".into());
@@ -344,6 +354,117 @@ pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
         ));
     }
     lines.join("\n") + "\n"
+}
+
+/// A job file name stem: only letters, digits, `-` and `_` survive.
+fn job_file_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if stem.is_empty() { "unit".into() } else { stem }
+}
+
+/// The text of one job file: everything the next agent needs to pick
+/// up a unit that did not finish, in plain words it can act on.
+fn job_text(unit: &Unit) -> String {
+    let mut lines = vec![
+        format!("# {} — finish this unit", unit.name),
+        String::new(),
+        format!(
+            "Unit `{}` did not finish. Pick it up from where it stopped and finish its original objective. Do not start over unless the records below show the earlier work is unusable.",
+            unit.name
+        ),
+        String::new(),
+        format!("- How it ended: {} — {}", unit.ending.label(), unit.reason),
+        format!("- Attempts so far: {}", unit.attempts),
+    ];
+    if unit.files.is_empty() && !unit.more_files {
+        lines.push("- Files it changed: none recorded".into());
+    } else if unit.files.is_empty() {
+        lines.push("- Files it changed: names not recorded (and more)".into());
+    } else {
+        let files: Vec<String> = unit
+            .files
+            .iter()
+            .map(|f| format!("`{}`", f.replace('\n', "\\n").replace('\r', "\\r")))
+            .collect();
+        let more = if unit.more_files {
+            " (and more; this list may be incomplete)"
+        } else {
+            ""
+        };
+        lines.push(format!("- Files it changed: {}{more}", files.join(", ")));
+    }
+    match &unit.last_version {
+        Some(id) => {
+            lines.push(format!("- Last version: `{id}`"));
+            if let Some(parent) = &unit.last_parent {
+                lines.push(format!(
+                    "- See what that version changed: `h1 diff {parent} {id}`"
+                ));
+            }
+            lines.push(format!(
+                "- Look at that state in a fresh folder: `h1 fork {id} <new-folder>`"
+            ));
+        }
+        None => lines.push(
+            "- Last version: none recorded, so there is nothing to diff or fork; work from the files as they are."
+                .into(),
+        ),
+    }
+    lines.push(String::new());
+    lines.push(
+        "Check the files above before changing them, fix the cause named in how it ended, and verify the objective is met before reporting done."
+            .into(),
+    );
+    lines.join("\n") + "\n"
+}
+
+/// What `write_jobs` did, path by path.
+pub struct JobFiles {
+    pub written: Vec<PathBuf>,
+    pub skipped: Vec<PathBuf>,
+}
+
+/// Write `DIR/<unit>.md` for every unit that did not end done, ready
+/// for a production with `jobs = \"DIR\"`. Creates DIR if missing and
+/// never overwrites a file that exists; existing paths are skipped.
+pub fn write_jobs(
+    dir: &Path,
+    events: &[Event],
+    versions: &[Version],
+    filter: &Who,
+) -> Result<JobFiles, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut out = JobFiles {
+        written: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for unit in collect(events, versions, filter)
+        .iter()
+        .filter(|u| u.ending != Ending::Done)
+    {
+        let path = dir.join(format!("{}.md", job_file_stem(&unit.name)));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(job_text(unit).as_bytes())
+                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                out.written.push(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                out.skipped.push(path);
+            }
+            Err(e) => return Err(format!("cannot write {}: {e}", path.display())),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
