@@ -34,18 +34,23 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 status | wait | mem
     h1 queue NAME N            # set a production's queue cap on the live run
     h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
-    h1 canvas                  # every terminal on one free canvas: see below
+    h1 canvas [--all]          # every terminal on one free canvas: see below
     h1 down                    # stop everything in this scope
+    h1 trust [on|off|status]   # stop agent harnesses asking about folder trust
+    h1 logs                    # packed logs of finished runs: search, show, verify, prune
+    h1 sessions [WORD]         # past agent sessions in the log store
+    h1 resume ID [--print]     # restore a past session and reopen it in its agent
     h1 log [UNIT]              # versions snapshotted from this scope
     h1 history [UNIT]          # what happened, oldest first: events and versions
     h1 recap [UNIT]            # Markdown recap per unit, for the next plan
     h1 diff A B                # what changed between two versions
-    h1 restore ID [--exact | -- PATH...]  # bring paths back from a version
+    h1 restore ID [--exact] [-- PATH...]  # bring paths back from a version
     h1 fork ID DIR | forks     # write a version out as an alternative
 
     h1 secret init             # make the store; gpg asks you for a passphrase
     h1 secret set NAME         # type the value (hidden), or pipe it in
     h1 secret ls | rm NAME
+    h1 secret keep | forget    # keep the passphrase sealed to this machine, or stop
 
     h1 bunker -- CMD...        # run a command walled off from the machine
     h1 bunker check            # try each attack, inside and out
