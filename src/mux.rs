@@ -83,6 +83,10 @@ pub struct Pane {
     last_change: Instant,
     screen_hash: u64,
     kill_at: Option<Instant>,
+    /// Descendants last seen under this pane: (pid, start time). A child
+    /// that setsid or takes its own process group escapes the group signal,
+    /// so the tree is remembered while the leader still names it.
+    tree: Vec<(u32, u64)>,
     /// Output has arrived since the screen was last compared.
     fresh: bool,
     looked: Instant,
@@ -201,6 +205,7 @@ pub struct Mux {
     pub bus: Arc<crate::bus::Bus>,
     next_id: u64,
     sink: Sink,
+    tree_looked: Option<Instant>,
 }
 
 /// A fingerprint of what a screen says. Spinners and running clocks are left
@@ -238,6 +243,83 @@ pub fn signal(pid: u32, hard: bool) {
     }
 }
 
+/// Parent pid and start time of a process, from /proc. The start time
+/// tells a remembered pid apart from a later process that reused it.
+#[cfg(unix)]
+fn proc_facts(pid: u32) -> Option<(u32, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit(") ").next()?.split_whitespace().collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
+/// Every descendant of each root, as (pid, start time). One /proc scan
+/// serves all roots. Empty where there is no /proc to scan.
+fn snapshot(roots: &[u32]) -> Vec<Vec<(u32, u64)>> {
+    #[cfg(not(unix))]
+    {
+        return roots.iter().map(|_| Vec::new()).collect();
+    }
+    #[cfg(unix)]
+    {
+        use std::collections::{HashMap, HashSet};
+        let mut children: HashMap<u32, Vec<(u32, u64)>> = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                if let Some((ppid, started)) = proc_facts(pid) {
+                    children.entry(ppid).or_default().push((pid, started));
+                }
+            }
+        }
+        roots
+            .iter()
+            .map(|root| {
+                let mut tree = Vec::new();
+                let mut seen: HashSet<u32> = HashSet::from([*root]);
+                let mut stack = vec![*root];
+                while let Some(at) = stack.pop() {
+                    for &(pid, started) in children.get(&at).into_iter().flatten() {
+                        if seen.insert(pid) {
+                            tree.push((pid, started));
+                            stack.push(pid);
+                        }
+                    }
+                }
+                tree
+            })
+            .collect()
+    }
+}
+
+/// Signal remembered descendants that are still the same processes.
+/// Their own groups go too: a descendant may lead one.
+fn signal_tree(tree: &[(u32, u64)], hard: bool) {
+    #[cfg(unix)]
+    unsafe {
+        for &(pid, started) in tree {
+            if proc_facts(pid).map(|facts| facts.1) != Some(started) {
+                continue;
+            }
+            let pid = pid as libc::pid_t;
+            if hard {
+                libc::kill(pid, libc::SIGKILL);
+                libc::killpg(pid, libc::SIGKILL);
+            } else {
+                libc::kill(pid, libc::SIGTERM);
+                libc::killpg(pid, libc::SIGTERM);
+                libc::kill(pid, libc::SIGHUP);
+                libc::killpg(pid, libc::SIGHUP);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (tree, hard);
+    }
+}
+
 impl Mux {
     pub fn new(sink: Sink) -> Mux {
         Mux {
@@ -245,6 +327,7 @@ impl Mux {
             bus: Arc::default(),
             next_id: 1,
             sink,
+            tree_looked: None,
         }
     }
 
@@ -372,6 +455,7 @@ impl Mux {
             last_change: now,
             screen_hash: 0,
             kill_at: None,
+            tree: Vec::new(),
             fresh: false,
             looked: now,
             terminal,
@@ -422,6 +506,7 @@ impl Mux {
             last_change: now,
             screen_hash: 0,
             kill_at: None,
+            tree: Vec::new(),
             fresh: false,
             looked: now,
             terminal,
@@ -452,6 +537,13 @@ impl Mux {
     /// End a pane, as a process exit does.
     pub fn finish(&mut self, id: u64, code: i32) {
         let Some(pane) = self.get_mut(id) else { return };
+        if pane.exit.is_some() {
+            return;
+        }
+        // The leader is gone; whatever it left running is an orphan now.
+        // End the whole tree, not only the group: a setsid child is in
+        // neither the group nor, any longer, anyone's descendant list.
+        let (pid, tree) = (pane.pid, std::mem::take(&mut pane.tree));
         pane.look();
         pane.exit = Some(code);
         pane.kill_at = None;
@@ -463,6 +555,10 @@ impl Mux {
         } else {
             note
         };
+        if let Some(pid) = pid {
+            signal(pid, true);
+        }
+        signal_tree(&tree, true);
         self.event("exited", &name, detail);
     }
 
@@ -539,10 +635,14 @@ impl Mux {
         pane.note = why.to_owned();
         pane.kill_at = Some(Instant::now() + KILL_GRACE);
         pane.rev += 1;
-        let (pid, name) = (pane.pid, pane.name.clone());
+        if let Some(pid) = pane.pid {
+            pane.tree = snapshot(&[pid]).pop().unwrap_or_default();
+        }
+        let (pid, name, tree) = (pane.pid, pane.name.clone(), pane.tree.clone());
         if let Some(pid) = pid {
             signal(pid, false);
         }
+        signal_tree(&tree, false);
         let kind = if why.starts_with("KIA") {
             "killed"
         } else {
@@ -553,6 +653,28 @@ impl Mux {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
+        // Remember each live pane's tree while its leader can still name
+        // it; after the leader exits the children belong to no one.
+        if self
+            .tree_looked
+            .is_none_or(|t| now.duration_since(t) >= LOOK_EVERY)
+        {
+            self.tree_looked = Some(now);
+            let roots: Vec<u32> = self
+                .panes
+                .iter()
+                .filter(|p| p.alive())
+                .filter_map(|p| p.pid)
+                .collect();
+            if !roots.is_empty() {
+                let mut trees = snapshot(&roots).into_iter();
+                for pane in &mut self.panes {
+                    if pane.alive() && pane.pid.is_some() {
+                        pane.tree = trees.next().unwrap_or_default();
+                    }
+                }
+            }
+        }
         for pane in &mut self.panes {
             if pane.fresh && pane.looked.elapsed() >= LOOK_EVERY {
                 pane.look();
@@ -560,8 +682,11 @@ impl Mux {
             if pane.kill_at.is_some_and(|t| now >= t) {
                 pane.kill_at = Some(now + KILL_GRACE);
                 if let Some(pid) = pane.pid {
+                    pane.tree = snapshot(&[pid]).pop().unwrap_or_default();
                     signal(pid, true);
                 }
+                let tree = pane.tree.clone();
+                signal_tree(&tree, true);
             }
         }
     }
