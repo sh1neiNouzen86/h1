@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -259,6 +259,68 @@ pub fn panes(v: &Value, old: &[Pane]) -> Vec<Pane> {
         .collect()
 }
 
+/// Run one h1 command in a run's folder and give what it printed, stdout
+/// then stderr, killing it if it hangs. The app may itself have been started
+/// from a unit, whose variables must not steer the command elsewhere.
+pub fn output(
+    h1: &str,
+    scope: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut child = Command::new(h1)
+        .args(args)
+        .current_dir(scope)
+        .env_remove("H1_UNIT")
+        .env_remove("H1_SCOPE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {h1}: {e}"))?;
+    // Read both pipes while waiting, so a chatty child cannot block on
+    // a full pipe and look hung.
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("cannot run {h1}"));
+    };
+    let out_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // The readers end on their own once the pipes close.
+                return Err(format!("{h1} {} timed out", args.join(" ")));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot run {h1}: {e}"));
+            }
+        }
+    }
+    Ok((
+        out_reader.join().unwrap_or_default(),
+        err_reader.join().unwrap_or_default(),
+    ))
+}
+
 impl Daemon {
     pub fn new(h1: String, scope: PathBuf) -> Daemon {
         Daemon {
@@ -288,54 +350,7 @@ impl Daemon {
 
     /// Ask `h1 canvas --print` where the daemon is, killing it if it hangs.
     fn connect_within(&mut self, timeout: Duration) -> Result<(), String> {
-        let mut child = Command::new(&self.h1)
-            .args(["canvas", "--print"])
-            .current_dir(&self.scope)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", self.h1))?;
-        // Read both pipes while waiting, so a chatty child cannot block on
-        // a full pipe and look hung.
-        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("cannot run {}", self.h1));
-        };
-        let out_reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stdout.read_to_end(&mut bytes);
-            bytes
-        });
-        let err_reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stderr.read_to_end(&mut bytes);
-            bytes
-        });
-        let deadline = Instant::now() + timeout;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    // The readers end on their own once the pipes close.
-                    return Err(format!("{} canvas --print timed out", self.h1));
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("cannot run {}: {e}", self.h1));
-                }
-            }
-        }
-        let stdout = out_reader.join().unwrap_or_default();
-        let stderr = err_reader.join().unwrap_or_default();
+        let (stdout, stderr) = output(&self.h1, &self.scope, &["canvas", "--print"], timeout)?;
         let text = String::from_utf8_lossy(&stdout);
         let url = text
             .split_whitespace()
