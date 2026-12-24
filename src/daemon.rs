@@ -237,6 +237,10 @@ impl Daemon {
                 shown["theme"] = theme();
                 Ok(shown)
             }
+            "feed" => {
+                let units = scope::state_dir(&self.scope).join("units");
+                Ok(self.redacted(json!({ "entries": crate::feed::read(&units) })))
+            }
             "down" => {
                 self.stop();
                 Ok(json!({}))
