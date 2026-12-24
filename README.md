@@ -148,6 +148,15 @@ raise the cap on the live run with `h1 queue workers 3`: no restart,
 running and finished units are untouched, and the plan file is not
 changed. Lowering the cap only stops admission; it kills nothing.
 
+A `done` check says the work exists, not that it is good. A production can add
+`review = { house = "codex" question = "Is the job done, and done well?" }`:
+when a unit finishes, a fresh unit in that house, which did not do the work,
+checks it and answers yes or says what is wrong. An objection sends the work
+back to the unit with those words; the third one fails it. Lines `after` this
+one, and the observer's check, wait for the review. A review that leaves no
+answer accepts the work, and the run's events say so. It goes with `units` or
+`jobs`, not with `decide`.
+
 A merge line is an ordinary production whose `after` lists every line it
 merges, as the fusion core in `examples/conquest.bp` does: it starts only
 when all of them are done, and its units merge and check the result.
