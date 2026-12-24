@@ -58,15 +58,196 @@ fn free_bytes(_path: &Path) -> Option<u64> {
 
 /// Replace a unit that never starts working, when no observer sets the time.
 const SPAWN_MS: u64 = 180_000;
-/// Screen text of a question h1 must not answer, lower case.
-const PROMPTS: [&str; 6] = [
-    "do you trust",
-    "trust this folder",
-    "trust this repository",
-    "do you want to proceed",
-    "allow this command",
+/// Screen text of a question h1 must not answer, lower case. Wordings are
+/// the ones Claude Code, Codex and the Gemini/Antigravity CLI (agy) ship;
+/// longest first so the reported phrase is the specific one.
+const PROMPTS: [&str; 18] = [
+    "quick safety check: is this a project you created or one you trust",
+    "do you trust the contents of this directory",
+    "do you trust the files in this folder",
     "would you like to run the following command",
+    "would you like to make the following edits",
+    "would you like to grant these permissions",
+    "do you want to make this edit",
+    "add and trust this folder",
+    "do you want to proceed",
+    "allow calling this tool",
+    "trust this repository",
+    "bypass permissions mode",
+    "allow execution of",
+    "allow this command",
+    "trust this folder",
+    "run this command?",
+    "enable full access",
+    "do you trust",
 ];
+
+/// A line with box borders and selection markers removed. A leading `>`
+/// is kept: on a screen that is a markdown quote, not a dialog.
+fn bare(line: &str) -> &str {
+    line.trim_start_matches([
+        ' ', '\u{2502}', '|', '\u{276f}', '\u{203a}', '\u{2022}', '\u{25cf}', '\u{25cb}', '-', '*',
+    ])
+    .trim_start()
+}
+
+/// An answer line of a dialog: `Some(true)` for the yes side, `Some(false)`
+/// for the no side. Numbering and a selection marker may precede it.
+fn answer(line: &str) -> Option<bool> {
+    if line.starts_with("    ") || line.trim_start().starts_with('>') {
+        return None; // indented code or a quote, not a dialog
+    }
+    let mut text = bare(line);
+    if let Some(rest) = text.strip_prefix(|c: char| c.is_ascii_digit()) {
+        text = rest.trim_start_matches(['.', ')', ' ']);
+    }
+    if text.len() > 120 {
+        return None;
+    }
+    let starts = |words: &[&str]| {
+        words.iter().any(|w| {
+            text.strip_prefix(w)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphabetic()))
+        })
+    };
+    if starts(&[
+        "don't trust",
+        "do not trust",
+        "no",
+        "deny",
+        "exit",
+        "quit",
+        "cancel",
+        "go back",
+    ]) {
+        Some(false)
+    } else if starts(&[
+        "yes",
+        "allow",
+        "trust folder",
+        "trust parent",
+        "accept",
+        "proceed",
+        "apply full access",
+    ]) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn footer(line: &str) -> bool {
+    [
+        "esc to cancel",
+        "enter to confirm",
+        "enter to submit",
+        "enter to select",
+        "press enter",
+        "use arrows",
+        "tab to amend",
+    ]
+    .iter()
+    .any(|f| line.contains(f))
+}
+
+/// The owner prompt a screen tail is held at, if any. `tail` is the last
+/// non-empty screen lines, newest first, lower case. A phrase alone is
+/// not a prompt: a unit quoting one in prose, code or grep output must
+/// not be held. A real dialog has the question at the start of a line
+/// with answer lines (or a key hint) below it, at the bottom of the
+/// screen, and nothing but answers and hints after them. h1 never
+/// answers; this only names what the unit is waiting on.
+fn owner_prompt(tail: &str) -> Option<&'static str> {
+    let lines: Vec<&str> = tail.lines().rev().collect();
+    // Lines inside a fenced block are quoted output.
+    let mut fenced = vec![false; lines.len()];
+    let mut inside = false;
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("```") {
+            inside = !inside;
+            fenced[i] = true;
+        } else {
+            fenced[i] = inside;
+        }
+    }
+    let settled = |from: usize| {
+        // After the last answer, only answers and key hints may follow.
+        let last = (from..lines.len())
+            .rev()
+            .find(|&i| answer(lines[i]).is_some());
+        match last {
+            Some(last) => lines[last + 1..]
+                .iter()
+                .all(|l| footer(l) || answer(l).is_some()),
+            None => false,
+        }
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if fenced[i] || line.starts_with("    ") {
+            continue;
+        }
+        let text = bare(line);
+        if text.starts_with(['>', '`', '"', '\'', '#']) {
+            continue;
+        }
+        let Some(phrase) = PROMPTS.into_iter().find(|p| {
+            text.find(p).is_some_and(|at| {
+                // At the start of the line, not mid-sentence; the bypass
+                // warning names the mode after a prefix, so it is exempt.
+                (at <= 8 && !text[..at].chars().any(char::is_alphabetic))
+                    || *p == "bypass permissions mode"
+            })
+        }) else {
+            continue;
+        };
+        let below = &lines[i + 1..(i + 9).min(lines.len())];
+        let answered = below.iter().any(|l| answer(l).is_some());
+        let hinted = below.iter().any(|l| footer(l));
+        if (answered && settled(i + 1)) || (hinted && below.len() <= 3) {
+            return Some(phrase);
+        }
+    }
+    // Some dialogs show only the command and its answers, with no
+    // question wording to match. A known yes/no answer pair at the
+    // bottom of the screen is still an owner prompt.
+    let known = |line: &str| {
+        let text = bare(line);
+        let text = match text.strip_prefix(|c: char| c.is_ascii_digit()) {
+            Some(rest) => rest.trim_start_matches(['.', ')', ' ']),
+            None => text,
+        };
+        [
+            "yes, allow",
+            "yes, i trust",
+            "yes, i accept",
+            "yes, proceed",
+            "yes, continue",
+            "yes, auto-accept",
+            "no, exit",
+            "no, quit",
+            "no, deny",
+            "don't trust",
+            "go back",
+        ]
+        .iter()
+        .any(|k| text.starts_with(k))
+    };
+    for i in 0..lines.len() {
+        if fenced[i] || !known(lines[i]) {
+            continue;
+        }
+        let pair = (i + 1..(i + 5).min(lines.len())).any(|j| {
+            known(lines[j])
+                && answer(lines[i]).is_some()
+                && answer(lines[j]).is_some()
+                && answer(lines[i]) != answer(lines[j])
+        });
+        if pair && settled(i) {
+            return Some("permission prompt");
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -2019,7 +2200,7 @@ impl Units {
         } else {
             String::new()
         };
-        let prompt = PROMPTS.into_iter().find(|p| tail.contains(p));
+        let prompt = owner_prompt(&tail);
         let spawn_ms = plan.observer.as_ref().map_or(SPAWN_MS, |o| o.spawn_ms);
         if spawn_ms > 0
             && prompt.is_none()
@@ -2131,5 +2312,196 @@ impl Units {
             Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
             Verdict::HouseDown(why) => self.house_down(plan, mux, i, &why, now),
         }
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::owner_prompt;
+
+    /// A screen in reading order, as `watch` hands it over: last
+    /// non-empty lines, newest first, lower case.
+    fn screen(lines: &[&str]) -> String {
+        lines.iter().rev().copied().collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn real_dialogs_are_caught() {
+        // Claude Code folder trust.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "quick safety check: is this a project you created or one you trust?",
+                "\u{276f} 1. yes, i trust this folder",
+                "  2. no, exit",
+                "enter to confirm \u{b7} esc to cancel",
+            ])),
+            Some("quick safety check: is this a project you created or one you trust")
+        );
+        // Claude Code tool permission, command above the question.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "bash command",
+                "  rm -rf build",
+                "do you want to proceed?",
+                "\u{276f} 1. yes",
+                "  2. yes, auto-accept edits",
+                "  3. no, and tell claude what to do differently (esc)",
+            ])),
+            Some("do you want to proceed")
+        );
+        // Claude Code bypass warning: no question, answers below.
+        assert!(
+            owner_prompt(&screen(&[
+                "warning: claude code running in bypass permissions mode",
+                "\u{276f} 1. no, exit",
+                "  2. yes, i accept",
+            ]))
+            .is_some()
+        );
+        // Codex folder trust.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "do you trust the contents of this directory? working with untrusted contents comes with higher risk",
+                "\u{203a} 1. yes, continue",
+                "  2. no, quit",
+                "press enter to confirm or esc to cancel",
+            ])),
+            Some("do you trust the contents of this directory")
+        );
+        // Codex command approval.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "would you like to run the following command?",
+                "  cargo test",
+                "\u{203a} 1. yes, proceed",
+                "  2. yes, and don't ask again for this command",
+                "  3. no, and tell codex what to do differently",
+            ])),
+            Some("would you like to run the following command")
+        );
+        // Gemini folder trust.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "do you trust the files in this folder?",
+                "1. trust folder",
+                "2. trust parent folder",
+                "3. don't trust",
+            ])),
+            Some("do you trust the files in this folder")
+        );
+        // Gemini tool confirmation.
+        assert!(
+            owner_prompt(&screen(&[
+                "allow execution of: 'rm -rf build'?",
+                "\u{25cf} 1. yes, allow once",
+                "  2. yes, allow always",
+                "  3. no, suggest changes (esc)",
+            ]))
+            .is_some()
+        );
+        // Antigravity (agy) tool confirmation, no question wording.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "run this command?",
+                "yes, allow once",
+                "yes, allow for this conversation",
+                "no, deny access",
+            ])),
+            Some("run this command?")
+        );
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "allow calling this tool?",
+                "yes, allow tool call",
+                "no, deny permission",
+            ])),
+            Some("allow calling this tool")
+        );
+        // A dialog known only by its answers.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "apply full access for this session",
+                "yes, continue anyway",
+                "go back without enabling full access",
+            ])),
+            Some("permission prompt")
+        );
+    }
+
+    #[test]
+    fn quoted_phrases_are_not_held() {
+        // Prose discussing the prompt.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "the dialog asks \"do you trust this folder\" before it starts",
+                "we must never answer it, so the unit waits for the owner",
+            ])),
+            None
+        );
+        // Grep output over the phrase list itself.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "src/units.rs:63:    \"do you trust\",",
+                "src/units.rs:64:    \"trust this folder\",",
+                "src/units.rs:66:    \"do you want to proceed\",",
+            ])),
+            None
+        );
+        // The unit asking its own question, then carrying on.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "do you want to proceed with the refactor, or split it first?",
+                "either way the tests stay green; splitting is safer",
+            ])),
+            None
+        );
+        // A quoted dialog in a blockquote.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "> do you trust the files in this folder?",
+                "> 1. trust folder",
+                "> 2. don't trust",
+            ])),
+            None
+        );
+        // A quoted dialog in a fenced block.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "```",
+                "do you trust the contents of this directory?",
+                "1. yes, continue",
+                "2. no, quit",
+                "```",
+            ])),
+            None
+        );
+        // A quoted dialog in indented code.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "    do you want to proceed?",
+                "    1. yes",
+                "    2. no, exit",
+            ])),
+            None
+        );
+        // Phrase quoted, then work continues below it.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "do you trust this folder? is what claude asks",
+                "1. yes, i trust this folder is one answer",
+                "2. no, exit is the other",
+                "now checking the rest of the screen handling",
+            ])),
+            None
+        );
+        // A yes/no list that is not a permission dialog.
+        assert_eq!(
+            owner_prompt(&screen(&[
+                "options for the report:",
+                "- yes, include the timings",
+                "- no, leave them out",
+            ])),
+            None
+        );
     }
 }
