@@ -609,6 +609,7 @@ impl View {
         let hit = self.hit(at);
         if let Some(name) = hit.as_ref().filter(|k| *k != PLAN && *k != GRAPH) {
             self.selected = Selected::Agent(name.clone());
+            self.members = vec![name.clone()];
         }
         if e.click_count == 2 {
             match hit.as_deref().and_then(|k| self.rect_of(k)) {
@@ -685,7 +686,7 @@ impl View {
                 "b" => self.sidebar = !self.sidebar,
                 "i" => self.details = !self.details,
                 "," => self.settings = !self.settings,
-                "v" if self.tab == Tab::Focus => {
+                "v" if self.tab != Tab::Modules => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         self.draft.push_str(&text.replace('\n', " "));
                     }
@@ -697,7 +698,13 @@ impl View {
                 return;
             }
         }
-        if self.tab == Tab::Focus {
+        if self.tab == Tab::Canvas
+            && self.draft.is_empty()
+            && matches!(k.key.as_str(), "escape" | "f")
+        {
+            self.touched = false;
+            self.fit();
+        } else if self.tab != Tab::Modules {
             match k.key.as_str() {
                 "enter" => {
                     let known: Vec<String> =
@@ -721,9 +728,6 @@ impl View {
                     }
                 }
             }
-        } else if matches!(k.key.as_str(), "escape" | "f") {
-            self.touched = false;
-            self.fit();
         }
         cx.notify();
     }
@@ -735,7 +739,7 @@ impl View {
             Selected::Section(_) => Some(PLAN.to_owned()),
             Selected::Nothing => None,
         };
-        if let (Tab::Focus, Selected::Agent(name)) = (self.tab, &self.selected) {
+        if let (Tab::Focus | Tab::Canvas, Selected::Agent(name)) = (self.tab, &self.selected) {
             self.members = vec![name.clone()];
             self.terminal = false;
             self.talk.scroll_to_bottom();
@@ -1558,7 +1562,8 @@ impl Render for View {
                             .flex()
                             .child(main)
                             .when(self.details, |d| d.child(self.panel())),
-                    ),
+                    )
+                    .when(self.tab != Tab::Modules, |d| d.child(self.composer())),
             )
             .when(self.settings, |d| d.child(self.floating(cx)))
     }

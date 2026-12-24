@@ -365,6 +365,44 @@ impl View {
         .into_any_element()
     }
 
+    /// The one chat box, under both the canvas and the conversation.
+    /// Clicking an agent picks who it writes to; `@name` overrides that.
+    pub(crate) fn composer(&self) -> AnyElement {
+        let empty = self.draft.is_empty();
+        let hint = match self.members.as_slice() {
+            [] => "Write @name and a message, or click an agent to write to it".to_owned(),
+            chosen => format!("Message {}", chosen.join(", ")),
+        };
+        div()
+            .p_3()
+            .flex()
+            .justify_center()
+            .bg(rgb(SIDE))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(860.0))
+                    .p_3()
+                    .rounded_xl()
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        div()
+                            .min_h(px(22.0))
+                            .text_color(rgb(if empty { MUTED } else { TEXT }))
+                            .child(if empty {
+                                hint
+                            } else {
+                                format!("{}▏", self.draft)
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn chat(&self, cx: &mut Context<Self>) -> AnyElement {
         let solo = match self.members.as_slice() {
             [one] => Some(one.clone()),
@@ -389,29 +427,7 @@ impl View {
                 cx.notify();
             }))
         });
-        let empty = self.draft.is_empty();
-        let hint = match self.members.as_slice() {
-            [] => "Write @name and a message, or pick who to write to above".to_owned(),
-            chosen => format!("Message {}", chosen.join(", ")),
-        };
-        let composer = div()
-            .w_full()
-            .max_w(px(860.0))
-            .p_3()
-            .rounded_xl()
-            .bg(rgb(SURFACE))
-            .border_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .min_h(px(22.0))
-                    .text_color(rgb(if empty { MUTED } else { TEXT }))
-                    .child(if empty {
-                        hint
-                    } else {
-                        format!("{}▏", self.draft)
-                    }),
-            );
+        let has_switch = switch.is_some();
         div()
             .flex_1()
             .min_w_0()
@@ -420,17 +436,17 @@ impl View {
             .flex_col()
             .child(self.chips(cx))
             .child(div().flex_1().min_h_0().child(main))
-            .child(
-                div()
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .bg(rgb(SIDE))
-                    .children(switch)
-                    .child(composer),
-            )
+            .when(has_switch, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .flex()
+                        .justify_center()
+                        .bg(rgb(SIDE))
+                        .children(switch),
+                )
+            })
             .into_any_element()
     }
 }
