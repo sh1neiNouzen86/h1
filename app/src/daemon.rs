@@ -4,11 +4,27 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// One deadline for a whole daemon request: connect, write and reply.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest reply accepted from the daemon.
+const MAX_REPLY: usize = 16 * 1024 * 1024;
+
+fn io_err(e: std::io::Error) -> String {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ) {
+        "daemon request timed out".to_owned()
+    } else {
+        e.to_string()
+    }
+}
 
 #[derive(Clone)]
 pub struct Daemon {
@@ -259,22 +275,59 @@ impl Daemon {
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.post_within(path, body, REQUEST_TIMEOUT, MAX_REPLY)
+    }
+
+    fn post_within(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+        cap: usize,
+    ) -> Result<Value, String> {
         let (host, token) = self.address.as_ref().ok_or("not connected")?;
         let body = body.to_string();
-        let mut stream = TcpStream::connect(host).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + timeout;
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .ok_or_else(|| "daemon request timed out".to_owned())
+        };
+        let addr = match host.parse::<std::net::SocketAddr>() {
+            Ok(addr) => addr,
+            Err(_) => host
+                .to_socket_addrs()
+                .map_err(io_err)?
+                .next()
+                .ok_or("unreadable daemon address")?,
+        };
+        let mut stream = TcpStream::connect_timeout(&addr, remaining()?).map_err(io_err)?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .map_err(|e| e.to_string())?;
+            .set_write_timeout(Some(remaining()?))
+            .map_err(io_err)?;
         // HTTP/1.0: the answer comes whole, never in chunks.
-        write!(
-            stream,
+        let request = format!(
             "POST /v1/{path} HTTP/1.0\r\nHost: {host}\r\nx-h1-token: {token}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
-        )
-        .map_err(|e| e.to_string())?;
+        );
+        stream.write_all(request.as_bytes()).map_err(io_err)?;
         let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).map_err(|e| e.to_string())?;
+        let mut chunk = [0u8; 8192];
+        loop {
+            stream
+                .set_read_timeout(Some(remaining()?))
+                .map_err(io_err)?;
+            let read = stream.read(&mut chunk).map_err(io_err)?;
+            if read == 0 {
+                break;
+            }
+            if reply.len() + read > cap {
+                return Err(format!("daemon reply over {cap} bytes"));
+            }
+            reply.extend_from_slice(&chunk[..read]);
+        }
         let split = reply
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -318,5 +371,60 @@ impl Daemon {
                 self.chat.clone()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn daemon(listener: &TcpListener) -> Daemon {
+        Daemon::at(
+            PathBuf::from("."),
+            listener.local_addr().unwrap().to_string(),
+            "token".to_owned(),
+        )
+    }
+
+    #[test]
+    fn silent_server_times_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let daemon = daemon(&listener);
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_secs(2));
+        });
+        let started = Instant::now();
+        let err = daemon
+            .post_within("state", &json!({}), Duration::from_millis(200), MAX_REPLY)
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2), "{err}");
+    }
+
+    #[test]
+    fn oversized_reply_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let daemon = daemon(&listener);
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let _ = stream.write_all(&vec![b'x'; 64 * 1024]);
+        });
+        let started = Instant::now();
+        let err = daemon
+            .post_within("state", &json!({}), Duration::from_secs(2), 1024)
+            .unwrap_err();
+        assert!(err.contains("over 1024 bytes"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{err}");
     }
 }
