@@ -68,6 +68,9 @@ pub struct Unit {
     /// When the unit last reported anything.
     #[serde(skip)]
     heard: Instant,
+    /// The house this unit last went quiet in.
+    #[serde(skip)]
+    stalled_in: Option<String>,
     /// Tool calls started and not yet ended.
     #[serde(skip)]
     tools: std::collections::BTreeSet<String>,
@@ -260,6 +263,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         reported: false,
         heard: Instant::now(),
         tools: Default::default(),
+        stalled_in: None,
         at,
         house_deaths: 0,
         compacted: false,
@@ -1826,6 +1830,38 @@ impl Units {
         }
     }
 
+    /// Rest the unit's house and give the job to the next one.
+    fn house_down(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+        let name = self.list[i].house.clone();
+        if let Some(house) = plan.houses.iter().find(|h| h.name == name) {
+            let until = now + Duration::from_secs(house.cooldown_s);
+            self.houses.rest(&name, until);
+            if house.probe.is_some() {
+                if let Some(slot) = self.houses.get(&name) {
+                    slot.ready = false;
+                }
+                // Probe again once the rest is over, not before.
+                if let Some(entry) = self.house_probes.iter_mut().find(|(n, ..)| n == &name) {
+                    entry.1 = until;
+                }
+            }
+            mux.event("house", &name, format!("down: {why}"));
+        }
+        self.lose(plan, mux, i, why, true);
+    }
+
+    /// Quiet once may be the unit; twice running in one house is the house.
+    fn went_quiet(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+        let u = &mut self.list[i];
+        if u.stalled_in.as_ref() == Some(&u.house) {
+            u.stalled_in = None;
+            self.house_down(plan, mux, i, why, now);
+        } else {
+            u.stalled_in = Some(u.house.clone());
+            self.lose(plan, mux, i, why, false);
+        }
+    }
+
     fn watch(&mut self, plan: &Plan, mux: &mut Mux, i: usize, jobs: &mut Vec<Job>, now: Instant) {
         let u = &mut self.list[i];
         let Some(a) = agent(plan, u.at) else { return };
@@ -1890,7 +1926,7 @@ impl Units {
         {
             let limit = Duration::from_millis(spawn_ms);
             if pane.started.elapsed() >= limit && pane.quiet() >= limit {
-                self.lose(plan, mux, i, "observer: never started working", false);
+                self.went_quiet(plan, mux, i, "observer: never started working", now);
                 return;
             }
         }
@@ -1984,23 +2020,11 @@ impl Units {
                     );
                 }
             }
-            Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
-            Verdict::HouseDown(why) => {
-                let name = u.house.clone();
-                let until = now + Duration::from_secs(house.cooldown_s);
-                self.houses.rest(&name, until);
-                if house.probe.is_some() {
-                    if let Some(slot) = self.houses.get(&name) {
-                        slot.ready = false;
-                    }
-                    // Probe again once the rest is over, not before.
-                    if let Some(entry) = self.house_probes.iter_mut().find(|(n, ..)| n == &name) {
-                        entry.1 = until;
-                    }
-                }
-                mux.event("house", &name, format!("down: {why}"));
-                self.lose(plan, mux, i, &why, true);
+            Verdict::Kia(why) if why.starts_with("stalled") => {
+                self.went_quiet(plan, mux, i, &why, now)
             }
+            Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
+            Verdict::HouseDown(why) => self.house_down(plan, mux, i, &why, now),
         }
     }
 }
