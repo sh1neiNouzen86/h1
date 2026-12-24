@@ -685,6 +685,24 @@ impl Units {
             .filter(|u| !self.list.iter().any(|r| r.review_of == u.name && !r.judged))
             .map(|u| u.name.clone())
             .collect();
+        // A review still running when the daemon dies is asked again on resume:
+        // the worker stays out of the done names above, and this marker
+        // carries the pending review and its send-back count instead.
+        for r in self
+            .list
+            .iter()
+            .filter(|u| !u.review_of.is_empty() && !u.judged)
+        {
+            let reviews = self
+                .list
+                .iter()
+                .find(|u| u.name == r.review_of)
+                .map_or(0, |u| u.reviews);
+            names.push(format!(
+                "@review:{}:{}:{}:{}",
+                r.at, r.production, r.name, reviews
+            ));
+        }
         // A done job whose file was gone at this restart has no unit in
         // the list, but its name must survive to the next restart too:
         // the file put back later is still the same finished job. Only for
@@ -836,6 +854,48 @@ impl Units {
                 self.validated = true;
             }
         }
+        // A review that was running when the daemon died: the worker is done and
+        // only its review is asked again, in a fresh session.
+        for name in done {
+            let Some(rest) = name.strip_prefix("@review:") else {
+                continue;
+            };
+            let mut parts = rest.splitn(4, ':');
+            let (Some(at), Some(production), Some(review), Some(reviews)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(at) = at.parse::<usize>() else {
+                continue;
+            };
+            let Some((worker, n)) = review.rsplit_once("-review-") else {
+                continue;
+            };
+            let Ok(n) = n.parse::<u32>() else {
+                continue;
+            };
+            if self.list.iter().any(|u| u.name == review) {
+                continue;
+            }
+            if let Some(u) = self.list.iter_mut().find(|u| u.name == worker) {
+                u.state = State::Done;
+                u.note = "done before the restart".into();
+                u.reviews = reviews.parse().unwrap_or(0);
+            } else {
+                let index = 1 + self.list.iter().filter(|u| u.at == at).count() as u32;
+                let mut unit = blank_unit(worker.into(), production.into(), index, at, true);
+                unit.state = State::Done;
+                unit.note = "done before the restart".into();
+                unit.reviews = reviews.parse().unwrap_or(0);
+                self.list.push(unit);
+            }
+            let _ = std::fs::remove_file(self.dir.join(format!("{review}.answer")));
+            let mut unit = blank_unit(review.into(), production.into(), n, at, true);
+            unit.decision = true;
+            unit.review_of = worker.into();
+            self.list.push(unit);
+        }
         for name in done {
             if self.list.iter().any(|u| &u.name == name) {
                 continue;
@@ -895,7 +955,14 @@ impl Units {
             let Some(dir) = &a.jobs else { continue };
             for (stem, path) in job_files(dir) {
                 let name = format!("{}-{stem}", p.name);
-                if self.list.iter().any(|u| u.at == at && u.name == name) {
+                if let Some(u) = self.list.iter_mut().find(|u| u.at == at && u.name == name) {
+                    // A job unit rebuilt at restart (its review was still
+                    // running) has no brief text until the file is read.
+                    if u.job.is_empty()
+                        && let Ok(text) = std::fs::read_to_string(&path)
+                    {
+                        u.job = text;
+                    }
                     continue;
                 }
                 let why = if !safe_stem(&stem) {
