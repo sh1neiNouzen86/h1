@@ -592,6 +592,8 @@ pub struct All {
     canvas_at: Rc<Cell<Bounds<Pixels>>>,
     cell: f32,
     send: mpsc::Sender<(Unit, String, bool)>,
+    /// What the send thread reports back: told, or why not.
+    told: mpsc::Receiver<String>,
 }
 
 impl All {
@@ -606,20 +608,50 @@ impl All {
             None,
         );
         let cell = f32::from(measured.width()) / 20.0;
-        // Keys leave in order, on their own thread.
+        // Keys leave in order, on their own thread, and what happened
+        // comes back the same way: only then is a message sent.
         let (send, outbox) = mpsc::channel::<(Unit, String, bool)>();
+        let (report, told) = mpsc::channel::<String>();
         std::thread::spawn(move || {
             for ((scope, name), text, enter) in outbox {
                 let Some((_, host, token)) = records().into_iter().find(|r| r.0 == scope) else {
-                    eprintln!("h1-app: {scope} is gone; {name} was not told");
+                    let _ = report.send(format!("{scope} is gone; {name} was not told"));
                     continue;
                 };
                 let body = json!({ "name": name, "text": text, "enter": enter });
-                if let Err(e) = Daemon::at(scope.into(), host, token).ask("send", &body) {
-                    eprintln!("h1-app: could not type into {name}: {e}");
+                match Daemon::at(scope.into(), host, token).ask("send", &body) {
+                    Ok(_) if enter => {
+                        let _ = report.send(format!("Sent to {name}: {text}"));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = report.send(format!("Could not tell {name}: {e}"));
+                    }
                 }
             }
         });
+        // Send results land in the info box as they arrive.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let done = this.update(cx, |v, cx| {
+                    let mut any = false;
+                    while let Ok(said) = v.told.try_recv() {
+                        v.info = said;
+                        any = true;
+                    }
+                    if any {
+                        cx.notify();
+                    }
+                });
+                if done.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let mut round = 0u32;
             loop {
@@ -670,6 +702,7 @@ impl All {
             canvas_at: Rc::default(),
             cell,
             send,
+            told,
         }
     }
 
@@ -930,9 +963,15 @@ impl All {
     fn say(&mut self) {
         let mut text = self.draft.trim().to_owned();
         let mut to = self.target.clone();
-        if let Some(rest) = text.strip_prefix('@')
-            && let Some((name, said)) = rest.split_once(char::is_whitespace)
-        {
+        if let Some(rest) = text.strip_prefix('@') {
+            let (name, said) = match rest.split_once(char::is_whitespace) {
+                Some((name, said)) => (name, said.trim()),
+                None => (rest, ""),
+            };
+            if name.is_empty() || said.is_empty() {
+                self.info = "Start with @name, then the message.".to_owned();
+                return;
+            }
             let holds = |l: &&Live| l.panes.iter().any(|p| p.name == name);
             // The chosen run first: two runs may both have a `muse-1`.
             let chosen = to.as_ref().map(|t| t.0.clone());
@@ -953,11 +992,22 @@ impl All {
         }
         match to {
             Some(unit) if !text.is_empty() => {
-                self.info = format!("Sent to {}: {text}", unit.1);
-                self.target = Some(unit.clone());
-                let _ = self.send.send((unit, text, true));
-                self.draft.clear();
-                self.talk.scroll_to_bottom();
+                if !self.lives.iter().any(|l| l.scope == unit.0) {
+                    self.info = format!("{} is gone; click a block or start with @name.", unit.1);
+                    self.target = None;
+                    return;
+                }
+                match self.send.send((unit.clone(), text.clone(), true)) {
+                    Ok(()) => {
+                        self.info = format!("Sending to {}: {text}", unit.1);
+                        self.target = Some(unit);
+                        self.draft.clear();
+                        self.talk.scroll_to_bottom();
+                    }
+                    Err(_) => {
+                        self.info = format!("Could not tell {}: the send thread is gone.", unit.1);
+                    }
+                }
             }
             None => self.info = "Click a block or start with @name.".to_owned(),
             _ => {}
