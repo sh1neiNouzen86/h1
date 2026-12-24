@@ -23,6 +23,7 @@ fn verdicts() {
         budget: Some(1000),
         spin: 8,
         drift: 0,
+        ..Limits::default()
     };
     let working = Seen {
         age: secs(100),
@@ -81,6 +82,7 @@ fn spinning_units_are_replaced() {
         budget: None,
         spin,
         drift: 0,
+        ..Limits::default()
     };
     let same = vec![call("a", "bash"); 8];
     assert_eq!(
@@ -918,10 +920,11 @@ fn a_prompt_waits_and_a_silent_model_moves_house() {
         budget: None,
         spin: 0,
         drift: 0,
+        ..Limits::default()
     };
     let asked = Seen {
         prompt: Some("do you trust"),
-        quiet: Duration::from_secs(600),
+        quiet: Duration::from_secs(60),
         ..Seen::default()
     };
     assert!(matches!(decide(&asked, &limits), Verdict::Owner(_)));
@@ -930,5 +933,40 @@ fn a_prompt_waits_and_a_silent_model_moves_house() {
         ..Seen::default()
     };
     assert_eq!(decide(&silent(600), &limits), Verdict::Keep);
-    assert!(matches!(decide(&silent(721), &limits), Verdict::HouseDown(_)));
+    assert!(matches!(
+        decide(&silent(721), &limits),
+        Verdict::HouseDown(_)
+    ));
+}
+
+#[test]
+fn long_tools_live_and_nothing_waits_for_ever() {
+    let limits = Limits {
+        stall: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let secs = Duration::from_secs;
+    let building = Seen {
+        tool_running: true,
+        quiet: secs(1800),
+        silent: Some(secs(1800)),
+        ..Seen::default()
+    };
+    assert_eq!(decide(&building, &limits), Verdict::Keep);
+    let endless = Seen {
+        silent: Some(secs(2700)),
+        ..building.clone()
+    };
+    assert!(matches!(decide(&endless, &limits), Verdict::Kia(_)));
+    let held = Seen {
+        prompt: Some("do you trust"),
+        quiet: secs(300),
+        ..Seen::default()
+    };
+    assert!(matches!(decide(&held, &limits), Verdict::HouseDown(_)));
+    let spinning_screen = Seen {
+        age: secs(3 * 3600),
+        ..Seen::default()
+    };
+    assert!(matches!(decide(&spinning_screen, &limits), Verdict::Kia(_)));
 }

@@ -17,7 +17,13 @@ use std::time::{Duration, Instant};
 const DONE_EVERY: Duration = Duration::from_secs(2);
 const HEALTH_EVERY: Duration = Duration::from_secs(5);
 /// Extra lives for deaths that were the provider's fault.
-const HOUSE_DEATHS: u32 = 4;
+/// Provider failures a unit outlives before it is given up: about an hour of outage.
+const HOUSE_DEATHS: u32 = 30;
+/// Seconds from the daemon's environment, so a live run can prove a rule quickly.
+fn secs(name: &str, or: Duration) -> Duration {
+    let set = std::env::var(name).ok().and_then(|v| v.parse().ok());
+    set.map_or(or, Duration::from_secs)
+}
 /// Replace a unit that never starts working, when no observer sets the time.
 const SPAWN_MS: u64 = 180_000;
 /// Screen text of a question h1 must not answer, lower case.
@@ -62,6 +68,9 @@ pub struct Unit {
     /// When the unit last reported anything.
     #[serde(skip)]
     heard: Instant,
+    /// Tool calls started and not yet ended.
+    #[serde(skip)]
+    tools: std::collections::BTreeSet<String>,
     #[serde(skip)]
     at: usize,
     #[serde(skip)]
@@ -250,6 +259,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         trouble: None,
         reported: false,
         heard: Instant::now(),
+        tools: Default::default(),
         at,
         house_deaths: 0,
         compacted: false,
@@ -431,6 +441,14 @@ impl Units {
                 (changed, text)
             }
             "compacted" => (true, text),
+            "tool" => {
+                u.tools.insert(text);
+                (false, String::new())
+            }
+            "tool_done" => {
+                u.tools.remove(&text);
+                (false, String::new())
+            }
             "call" => {
                 let (Some(hash), Some(tool)) = (body["hash"].as_str(), body["tool"].as_str())
                 else {
@@ -521,6 +539,26 @@ impl Units {
                 .list
                 .iter()
                 .all(|u| matches!(u.state, State::Done | State::Failed))
+    }
+
+    /// A production this one waits for that has ended with a failed unit.
+    fn failed_dep(&self, plan: &Plan, at: usize) -> Option<String> {
+        let dep = plan.productions[at].after.iter().find(|dep| {
+            let units = || {
+                self.list
+                    .iter()
+                    .filter(|u| &u.production == *dep && !u.decision)
+            };
+            let asking = plan
+                .productions
+                .iter()
+                .position(|p| &p.name == *dep)
+                .is_some_and(|pos| self.asking.contains(&pos));
+            !asking
+                && units().any(|u| u.state == State::Failed)
+                && units().all(|u| matches!(u.state, State::Done | State::Failed))
+        });
+        dep.cloned()
     }
 
     /// Whether every production this one waits for is in place. A
@@ -743,6 +781,7 @@ impl Units {
         u.trouble = None;
         u.reported = false;
         u.heard = Instant::now();
+        u.tools.clear();
         u.calls.clear();
         u.house = house.clone();
         let u = &self.list[i];
@@ -1713,6 +1752,14 @@ impl Units {
                         self.win(plan, mux, i, "already done: its check passes");
                         continue;
                     }
+                    if let Some(dep) = self.failed_dep(plan, at) {
+                        let why = format!("blocked: {dep} failed");
+                        let u = &mut self.list[i];
+                        u.state = State::Failed;
+                        u.note = why.clone();
+                        mux.event("failed", &u.name, why);
+                        continue;
+                    }
                     // Services are healthy before any agent spawns.
                     if !services.all_healthy()
                         || (!self.list[i].watch && !self.open(plan, at, services))
@@ -1823,7 +1870,11 @@ impl Units {
         let spoke = is_pi(&house.run) && !u.doing.is_empty();
         let tail = if !spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10) {
             let text = pane.text().to_lowercase();
-            let lines: Vec<&str> = text.lines().rev().filter(|l| !l.trim().is_empty()).collect();
+            let lines: Vec<&str> = text
+                .lines()
+                .rev()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
             lines.into_iter().take(12).collect::<Vec<_>>().join("\n")
         } else {
             String::new()
@@ -1883,6 +1934,7 @@ impl Units {
                 trouble,
                 prompt,
                 silent: (u.reported && u.doing == "working").then(|| u.heard.elapsed()),
+                tool_running: !u.tools.is_empty(),
                 calls: &calls,
             },
             &Limits {
@@ -1890,6 +1942,10 @@ impl Units {
                 budget: a.budget,
                 spin: a.spin,
                 drift: a.drift,
+                hang: secs("H1_HANG_S", Limits::default().hang),
+                tool_max: secs("H1_TOOL_MAX_S", Limits::default().tool_max),
+                prompt_grace: secs("H1_PROMPT_GRACE_S", Limits::default().prompt_grace),
+                try_max: secs("H1_TRY_MAX_S", Limits::default().try_max),
             },
         );
         if !matches!(verdict, Verdict::Owner(_)) && u.note.starts_with("waiting on the owner") {
