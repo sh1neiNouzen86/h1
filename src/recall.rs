@@ -231,33 +231,38 @@ impl Recall {
                 todo.push((key, hash, head + start, len));
             }
         }
-        let mut embedded = 0;
+        // Embed everything before writing any row: an embedder error
+        // halfway must not leave a partial index for a later flush
+        // to publish.
+        let mut vectors = Vec::with_capacity(todo.len());
         for batch in todo.chunks(16) {
-            let mut texts = Vec::new();
-            for &(_, _, at, len) in batch {
-                texts.push(&blob[at..at + len]);
-            }
-            let vectors = embed(&self.embedder, &texts)?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let time = now.map_or(0, |dur| dur.as_secs() as u32);
-            let mut rows = Vec::new();
-            for (&(key, hash, at, len), v) in batch.iter().zip(&vectors) {
-                let at = h1_vec::Ref {
+            let texts: Vec<_> = batch
+                .iter()
+                .map(|&(_, _, at, len)| &blob[at..at + len])
+                .collect();
+            vectors.extend(embed(&self.embedder, &texts)?);
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let time = now.map_or(0, |dur| dur.as_secs() as u32);
+        let rows: Vec<_> = todo
+            .iter()
+            .zip(&vectors)
+            .map(|(&(key, hash, at, len), v)| h1_vec::Row {
+                key,
+                hash,
+                at: h1_vec::Ref {
                     blob: blob_pos as u32,
                     offset: at as u32,
                     len: len as u32,
-                };
-                rows.push(h1_vec::Row {
-                    key,
-                    hash,
-                    at,
-                    time,
-                    tags: [0; 4],
-                    vector: Cow::Borrowed(v),
-                });
-            }
+                },
+                time,
+                tags: [0; 4],
+                vector: Cow::Borrowed(v),
+            })
+            .collect();
+        let embedded = rows.len();
+        if !rows.is_empty() {
             self.store.put(&rows).map_err(d)?;
-            embedded += rows.len();
         }
         let mut stale = Vec::new();
         let mut n = count;
@@ -451,6 +456,21 @@ mod tests {
         let found = recall.find("anything", 10).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].unit, "my unit.1@abc");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_embedder_error_halfway_indexes_nothing() {
+        let (recall, dir) = open_recall("halfway", Some(1));
+        let long = "alpha ".repeat(6000);
+        assert!(recall.index("unit.1@abc", &long, &[]).is_err());
+        recall.index("other.1@def", "small", &[]).unwrap();
+        let found = recall.find("anything", 40).unwrap();
+        assert!(
+            found.iter().all(|hit| hit.unit != "unit.1@abc"),
+            "partial index searchable: {}",
+            found.len()
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }
