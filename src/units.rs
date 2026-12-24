@@ -2433,7 +2433,7 @@ impl Units {
         {
             let limit = Duration::from_millis(spawn_ms);
             if pane.started.elapsed() >= limit && pane.quiet() >= limit {
-                self.went_quiet(plan, mux, i, "observer: never started working", now);
+                self.went_quiet(plan, mux, i, "observer: never started working", now, &tail);
                 return;
             }
         }
