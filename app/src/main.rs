@@ -1576,9 +1576,7 @@ fn main() {
             ("--view", Some(view)) if view == "chat" || view == "focus" => tab = Tab::Focus,
             ("--view", Some(_)) => {}
             _ => {
-                eprintln!(
-                    "usage: h1-app [--all] [--scope DIR] [--h1 PATH] [--view canvas|chat]"
-                );
+                eprintln!("usage: h1-app [--all] [--scope DIR] [--h1 PATH] [--view canvas|chat]");
                 std::process::exit(2);
             }
         }
