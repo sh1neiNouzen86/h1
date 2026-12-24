@@ -1,6 +1,7 @@
 //! The H1 desktop app: the canvas and a chat-like view of the agents, with
 //! docked and floating panels. Native (GPUI); a client of the daemon.
 
+mod all;
 mod chat;
 mod daemon;
 mod modules;
@@ -1575,8 +1576,13 @@ fn main() {
     let mut h1 = std::env::var("H1_BIN").unwrap_or_else(|_| "h1".to_owned());
     let mut scope = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut tab = Tab::Canvas;
+    let mut all = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--all" {
+            all = true;
+            continue;
+        }
         match (arg.as_str(), args.next()) {
             ("--scope", Some(dir)) => scope = PathBuf::from(dir),
             ("--h1", Some(path)) => h1 = path,
@@ -1584,7 +1590,9 @@ fn main() {
             ("--view", Some(view)) if view == "modules" => tab = Tab::Modules,
             ("--view", Some(_)) => {}
             _ => {
-                eprintln!("usage: h1-app [--scope DIR] [--h1 PATH] [--view canvas|chat|modules]");
+                eprintln!(
+                    "usage: h1-app [--all] [--scope DIR] [--h1 PATH] [--view canvas|chat|modules]"
+                );
                 std::process::exit(2);
             }
         }
@@ -1604,7 +1612,7 @@ fn main() {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Battle plan".into()),
+                title: Some(if all { "Battlefield" } else { "Battle plan" }.into()),
                 ..Default::default()
             }),
             // The system draws the frame, as for any other app.
@@ -1612,9 +1620,16 @@ fn main() {
             app_id: Some("h1".to_owned()),
             ..Default::default()
         };
-        let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| View::new(daemon, tab, window, cx))
-        });
+        let task = if all {
+            let opening =
+                cx.open_window(options, |window, cx| cx.new(|cx| all::All::new(window, cx)));
+            cx.spawn(async move |_| opening.await.map(|_| ()))
+        } else {
+            let opening = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| View::new(daemon, tab, window, cx))
+            });
+            cx.spawn(async move |_| opening.await.map(|_| ()))
+        };
         cx.spawn(async move |cx| {
             if let Err(e) = task.await {
                 eprintln!("h1-app: cannot open a window: {e:#}");
