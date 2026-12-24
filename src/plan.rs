@@ -485,7 +485,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             }
         })
     };
-    let string = |v: &bp::Value| v.as_str().ok().map(&fill);
+    let string = |v: &bp::Value| v.as_str().ok().map(fill);
     let strings = |v: &bp::Value| {
         v.as_strings()
             .ok()
