@@ -17,7 +17,24 @@ use std::time::{Duration, Instant};
 const DONE_EVERY: Duration = Duration::from_secs(2);
 const HEALTH_EVERY: Duration = Duration::from_secs(5);
 /// Extra lives for deaths that were the provider's fault.
-const HOUSE_DEATHS: u32 = 4;
+/// Provider failures a unit outlives before it is given up: about an hour of outage.
+const HOUSE_DEATHS: u32 = 30;
+/// Seconds from the daemon's environment, so a live run can prove a rule quickly.
+fn secs(name: &str, or: Duration) -> Duration {
+    let set = std::env::var(name).ok().and_then(|v| v.parse().ok());
+    set.map_or(or, Duration::from_secs)
+}
+/// Replace a unit that never starts working, when no observer sets the time.
+const SPAWN_MS: u64 = 180_000;
+/// Screen text of a question h1 must not answer, lower case.
+const PROMPTS: [&str; 6] = [
+    "do you trust",
+    "trust this folder",
+    "trust this repository",
+    "do you want to proceed",
+    "allow this command",
+    "would you like to run the following command",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +65,15 @@ pub struct Unit {
     trouble: Option<String>,
     #[serde(skip)]
     reported: bool,
+    /// When the unit last reported anything.
+    #[serde(skip)]
+    heard: Instant,
+    /// The house this unit last went quiet in.
+    #[serde(skip)]
+    stalled_in: Option<String>,
+    /// Tool calls started and not yet ended.
+    #[serde(skip)]
+    tools: std::collections::BTreeSet<String>,
     #[serde(skip)]
     at: usize,
     #[serde(skip)]
@@ -235,6 +261,9 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         said: String::new(),
         trouble: None,
         reported: false,
+        heard: Instant::now(),
+        tools: Default::default(),
+        stalled_in: None,
         at,
         house_deaths: 0,
         compacted: false,
@@ -372,6 +401,7 @@ impl Units {
         else {
             return;
         };
+        u.heard = Instant::now();
         let kind = body["kind"].as_str().unwrap_or_default();
         // One short line at most: an error's full text stays off the bus.
         let line = body["text"].as_str().unwrap_or_default().lines().next();
@@ -415,6 +445,14 @@ impl Units {
                 (changed, text)
             }
             "compacted" => (true, text),
+            "tool" => {
+                u.tools.insert(text);
+                (false, String::new())
+            }
+            "tool_done" => {
+                u.tools.remove(&text);
+                (false, String::new())
+            }
             "call" => {
                 let (Some(hash), Some(tool)) = (body["hash"].as_str(), body["tool"].as_str())
                 else {
@@ -505,6 +543,26 @@ impl Units {
                 .list
                 .iter()
                 .all(|u| matches!(u.state, State::Done | State::Failed))
+    }
+
+    /// A production this one waits for that has ended with a failed unit.
+    fn failed_dep(&self, plan: &Plan, at: usize) -> Option<String> {
+        let dep = plan.productions[at].after.iter().find(|dep| {
+            let units = || {
+                self.list
+                    .iter()
+                    .filter(|u| &u.production == *dep && !u.decision)
+            };
+            let asking = plan
+                .productions
+                .iter()
+                .position(|p| &p.name == *dep)
+                .is_some_and(|pos| self.asking.contains(&pos));
+            !asking
+                && units().any(|u| u.state == State::Failed)
+                && units().all(|u| matches!(u.state, State::Done | State::Failed))
+        });
+        dep.cloned()
     }
 
     /// Whether every production this one waits for is in place. A
@@ -741,6 +799,8 @@ impl Units {
         u.doing = String::new();
         u.trouble = None;
         u.reported = false;
+        u.heard = Instant::now();
+        u.tools.clear();
         u.calls.clear();
         u.house = house.clone();
         let u = &self.list[i];
@@ -965,6 +1025,7 @@ impl Units {
                 u.state = State::Running;
                 u.note.clear();
                 u.signin_keys = signin_keys;
+                u.note.clear();
                 self.log_check(plan, i, "spawn", true, "");
             }
             Err(e) => self.lose(plan, mux, i, &e, true),
@@ -1712,6 +1773,14 @@ impl Units {
                         self.win(plan, mux, i, "already done: its check passes");
                         continue;
                     }
+                    if let Some(dep) = self.failed_dep(plan, at) {
+                        let why = format!("blocked: {dep} failed");
+                        let u = &mut self.list[i];
+                        u.state = State::Failed;
+                        u.note = why.clone();
+                        mux.event("failed", &u.name, why);
+                        continue;
+                    }
                     // Services are healthy before any agent spawns.
                     if !services.all_healthy()
                         || (!self.list[i].watch && !self.open(plan, at, services))
@@ -1778,6 +1847,38 @@ impl Units {
         }
     }
 
+    /// Rest the unit's house and give the job to the next one.
+    fn house_down(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+        let name = self.list[i].house.clone();
+        if let Some(house) = plan.houses.iter().find(|h| h.name == name) {
+            let until = now + Duration::from_secs(house.cooldown_s);
+            self.houses.rest(&name, until);
+            if house.probe.is_some() {
+                if let Some(slot) = self.houses.get(&name) {
+                    slot.ready = false;
+                }
+                // Probe again once the rest is over, not before.
+                if let Some(entry) = self.house_probes.iter_mut().find(|(n, ..)| n == &name) {
+                    entry.1 = until;
+                }
+            }
+            mux.event("house", &name, format!("down: {why}"));
+        }
+        self.lose(plan, mux, i, why, true);
+    }
+
+    /// Quiet once may be the unit; twice running in one house is the house.
+    fn went_quiet(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+        let u = &mut self.list[i];
+        if u.stalled_in.as_ref() == Some(&u.house) {
+            u.stalled_in = None;
+            self.house_down(plan, mux, i, why, now);
+        } else {
+            u.stalled_in = Some(u.house.clone());
+            self.lose(plan, mux, i, why, false);
+        }
+    }
+
     fn watch(&mut self, plan: &Plan, mux: &mut Mux, i: usize, jobs: &mut Vec<Job>, now: Instant) {
         let u = &mut self.list[i];
         let Some(a) = agent(plan, u.at) else { return };
@@ -1818,16 +1919,31 @@ impl Units {
             }
             return;
         }
-        if let Some(o) = &plan.observer
-            && o.spawn_ms > 0
+        // A program that has not spoken for itself is read off its screen.
+        let spoke = is_pi(&house.run) && !u.doing.is_empty();
+        let tail = if !spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10) {
+            let text = pane.text().to_lowercase();
+            let lines: Vec<&str> = text
+                .lines()
+                .rev()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            lines.into_iter().take(12).collect::<Vec<_>>().join("\n")
+        } else {
+            String::new()
+        };
+        let prompt = PROMPTS.into_iter().find(|p| tail.contains(p));
+        let spawn_ms = plan.observer.as_ref().map_or(SPAWN_MS, |o| o.spawn_ms);
+        if spawn_ms > 0
+            && prompt.is_none()
             && pane.alive()
             && !u.done
             && u.calls.is_empty()
             && !u.reported
         {
-            let limit = Duration::from_millis(o.spawn_ms);
+            let limit = Duration::from_millis(spawn_ms);
             if pane.started.elapsed() >= limit && pane.quiet() >= limit {
-                self.lose(plan, mux, i, "observer: never started working", false);
+                self.went_quiet(plan, mux, i, "observer: never started working", now);
                 return;
             }
         }
@@ -1843,21 +1959,16 @@ impl Units {
         {
             u.done = true;
         }
-        // pi units say themselves when the provider failed them. A program that has
-        // not spoken for itself is read off a still screen, near its end.
+        // pi units say themselves when the provider failed them.
         let reported = u.trouble.clone();
-        let spoke = is_pi(&house.run) && !u.doing.is_empty();
-        let shown = (!spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10))
-            .then(|| {
-                let text = pane.text().to_lowercase();
-                let tail: Vec<&str> = text.lines().rev().take(8).collect();
-                house
-                    .fail
-                    .iter()
-                    .find(|f| tail.iter().any(|l| l.contains(&f.to_lowercase())))
-                    .map(String::as_str)
+        let shown = house
+            .fail
+            .iter()
+            .find(|f| {
+                let last: Vec<&str> = tail.lines().take(8).collect();
+                last.iter().any(|l| l.contains(&f.to_lowercase()))
             })
-            .flatten();
+            .map(String::as_str);
         let trouble = reported.as_deref().or(shown);
         let calls: Vec<Call> = u
             .calls
@@ -1874,6 +1985,9 @@ impl Units {
                 tokens: u.tokens,
                 compacted: u.compacted,
                 trouble,
+                prompt,
+                silent: (u.reported && u.doing == "working").then(|| u.heard.elapsed()),
+                tool_running: !u.tools.is_empty(),
                 calls: &calls,
             },
             &Limits {
@@ -1881,10 +1995,23 @@ impl Units {
                 budget: a.budget,
                 spin: a.spin,
                 drift: a.drift,
+                hang: secs("H1_HANG_S", Limits::default().hang),
+                tool_max: secs("H1_TOOL_MAX_S", Limits::default().tool_max),
+                prompt_grace: secs("H1_PROMPT_GRACE_S", Limits::default().prompt_grace),
+                try_max: secs("H1_TRY_MAX_S", Limits::default().try_max),
             },
         );
+        if !matches!(verdict, Verdict::Owner(_)) && u.note.starts_with("waiting on the owner") {
+            u.note.clear();
+        }
         match verdict {
             Verdict::Keep => {}
+            Verdict::Owner(why) => {
+                if u.note != why {
+                    u.note = why.clone();
+                    mux.event("owner", &u.name, why);
+                }
+            }
             Verdict::Done => self.win(plan, mux, i, "objective met"),
             Verdict::Compact => {
                 let used = u.tokens.unwrap_or(0);
@@ -1910,23 +2037,11 @@ impl Units {
                     );
                 }
             }
-            Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
-            Verdict::HouseDown(why) => {
-                let name = u.house.clone();
-                let until = now + Duration::from_secs(house.cooldown_s);
-                self.houses.rest(&name, until);
-                if house.probe.is_some() {
-                    if let Some(slot) = self.houses.get(&name) {
-                        slot.ready = false;
-                    }
-                    // Probe again once the rest is over, not before.
-                    if let Some(entry) = self.house_probes.iter_mut().find(|(n, ..)| n == &name) {
-                        entry.1 = until;
-                    }
-                }
-                mux.event("house", &name, format!("down: {why}"));
-                self.lose(plan, mux, i, &why, true);
+            Verdict::Kia(why) if why.starts_with("stalled") => {
+                self.went_quiet(plan, mux, i, &why, now)
             }
+            Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
+            Verdict::HouseDown(why) => self.house_down(plan, mux, i, &why, now),
         }
     }
 }

@@ -16,6 +16,29 @@ pub struct Limits {
     pub spin: u32,
     /// This many calls in a row with no edit or write: drifting. 0 is off.
     pub drift: u32,
+    /// A reporting unit this long without a word from its model has a hung request.
+    pub hang: Duration,
+    /// The longest one tool call may run.
+    pub tool_max: Duration,
+    /// How long a question for the owner holds a unit before it moves on.
+    pub prompt_grace: Duration,
+    /// The longest one try may take, whatever its screen shows.
+    pub try_max: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            stall: Duration::from_secs(600),
+            budget: None,
+            spin: 0,
+            drift: 0,
+            hang: Duration::from_secs(720),
+            tool_max: Duration::from_secs(45 * 60),
+            prompt_grace: Duration::from_secs(5 * 60),
+            try_max: Duration::from_secs(3 * 3600),
+        }
+    }
 }
 
 /// One finished tool call, hashed from name, input and result.
@@ -38,6 +61,12 @@ pub struct Seen<'a> {
     pub compacted: bool,
     /// The house's failure text found on the screen.
     pub trouble: Option<&'a str>,
+    /// A question only the owner may answer, found on the screen.
+    pub prompt: Option<&'a str>,
+    /// Time since a unit that reports itself, and says it is working, last did.
+    pub silent: Option<Duration>,
+    /// A tool call has started and not yet ended.
+    pub tool_running: bool,
     /// Recent finished calls, oldest first.
     pub calls: &'a [Call<'a>],
 }
@@ -52,6 +81,8 @@ pub enum Verdict {
     Kia(String),
     /// The provider failed: rest the house and go to the next one.
     HouseDown(String),
+    /// Stopped at a question: leave it running and show it. h1 never answers.
+    Owner(String),
 }
 
 pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
@@ -66,6 +97,19 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
             }
             None => Verdict::Kia(format!("exited with code {code} before it was done")),
         };
+    }
+    if let Some(text) = seen.prompt
+        && seen.quiet >= TROUBLE_QUIET
+    {
+        // Never answered. After a while the next house gets the job instead.
+        return if seen.quiet >= limits.prompt_grace {
+            Verdict::HouseDown(format!("held at \"{text}\", which only the owner answers"))
+        } else {
+            Verdict::Owner(format!("waiting on the owner: \"{text}\""))
+        };
+    }
+    if seen.age >= limits.try_max {
+        return Verdict::Kia(format!("no result after {}s", seen.age.as_secs()));
     }
     if let Some(text) = seen.trouble
         && seen.quiet >= TROUBLE_QUIET
@@ -104,6 +148,19 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
                 "drifting: {drift} tool calls with no edit or write"
             ));
         }
+    }
+    if seen.tool_running {
+        // A long build or test says nothing; only an endless one is stuck.
+        let limit = limits.tool_max.max(limits.stall);
+        if seen.silent.unwrap_or(seen.quiet) >= limit {
+            return Verdict::Kia(format!("a tool call ran over {}s", limit.as_secs()));
+        }
+        return Verdict::Keep;
+    }
+    if let Some(silent) = seen.silent
+        && silent >= limits.stall.max(limits.hang)
+    {
+        return Verdict::HouseDown(format!("no reply for {}s", silent.as_secs()));
     }
     if seen.quiet >= limits.stall {
         return Verdict::Kia(format!("stalled: nothing for {}s", seen.quiet.as_secs()));

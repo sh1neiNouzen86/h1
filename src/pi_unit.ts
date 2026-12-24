@@ -88,6 +88,9 @@ export default async function (pi: any) {
     const brief = readFileSync(`${dir}/brief`, "utf8");
     return { systemPrompt: `Your objective for this whole session:\n${brief}\n\n${event.systemPrompt}` };
   });
+  // While a tool runs the model is silent on purpose.
+  pi.on("tool_execution_start", (event: any) => post({ kind: "tool", text: String(event.toolCallId) }));
+  pi.on("tool_execution_end", (event: any) => post({ kind: "tool_done", text: String(event.toolCallId) }));
   pi.on("agent_start", () => {
     post({ kind: "working" });
   });
