@@ -111,6 +111,14 @@ impl Services {
         self.list.iter().all(|s| s.state == State::Healthy)
     }
 
+    /// First service not healthy yet, for a waiting unit's note.
+    pub fn first_unhealthy(&self) -> Option<&str> {
+        self.list
+            .iter()
+            .find(|s| s.state != State::Healthy)
+            .map(|s| s.name.as_str())
+    }
+
     pub fn is_healthy(&self, name: &str) -> bool {
         self.list
             .iter()
