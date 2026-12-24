@@ -101,6 +101,20 @@ impl Look {
     }
 }
 
+/// Cut to `most` characters, marking the cut so a clipped name does not
+/// read as the whole name.
+fn short(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    if most == 0 {
+        return String::new();
+    }
+    let mut cut: String = text.chars().take(most - 1).collect();
+    cut.push('…');
+    cut
+}
+
 fn state_colour(state: &str) -> u32 {
     match state {
         "running" | "healthy" => 0x2f9e5b,
@@ -1577,7 +1591,7 @@ fn paint(
                             state_colour(state)
                         };
                         boxed(window, rect(at, (96.0, 16.0)), 8.0, look.card(), edge, 1.0);
-                        let short: String = name.chars().take(14).collect();
+                        let short = short(name, 14);
                         words(
                             window,
                             cx,
@@ -1616,11 +1630,7 @@ fn paint(
                     true,
                 );
                 let room = tile.size.0 - name.chars().count() as f32 * 7.0 - 24.0;
-                let label: String = tile
-                    .label
-                    .chars()
-                    .take((room / 6.5).max(0.0) as usize)
-                    .collect();
+                let label = short(&tile.label, (room / 6.5).max(0.0) as usize);
                 let at = x + tile.size.0 - label.chars().count() as f32 * 6.0 - 8.0;
                 words(
                     window,
@@ -1644,7 +1654,7 @@ fn paint(
                     // Fit inside the tile instead of centring a long note
                     // and letting the mask clip its tail off.
                     let fit = ((tile.size.0 - 8.0) / (high * 0.36)).max(0.0) as usize;
-                    let text: String = full.chars().take(fit).collect();
+                    let text = short(full, fit);
                     let left = x + (tile.size.0 - text.chars().count() as f32 * high * 0.36) / 2.0;
                     words(
                         window,
