@@ -326,9 +326,13 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
         "try again after",
         "retry after",
         "retry in",
+        "reset after",
+        "resets after",
+        "retry-after",
     ] {
         for (at, _) in text.match_indices(trigger) {
-            if let Some(wait) = parse_reset_duration(&text[at + trigger.len()..])
+            if let Some(wait) =
+                parse_reset_duration(&text[at + trigger.len()..], trigger == "retry-after")
                 && best.is_none_or(|(seen_at, _)| at < seen_at)
             {
                 best = Some((at, wait));
@@ -348,8 +352,8 @@ pub fn reset_in(screen: &str, now_local_secs_of_day: u64) -> Option<Duration> {
     best.map(|(_, wait)| wait)
 }
 
-fn parse_reset_duration(mut rest: &str) -> Option<Duration> {
-    let mut total = 0u64;
+fn parse_reset_duration(mut rest: &str, bare_seconds: bool) -> Option<Duration> {
+    let mut total = Duration::ZERO;
     let mut parts = 0;
     loop {
         rest = rest.trim_start_matches([' ', '\t', ':', ',']);
@@ -363,20 +367,37 @@ fn parse_reset_duration(mut rest: &str) -> Option<Duration> {
             break;
         }
         let value: u64 = rest[..digits].parse().ok()?;
-        rest = rest[digits..].trim_start();
+        rest = &rest[digits..];
+        let mut fraction = "";
+        if let Some(after) = rest.strip_prefix('.')
+            && after.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            let count = after.chars().take_while(char::is_ascii_digit).count();
+            fraction = &after[..count.min(18)];
+            rest = &after[count..];
+        }
+        rest = rest.trim_start();
         let letters = rest.chars().take_while(char::is_ascii_alphabetic).count();
         let multiplier = match &rest[..letters] {
             "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
             "m" | "min" | "mins" | "minute" | "minutes" => 60,
             "s" | "sec" | "secs" | "second" | "seconds" => 1,
+            "" if bare_seconds && parts == 0 => 1,
             _ if parts == 0 => return None,
             _ => break,
         };
-        total = total.checked_add(value.checked_mul(multiplier)?)?;
+        let mut part = Duration::from_secs(value.checked_mul(multiplier)?);
+        if !fraction.is_empty() {
+            let scale = 10u128.checked_pow(fraction.len() as u32)?;
+            let nanos =
+                fraction.parse::<u128>().ok()? * u128::from(multiplier) * 1_000_000_000 / scale;
+            part += Duration::from_nanos(u64::try_from(nanos).ok()?);
+        }
+        total = total.checked_add(part)?;
         parts += 1;
         rest = &rest[letters..];
     }
-    (parts > 0).then(|| Duration::from_secs(total))
+    (parts > 0).then_some(total)
 }
 
 fn parse_reset_clock(rest: &str, now_local_secs_of_day: u64) -> Option<Duration> {
@@ -486,6 +507,26 @@ mod reset_in_tests {
         assert_eq!(
             reset_in("Rate limited: retry after 90s", 0),
             Some(Duration::from_secs(90))
+        );
+    }
+
+    #[test]
+    fn reads_fractional_and_header_durations() {
+        assert_eq!(
+            reset_in("try again in 6m23.456s", 0),
+            Some(Duration::from_millis(383_456))
+        );
+        assert_eq!(
+            reset_in("retry after 1.5s", 0),
+            Some(Duration::from_millis(1_500))
+        );
+        assert_eq!(
+            reset_in("reset after 45s", 0),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
+            reset_in("retry-after: 120", 0),
+            Some(Duration::from_secs(120))
         );
     }
 
