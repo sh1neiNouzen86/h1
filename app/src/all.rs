@@ -404,44 +404,50 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
         .iter()
         .filter(|p| p["kind"] == "agent")
         .collect();
-    // Productions come in build order, so what one waits for is already placed.
-    let mut depth: HashMap<&str, usize> = HashMap::new();
-    let mut rows: Vec<Vec<&Value>> = Vec::new();
-    for p in &agents {
+    // By index, not name: duplicate or empty names still get their own
+    // place instead of colliding in a name map. Productions come in build
+    // order, so what one waits for is already placed; an after naming a
+    // duplicate resolves to its first bearer, and self-after is ignored.
+    let mut depth: Vec<usize> = Vec::new();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for (i, p) in agents.iter().enumerate() {
         let d = p["after"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|a| a.as_str().and_then(|a| depth.get(a)))
-            .map(|d| d + 1)
+            .filter_map(Value::as_str)
+            .filter_map(|a| agents[..i].iter().position(|q| q["name"] == a))
+            .map(|j| depth[j] + 1)
             .max()
             .unwrap_or(0);
-        depth.insert(p["name"].as_str().unwrap_or_default(), d);
+        depth.push(d);
         rows.resize_with(rows.len().max(d + 1), Vec::new);
-        rows[d].push(p);
+        rows[d].push(i);
     }
     let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut at: HashMap<&str, (f32, f32)> = HashMap::new();
+    let mut at = vec![(0.0, 0.0); agents.len()];
     for (d, row) in rows.iter().enumerate() {
-        for (i, p) in row.iter().enumerate() {
+        for (i, &agent) in row.iter().enumerate() {
             let x = INSET + (i as f32 + (wide - row.len()) as f32 / 2.0) * COLUMN;
-            at.insert(
-                p["name"].as_str().unwrap_or_default(),
-                (x, TITLE + d as f32 * LEVEL),
-            );
+            at[agent] = (x, TITLE + d as f32 * LEVEL);
         }
     }
     let (mut nodes, mut links) = (Vec::new(), Vec::new());
-    for p in &agents {
+    for (i, p) in agents.iter().enumerate() {
         let name = p["name"].as_str().unwrap_or_default();
-        let to = at[name];
+        let to = at[i];
         for after in p["after"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
-            if let Some(&from) = at.get(after) {
+            let from = agents
+                .iter()
+                .position(|q| q["name"] == after)
+                .filter(|&j| j != i)
+                .map(|j| at[j]);
+            if let Some(from) = from {
                 let (a, b) = (
                     (from.0 + NODE.0 / 2.0, from.1 + NODE.1),
                     (to.0 + NODE.0 / 2.0, to.1),
@@ -461,7 +467,7 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
         let units: Vec<&Value> = live
             .list("units")
             .iter()
-            .filter(|u| u["production"] == name)
+            .filter(|u| !name.is_empty() && u["production"] == name)
             .collect();
         let n = |state: &str| units.iter().filter(|u| u["state"] == state).count();
         let small: Vec<String> = ["running", "done", "failed", "waiting", "queued"]
@@ -513,8 +519,8 @@ fn front(live: &Live, terminals: bool, cell: f32) -> Front {
         .iter()
         .map(|p| {
             let (class, label) = live.status(p);
-            let cols = p.used.0.max(34).min(p.cols);
-            let rows = p.used.1.max(4).min(p.rows);
+            let cols = p.used.0.max(34).min(p.cols).max(1);
+            let rows = p.used.1.max(4).min(p.rows).max(1);
             Tile {
                 at: (0.0, 0.0),
                 size: (
