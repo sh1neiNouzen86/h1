@@ -9,7 +9,7 @@ use gpui::{
     size,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,10 +32,13 @@ pub struct Entry {
     pub to_it: bool,
 }
 
+/// One member's newest session file, as last read: length, modified, entries.
+type Cached = HashMap<(String, PathBuf), (u64, SystemTime, Arc<Vec<Entry>>)>;
+
 #[derive(Clone, Default)]
 pub struct Chat {
     pub entries: Arc<Vec<Entry>>,
-    files: HashMap<PathBuf, (u64, SystemTime, Arc<Vec<Entry>>)>,
+    files: Cached,
 }
 
 /// `2026-12-23T10:40:39.614Z` as seconds since 1970.
@@ -159,18 +162,21 @@ impl Chat {
             let Some((path, len, stamp)) = newest(Path::new(dir)) else {
                 continue;
             };
-            let entries = match self.files.get(&path) {
+            let key = (name.to_owned(), path);
+            let entries = match self.files.get(&key) {
                 Some((old_len, old_stamp, entries)) if *old_len == len && *old_stamp == stamp => {
                     entries.clone()
                 }
                 _ => {
                     changed = true;
-                    Arc::new(parse(name, &tail(&path, len).unwrap_or_default()))
+                    Arc::new(parse(name, &tail(&key.1, len).unwrap_or_default()))
                 }
             };
-            files.insert(path, (len, stamp, entries));
+            files.insert(key, (len, stamp, entries));
         }
-        if changed || files.len() != self.files.len() {
+        if changed
+            || files.keys().collect::<HashSet<_>>() != self.files.keys().collect::<HashSet<_>>()
+        {
             let mut all: Vec<Entry> = files
                 .values()
                 .flat_map(|(_, _, e)| e.iter().cloned())
@@ -538,6 +544,24 @@ mod tests {
             .unwrap();
         chat.read(&scope);
         assert_eq!(texts(&chat), ["two"]);
+        let _ = std::fs::remove_dir_all(&scope);
+    }
+
+    #[test]
+    fn a_swapped_member_is_not_missed() {
+        let scope = fixture("swapped-member");
+        let (one, two) = (scope.join("one"), scope.join("two"));
+        session(&one, "first");
+        session(&two, "second");
+        listing(&scope, &[("a", &one), ("c", &two)]);
+        let mut chat = Chat::default();
+        chat.read(&scope);
+        let who: Vec<_> = chat.entries.iter().map(|e| e.who.as_str()).collect();
+        assert_eq!(who, ["a", "c"]);
+        listing(&scope, &[("b", &one), ("c", &two)]);
+        chat.read(&scope);
+        let who: Vec<_> = chat.entries.iter().map(|e| e.who.as_str()).collect();
+        assert_eq!(who, ["b", "c"]);
         let _ = std::fs::remove_dir_all(&scope);
     }
 }
