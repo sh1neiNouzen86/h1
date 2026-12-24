@@ -32,7 +32,7 @@ barracks-1|factory-1|starport-1)
   h1 done
   sleep 30
   ;;
-fusion-1)
+fusion_core-1)
   echo merged > merged
   h1 done
   sleep 30

@@ -24,7 +24,9 @@ if grep -E 'start-(barracks|factory|starport)' order.log; then
   h1 down; exit 1
 fi
 echo 'PASS no builder started while the leads were still reviewing'
-h1 wait --timeout 60
+if ! h1 wait --timeout 60; then
+  cat order.log; h1 status || true; h1 down; exit 1
+fi
 echo '--- final order ---'
 cat order.log
 h1 status || true
