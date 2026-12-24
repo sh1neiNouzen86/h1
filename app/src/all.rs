@@ -66,12 +66,20 @@ impl Look {
     fn from(theme: &Value) -> Look {
         let mut look = Look::default();
         let take = |name: &str, into: &mut u32| {
-            if let Some(c) = theme[name]
-                .as_str()
-                .and_then(|s| s.strip_prefix('#'))
-                .and_then(|s| u32::from_str_radix(s, 16).ok())
-            {
-                *into = c;
+            if let Some(c) = theme[name].as_str().and_then(|s| s.strip_prefix('#')) {
+                // Only #rgb and #rrggbb; an alpha channel or a stray
+                // digit would silently become the wrong colour.
+                let parsed = match c.len() {
+                    3 => u32::from_str_radix(c, 16).ok().map(|v| {
+                        let (r, g, b) = ((v >> 8) & 15, (v >> 4) & 15, v & 15);
+                        ((r * 17) << 16) | ((g * 17) << 8) | (b * 17)
+                    }),
+                    6 => u32::from_str_radix(c, 16).ok(),
+                    _ => None,
+                };
+                if let Some(c) = parsed {
+                    *into = c;
+                }
             }
         };
         take("background", &mut look.background);
@@ -120,17 +128,25 @@ fn records() -> Vec<(String, String, String)> {
     let Some(entries) = home().and_then(|h| std::fs::read_dir(h.join("scopes")).ok()) else {
         return Vec::new();
     };
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let text = std::fs::read_to_string(e.path().join("daemon.json")).ok()?;
+    // Sorted, and one record per scope: read_dir order is arbitrary, and
+    // a stale duplicate would shadow the live daemon for sends.
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    let mut seen = HashSet::new();
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let text = std::fs::read_to_string(dir.join("daemon.json")).ok()?;
             let v: Value = serde_json::from_str(&text).ok()?;
+            let port = u16::try_from(v["port"].as_u64()?)
+                .ok()
+                .filter(|p| *p != 0)?;
             Some((
                 v["scope"].as_str()?.to_owned(),
-                format!("127.0.0.1:{}", v["port"].as_u64()?),
+                format!("127.0.0.1:{port}"),
                 v["token"].as_str()?.to_owned(),
             ))
         })
+        .filter(|(scope, _, _)| seen.insert(scope.clone()))
         .collect()
 }
 
