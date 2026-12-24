@@ -5,7 +5,7 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, logs, scope, sessions, signin};
+use h1::{bunker, daemon, history, logs, outbox, scope, sessions, signin};
 #[cfg(feature = "usage")]
 use h1::{tracker, usage};
 use serde_json::{Value, json};
@@ -212,6 +212,11 @@ enum Cmd {
     },
     /// Versions snapshotted from this scope, newest first
     Log {
+        /// Only this unit, as NAME or NAME/ATTEMPT
+        unit: Option<String>,
+    },
+    /// What happened in this scope, oldest first: saved events and versions
+    History {
         /// Only this unit, as NAME or NAME/ATTEMPT
         unit: Option<String>,
     },
@@ -817,6 +822,20 @@ fn install_nvim(dir: Option<PathBuf>, force: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The unit filter `h1 log` and `h1 history` share: NAME or NAME/ATTEMPT,
+/// no unit keeps everything, attempt 0 keeps every attempt.
+fn unit_filter(unit: Option<&str>) -> Who {
+    match unit {
+        None => Who::new("", 0),
+        Some(unit) => match unit.rsplit_once('/') {
+            Some((name, attempt)) if attempt.parse::<u32>().is_ok() => {
+                Who::new(name, attempt.parse().unwrap())
+            }
+            _ => Who::new(unit, 0),
+        },
+    }
+}
+
 fn version_store(scope: &Path) -> Result<GitVersions, String> {
     let spec = env::Spec::for_scope(scope)?;
     let resolved = env::resolve(env::Request {
@@ -943,15 +962,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             secret_command(command)?;
         }
         Cmd::Log { unit } => {
-            let filter = match unit.as_deref() {
-                None => Who::new("", 0),
-                Some(unit) => match unit.rsplit_once('/') {
-                    Some((name, attempt)) if attempt.parse::<u32>().is_ok() => {
-                        Who::new(name, attempt.parse().unwrap())
-                    }
-                    _ => Who::new(unit, 0),
-                },
-            };
+            let filter = unit_filter(unit.as_deref());
             let versions = version_store(&scope)?.log(&filter)?;
             if versions.is_empty() {
                 println!("no versions yet");
@@ -966,6 +977,25 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     version.why
                 );
             }
+        }
+        Cmd::History { unit } => {
+            // No daemon needed: the saved events on disk and the version
+            // store are both read directly.
+            let filter = unit_filter(unit.as_deref());
+            let versions = version_store(&scope)?.log(&filter)?;
+            let events = outbox::recover(&scope::state_dir(&scope).join("events")).events;
+            let entries = history::merge(&events, &versions, &filter);
+            if entries.is_empty() {
+                println!("no history yet");
+            }
+            for entry in entries {
+                println!(
+                    "{}  {}",
+                    version_time(entry.at_ms.div_euclid(1000)),
+                    entry.text
+                );
+            }
+            println!("get a state back with: h1 restore <ID>  (or h1 fork <ID> <DIR>)");
         }
         Cmd::Diff { a, b } => {
             let diff = version_store(&scope)?.diff(&VersionId(a), &VersionId(b))?;

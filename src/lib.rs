@@ -13,6 +13,7 @@ pub mod engine;
 pub mod env;
 pub mod feed;
 pub mod health;
+pub mod history;
 pub mod hub;
 pub mod init;
 pub mod logs;
