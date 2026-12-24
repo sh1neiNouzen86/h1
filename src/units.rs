@@ -2242,11 +2242,19 @@ impl Units {
     }
 
     /// Quiet once may be the unit; twice running in one house is the house.
-    fn went_quiet(&mut self, plan: &Plan, mux: &mut Mux, i: usize, why: &str, now: Instant) {
+    fn went_quiet(
+        &mut self,
+        plan: &Plan,
+        mux: &mut Mux,
+        i: usize,
+        why: &str,
+        now: Instant,
+        screen: &str,
+    ) {
         let u = &mut self.list[i];
         if u.stalled_in.as_ref() == Some(&u.house) {
             u.stalled_in = None;
-            self.house_down(plan, mux, i, why, now, "");
+            self.house_down(plan, mux, i, why, now, screen);
         } else {
             u.stalled_in = Some(u.house.clone());
             self.lose(plan, mux, i, why, false);
@@ -2417,7 +2425,9 @@ impl Units {
                 }
             }
             Verdict::Kia(why) if why.starts_with("stalled") => {
-                self.went_quiet(plan, mux, i, &why, now)
+                // A limit can show as silence: read its reset off the screen.
+                let screen = format!("{}\n{tail}", trouble.unwrap_or(""));
+                self.went_quiet(plan, mux, i, &why, now, &screen)
             }
             Verdict::Kia(why) => self.lose(plan, mux, i, &why, false),
             Verdict::HouseDown(why) => {

@@ -391,12 +391,22 @@ fn parse_reset_clock(rest: &str, now_local_secs_of_day: u64) -> Option<Duration>
         return None;
     }
     let mut hour: u64 = rest[..hour_digits].parse().ok()?;
-    rest = rest[hour_digits..].strip_prefix(':')?;
-    if rest.len() < 2 || !rest[..2].bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    rest = &rest[hour_digits..];
+    let mut minute = 0;
+    if let Some(after) = rest.strip_prefix(':') {
+        let two = after.get(..2)?;
+        if !two.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        minute = two.parse::<u64>().ok()?;
+        rest = after[2..].trim_start();
+    } else {
+        // "resets 3pm": without minutes, only am or pm makes it a time.
+        rest = rest.trim_start();
+        if !rest.starts_with("am") && !rest.starts_with("pm") {
+            return None;
+        }
     }
-    let minute: u64 = rest[..2].parse().ok()?;
-    rest = rest[2..].trim_start();
     if minute > 59 {
         return None;
     }
@@ -432,6 +442,16 @@ fn parse_reset_clock(rest: &str, now_local_secs_of_day: u64) -> Option<Duration>
 mod reset_in_tests {
     use super::reset_in;
     use std::time::Duration;
+
+    #[test]
+    fn reads_a_clock_time_without_minutes() {
+        let noon = 12 * 3600;
+        assert_eq!(
+            reset_in("session limit · resets 3pm", noon),
+            Some(Duration::from_secs(3 * 3600))
+        );
+        assert_eq!(reset_in("resets 3 files", noon), None);
+    }
 
     #[test]
     fn reads_relative_reset_times() {
