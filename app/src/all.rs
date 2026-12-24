@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas,
-    div, fill, font, point, prelude::*, px, quad, rgb, size,
+    div, fill, font, point, prelude::*, px, quad, relative, rgb, size,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -748,6 +748,12 @@ fn feed_matches(filter: &str, who: &str, words: &str) -> bool {
             .contains(&filter.to_lowercase())
 }
 
+/// The web canvas rule: deep focus keeps every entry, otherwise the
+/// feed keeps only the last 40.
+fn feed_keep(total: usize, deep: bool) -> usize {
+    if deep { total } else { total.min(40) }
+}
+
 /// The web canvas rule: follow new entries only from near the bottom, so
 /// reading back through the feed is not interrupted.
 fn feed_sticks(offset: Pixels, max_offset: Pixels) -> bool {
@@ -781,6 +787,7 @@ pub struct All {
     touched: bool,
     terminals: bool,
     chat: bool,
+    deep: bool,
     list: bool,
     keys: Keys,
     target: Option<Unit>,
@@ -897,6 +904,7 @@ impl All {
             touched: false,
             terminals: true,
             chat: true,
+            deep: false,
             list: false,
             keys: Keys::View,
             target: None,
@@ -1229,7 +1237,9 @@ impl All {
         let stick = before.is_some() && feed_sticks(self.talk.offset().y, self.talk.max_offset().y);
         match self.keys.clone() {
             Keys::View => {
-                if matches!(k.key.as_str(), "f" | "escape") && !k.modifiers.alt {
+                if k.key.as_str() == "escape" && !k.modifiers.alt && self.deep {
+                    self.deep = false;
+                } else if matches!(k.key.as_str(), "f" | "escape") && !k.modifiers.alt {
                     self.touched = false;
                     self.fit();
                 }
@@ -1507,7 +1517,7 @@ impl All {
         }
         said.retain(|(_, who, words, ..)| feed_matches(&self.filter, who, words));
         said.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        let from = said.len().saturating_sub(40);
+        let from = said.len() - feed_keep(said.len(), self.deep);
         let messages = said.split_off(from).into_iter().enumerate().map(
             |(i, (_, who, words, tool, to_it, scope))| {
                 let run = scope.rsplit('/').next().unwrap_or_default().to_owned();
@@ -1548,10 +1558,15 @@ impl All {
         };
         div()
             .absolute()
-            .right(px(14.0))
-            .top(px(14.0))
-            .bottom(px(14.0))
-            .w(px(CHAT))
+            .when(self.deep, |d| {
+                d.left(relative(0.08))
+                    .right(relative(0.08))
+                    .top(px(30.0))
+                    .bottom(px(30.0))
+            })
+            .when(!self.deep, |d| {
+                d.right(px(14.0)).top(px(14.0)).bottom(px(14.0)).w(px(CHAT))
+            })
             .p(px(10.0))
             .flex()
             .flex_col()
@@ -1561,7 +1576,25 @@ impl All {
             .border_1()
             .border_color(rgb(look.line()))
             .occlude()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Live"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Live"),
+                    )
+                    .child(self.button("deep", "Deep focus").on_click(cx.listener(
+                        |v, _, window, cx| {
+                            v.focus.focus(window, cx);
+                            v.deep = !v.deep;
+                            cx.notify();
+                        },
+                    ))),
+            )
             .child(
                 div()
                     .id("filter")
@@ -2015,8 +2048,8 @@ impl Render for All {
 #[cfg(test)]
 mod tests {
     use super::{
-        Live, cells, clip, feed_changed, feed_matches, feed_sticks, front, key_bytes, pack, px,
-        shelve, short,
+        Live, cells, clip, feed_changed, feed_keep, feed_matches, feed_sticks, front, key_bytes,
+        pack, px, shelve, short,
     };
     use crate::daemon::Pane;
     use serde_json::json;
@@ -2055,6 +2088,17 @@ mod tests {
         assert!(feed_matches("a hello", "Ada", "hello"));
         assert!(!feed_matches("bob", "Ada", "hello"));
         assert!(!feed_matches("ada bob", "Ada", "hello"));
+    }
+
+    #[test]
+    fn feed_keep_is_all_when_deep_and_last_forty_otherwise() {
+        assert_eq!(feed_keep(0, false), 0);
+        assert_eq!(feed_keep(39, false), 39);
+        assert_eq!(feed_keep(40, false), 40);
+        assert_eq!(feed_keep(41, false), 40);
+        assert_eq!(feed_keep(0, true), 0);
+        assert_eq!(feed_keep(41, true), 41);
+        assert_eq!(feed_keep(1000, true), 1000);
     }
 
     #[test]
