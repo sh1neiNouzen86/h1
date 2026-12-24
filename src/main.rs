@@ -1283,13 +1283,20 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             None => println!("nothing is running in {}", scope.display()),
         },
         Cmd::Trust { what } => {
+            if what != "status" && std::env::var_os("H1_UNIT").is_some() {
+                return Err("trust is for the owner to change, not a unit".into());
+            }
             let env = h1::env::Vars::new();
             let lines = match what.as_str() {
                 "on" => h1::trust::turn_on(&env, &scope)?,
                 "off" => h1::trust::turn_off(&env)?,
                 _ => vec![format!(
                     "trust is {} ({})",
-                    if h1::trust::enabled(&env) { "on" } else { "off" },
+                    if h1::trust::enabled(&env) {
+                        "on"
+                    } else {
+                        "off"
+                    },
                     h1::trust::config_path(&env).display()
                 )],
             };

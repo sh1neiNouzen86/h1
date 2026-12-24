@@ -63,6 +63,20 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
 
 Inside a unit, `h1 done` reports the objective complete.
 
+## Folder trust
+
+Agent programs ask before they work in a folder they do not know, which
+holds up a unit nobody is watching. `h1 trust on` stops that: before each
+unit starts, H1 marks folders trusted in the settings of Claude Code, Codex,
+pi and agy. It is off until you turn it on.
+
+Know what it trusts: the unit's folder and repository, your home folder and
+`/`, and in pi every folder. That includes your own sessions outside H1, so a
+repository you clone can run its own hooks and settings without asking. Tool,
+delete and publish prompts are unchanged. `h1 trust off` puts back what was
+there; each settings file is also copied once before its first change. A
+unit cannot turn it on or off.
+
 ## The battle plan
 
     battleplan 1

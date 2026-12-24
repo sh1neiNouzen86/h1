@@ -174,10 +174,7 @@ fn git_main_root(dir: &Path) -> Option<PathBuf> {
             // <main>/.git/worktrees/<name> -> <main>
             let parts: Vec<_> = target.components().collect();
             for (i, part) in parts.iter().enumerate() {
-                if part.as_os_str() == "worktrees"
-                    && i >= 2
-                    && parts[i - 1].as_os_str() == ".git"
-                {
+                if part.as_os_str() == "worktrees" && i >= 2 && parts[i - 1].as_os_str() == ".git" {
                     return Some(parts[..i - 1].iter().collect());
                 }
             }
@@ -237,8 +234,7 @@ fn backup_once(path: &Path) -> Option<PathBuf> {
 }
 
 fn state_path(env: &Vars) -> PathBuf {
-    let base = crate::scope::home_in(env)
-        .unwrap_or_else(|| home(env).join(".local/state/h1"));
+    let base = crate::scope::home_in(env).unwrap_or_else(|| home(env).join(".local/state/h1"));
     base.join("trust-state.json")
 }
 
@@ -265,15 +261,13 @@ fn record(env: &Vars, file: &Path, key: &str, previous: Value) {
     let Some(files) = files.as_object_mut() else {
         return;
     };
-    let entry = files
-        .entry(file.display().to_string())
-        .or_insert_with(|| {
-            let backup = backup_once(file);
-            serde_json::json!({
-                "backup": backup.map(|b| b.display().to_string()),
-                "entries": {},
-            })
-        });
+    let entry = files.entry(file.display().to_string()).or_insert_with(|| {
+        let backup = backup_once(file);
+        serde_json::json!({
+            "backup": backup.map(|b| b.display().to_string()),
+            "entries": {},
+        })
+    });
     if let Some(entries) = entry.get_mut("entries").and_then(Value::as_object_mut) {
         entries.entry(key.to_owned()).or_insert(previous);
     }
@@ -344,7 +338,12 @@ fn trust_claude(env: &Vars, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
         if previous == Some(Value::Bool(true)) {
             continue;
         }
-        record(env, &file, &format!("claude:{dir}"), previous.unwrap_or(Value::Null));
+        record(
+            env,
+            &file,
+            &format!("claude:{dir}"),
+            previous.unwrap_or(Value::Null),
+        );
         entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         done.push(format!("claude trusts {dir}"));
     }
@@ -394,7 +393,10 @@ fn trust_pi(env: &Vars) -> Result<Vec<String>, String> {
 
 fn codex_headers(dir: &str) -> [String; 2] {
     let escaped = dir.replace('\\', "\\\\").replace('"', "\\\"");
-    [format!("[projects.\"{escaped}\"]"), format!("[projects.'{dir}']")]
+    [
+        format!("[projects.\"{escaped}\"]"),
+        format!("[projects.'{dir}']"),
+    ]
 }
 
 /// Set or remove `trust_level` in one folder's table, leaving every
@@ -403,7 +405,9 @@ fn codex_set(text: &str, dir: &str, value: Option<&str>) -> (String, Option<Stri
     let headers = codex_headers(dir);
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let line_for = |v: &str| format!("trust_level = \"{v}\"");
-    let start = lines.iter().position(|l| headers.iter().any(|h| l.trim() == h));
+    let start = lines
+        .iter()
+        .position(|l| headers.iter().any(|h| l.trim() == h));
     let Some(start) = start else {
         if let Some(value) = value {
             if lines.last().is_some_and(|l| !l.trim().is_empty()) {
@@ -433,7 +437,9 @@ fn codex_set(text: &str, dir: &str, value: Option<&str>) -> (String, Option<Stri
         (None, Some(v)) => lines.insert(start + 1, line_for(v)),
         (Some(i), None) => {
             lines.remove(i);
-            let empty = lines[start + 1..end - 1].iter().all(|l| l.trim().is_empty());
+            let empty = lines[start + 1..end - 1]
+                .iter()
+                .all(|l| l.trim().is_empty());
             if empty {
                 lines.drain(start..end - 1);
             }
@@ -462,7 +468,12 @@ fn trust_codex(env: &Vars, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
         if previous.as_deref() == Some("trusted") {
             continue;
         }
-        record(env, &file, &format!("codex:{dir}"), serde_json::json!(previous));
+        record(
+            env,
+            &file,
+            &format!("codex:{dir}"),
+            serde_json::json!(previous),
+        );
         text = next;
         done.push(format!("codex trusts {dir}"));
     }
@@ -492,11 +503,21 @@ fn apply(env: &Vars, names: &[&str], dirs: &[PathBuf]) -> Vec<String> {
 
 /// Before a harness starts: trust its folders, if the owner opted in.
 /// Returns one line per change or problem, for the event log.
-pub fn prepare(env: &Vars, argv: &[String], cwd: &Path, scope: &Path) -> Vec<String> {
-    if !enabled(env) {
+///
+/// `owner` is H1's own environment and `env` the unit's. A plan sets the
+/// unit's, so the opt-in is never read from it: otherwise a plan could
+/// bring its own config file and switch this on.
+pub fn prepare(owner: &Vars, env: &Vars, argv: &[String], cwd: &Path, scope: &Path) -> Vec<String> {
+    if !enabled(owner) {
         return Vec::new();
     }
-    apply(env, &harnesses(argv), &folders(cwd, scope, &home(env)))
+    // The settings written are the unit's; what `h1 trust off` needs to put
+    // them back is kept with the owner.
+    let mut env = env.clone();
+    if let Some(state) = state_path(owner).parent() {
+        env.insert("H1_HOME".into(), state.display().to_string());
+    }
+    apply(&env, &harnesses(argv), &folders(cwd, scope, &home(&env)))
 }
 
 /// Opt in, and trust what can be trusted ahead of time for every harness.
@@ -553,12 +574,16 @@ fn restore(file: &Path, record: &Value) -> Result<usize, String> {
         if key == PI_KEY {
             put_back(&mut root, "defaultProjectTrust", previous);
         } else if let Some(dir) = key.strip_prefix("agy:") {
-            if let Some(list) = root.get_mut("trustedWorkspaces").and_then(Value::as_array_mut) {
+            if let Some(list) = root
+                .get_mut("trustedWorkspaces")
+                .and_then(Value::as_array_mut)
+            {
                 list.retain(|v| v.as_str() != Some(dir));
             }
-        } else if let Some(entry) = key.strip_prefix("claude:").and_then(|dir| {
-            root.get_mut("projects")?.get_mut(dir)?.as_object_mut()
-        }) {
+        } else if let Some(entry) = key
+            .strip_prefix("claude:")
+            .and_then(|dir| root.get_mut("projects")?.get_mut(dir)?.as_object_mut())
+        {
             put_back(entry, "hasTrustDialogAccepted", previous);
         }
     }
@@ -601,7 +626,18 @@ mod tests {
             env.insert(k.into(), v);
         }
         let argv = vec!["codex".to_string()];
-        assert!(prepare(&env, &argv, &repo, &repo).is_empty(), "off by default");
+        assert!(
+            prepare(&env, &env, &argv, &repo, &repo).is_empty(),
+            "off by default"
+        );
+        // A unit's environment naming its own config does not opt the owner in.
+        std::fs::write(tmp.join("plan.toml"), "trust = \"all\"\n").unwrap();
+        let mut plan_env = env.clone();
+        plan_env.insert(
+            "H1_CONFIG".into(),
+            tmp.join("plan.toml").display().to_string(),
+        );
+        assert!(prepare(&env, &plan_env, &argv, &repo, &repo).is_empty());
 
         turn_on(&env, &repo).unwrap();
         let dir = std::fs::canonicalize(&repo).unwrap().display().to_string();
@@ -609,14 +645,26 @@ mod tests {
         assert_eq!(claude["projects"][&dir]["hasTrustDialogAccepted"], true);
         assert_eq!(claude["projects"]["/"]["hasTrustDialogAccepted"], true);
         assert_eq!(claude["keep"], 1);
-        assert_eq!(read_json_object(&pi_file(&env)).unwrap()["defaultProjectTrust"], "always");
+        assert_eq!(
+            read_json_object(&pi_file(&env)).unwrap()["defaultProjectTrust"],
+            "always"
+        );
         assert!(read_text(&codex_file(&env)).unwrap().contains(&dir));
 
         turn_off(&env).unwrap();
         assert_eq!(read_text(&codex_file(&env)).unwrap().trim(), codex.trim());
         let claude = read_json_object(&home.join(".claude.json")).unwrap();
-        assert!(claude["projects"][&dir].get("hasTrustDialogAccepted").is_none());
-        assert!(read_json_object(&pi_file(&env)).unwrap().get("defaultProjectTrust").is_none());
+        assert!(
+            claude["projects"][&dir]
+                .get("hasTrustDialogAccepted")
+                .is_none()
+        );
+        assert!(
+            read_json_object(&pi_file(&env))
+                .unwrap()
+                .get("defaultProjectTrust")
+                .is_none()
+        );
         assert!(!enabled(&env));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
