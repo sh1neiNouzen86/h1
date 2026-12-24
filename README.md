@@ -111,6 +111,15 @@ unit cannot turn it on or off.
       stall = "10m" budget = 60000 respawn = 20   # default 20 with done, else 2
     }
 
+When `fail` text blames the provider, the house rests. If the screen names
+when the limit resets ("resets in 2h 10m", "try again in 35 minutes",
+"retry after 90s", "resets 11:30am", "resets at 14:00"), it rests until
+that time plus a minute, at most 2 hours, and the try counts against
+neither the unit's `respawn` allowance nor the house-failure limit: a
+limit is nobody's failure. Otherwise it rests `cooldown`, doubled for
+each failure in a row of that house, at most 1 hour. A unit that wins in
+the house, or runs well for 5 minutes, ends the row.
+
 The brief is passed as the last argument of the house's command, followed by the
 unit's post, the done condition and the tools found on this host.
 
@@ -332,7 +341,7 @@ It builds on its own, so the runtime needs no desktop libraries.
 | done check passes | stopped, counted done |
 | process left, or killed | KIA, replaced (up to `respawn`) |
 | screen says nothing new for `stall` | KIA, replaced. Spinners and clocks do not count |
-| died on start, or `fail` text on a still screen | the house rests, next house in the ladder |
+| died on start, or `fail` text on a still screen | the house rests (until a named reset time plus a minute, at most 2 hours; else `cooldown` doubled per failure in a row, at most 1 hour), next house in the ladder. A named limit does not count toward `respawn` |
 | a pi reply fails | asked again twice, then the house rests |
 | half of `budget` | pi compacts and is told its objective and progress again; other programs get the house's `compact` command typed |
 | all of `budget` | KIA, replaced |
