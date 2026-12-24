@@ -161,6 +161,21 @@ fn short(text: &str, most: usize) -> String {
     cut
 }
 
+/// Cut to `most` display cells with no mark: a wide character that
+/// would straddle the edge is left out whole.
+fn clip(text: &str, most: usize) -> String {
+    let mut cut = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if used + cell(c) > most {
+            break;
+        }
+        used += cell(c);
+        cut.push(c);
+    }
+    cut
+}
+
 /// Bytes a key press sends to a terminal: named and function keys as
 /// their xterm sequences with the modifier parameter, Alt as an ESC
 /// prefix, Ctrl+letter as its control code, anything else as typed.
@@ -1787,7 +1802,14 @@ fn paint(
 }
 
 /// A terminal's words, or a bar for each when they are too small to read.
-fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z: f32, cell: f32) {
+fn terminal(
+    window: &mut Window,
+    cx: &mut App,
+    tile: &Tile,
+    at: Point<Pixels>,
+    z: f32,
+    cell_w: f32,
+) {
     let (left, top) = x_y(at);
     let (size_px, row_high) = (TEXT_SIZE * z, ROW * z);
     if row_high < 1.4 {
@@ -1804,22 +1826,27 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
                 if col >= tile.cols {
                     break;
                 }
-                let lead = run.text.chars().take_while(|c| c.is_whitespace()).count();
+                let lead: usize = run
+                    .text
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .map(cell)
+                    .sum();
                 let body = run.text.trim();
                 if !body.is_empty() && col + lead < tile.cols {
-                    let wide = body.chars().count().min(tile.cols - col - lead);
+                    let wide = cells(body).min(tile.cols - col - lead);
                     window.paint_quad(fill(
                         Bounds::new(
                             point(
-                                px(left + (col + lead) as f32 * cell * z),
+                                px(left + (col + lead) as f32 * cell_w * z),
                                 px(y + row_high * 0.25),
                             ),
-                            size(px(wide as f32 * cell * z), px(row_high * 0.5)),
+                            size(px(wide as f32 * cell_w * z), px(row_high * 0.5)),
                         ),
                         rgb(run.fg.unwrap_or(0x6f6f6f)),
                     ));
                 }
-                col += run.text.chars().count();
+                col += cells(&run.text);
             }
             continue;
         }
@@ -1831,11 +1858,12 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
                 break;
             }
             // A run straddling the tile edge is cut there, not painted whole.
-            let piece: String = run.text.chars().take(tile.cols - col).collect();
+            let piece = clip(&run.text, tile.cols - col);
             if piece.is_empty() {
-                continue;
+                break;
             }
-            col += piece.chars().count();
+            let cut = piece.len() < run.text.len();
+            col += cells(&piece);
             text.push_str(&piece);
             styled.push(gpui::TextRun {
                 len: piece.len(),
@@ -1849,6 +1877,9 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
                 underline: None,
                 strikethrough: None,
             });
+            if cut {
+                break;
+            }
         }
         line(
             window,
@@ -1857,7 +1888,7 @@ fn terminal(window: &mut Window, cx: &mut App, tile: &Tile, at: Point<Pixels>, z
             text,
             size_px,
             styled,
-            Some(cell * z),
+            Some(cell_w * z),
         );
     }
 }
@@ -1898,12 +1929,19 @@ impl Render for All {
 
 #[cfg(test)]
 mod tests {
-    use super::{Live, cells, front, key_bytes, pack, shelve, short};
+    use super::{Live, cells, clip, front, key_bytes, pack, shelve, short};
     use crate::daemon::Pane;
     use serde_json::json;
     use std::sync::Arc;
 
-    fn pane(id: u64, name: &str, exit: Option<i64>, cols: usize, rows: usize, used: (usize, usize)) -> Pane {
+    fn pane(
+        id: u64,
+        name: &str,
+        exit: Option<i64>,
+        cols: usize,
+        rows: usize,
+        used: (usize, usize),
+    ) -> Pane {
         Pane {
             id,
             name: name.to_owned(),
@@ -1990,10 +2028,16 @@ mod tests {
         let titles: Vec<&str> = made.nodes.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles, ["alpha", "beta", "beta", "gamma"]);
         let places: Vec<(f32, f32)> = made.nodes.iter().map(|n| n.at).collect();
-        assert_eq!(places, [(16.0, 62.0), (141.0, 212.0), (141.0, 362.0), (266.0, 62.0)]);
+        assert_eq!(
+            places,
+            [(16.0, 62.0), (141.0, 212.0), (141.0, 362.0), (266.0, 62.0)]
+        );
         let small: Vec<&str> = made.nodes.iter().map(|n| n.small.as_str()).collect();
         assert_eq!(small, ["1 running", "1 done", "1 done", "not started"]);
-        assert_eq!(made.nodes[0].chips, [("a1".to_owned(), "running".to_owned())]);
+        assert_eq!(
+            made.nodes[0].chips,
+            [("a1".to_owned(), "running".to_owned())]
+        );
         assert_eq!(made.links.len(), 9);
         assert_eq!(made.links.iter().filter(|link| link.2).count(), 3);
         assert_eq!(made.tiles.len(), 1);
@@ -2040,6 +2084,19 @@ mod tests {
         assert_eq!(short("中文", 2), "…");
         assert_eq!(short("ab", 0), "");
         assert_eq!(short("中文", 4), "中文");
+    }
+
+    #[test]
+    fn clip_cuts_by_cells_without_splitting_a_wide_character() {
+        assert_eq!(clip("abcdef", 3), "abc");
+        assert_eq!(clip("中文a", 3), "中");
+        assert_eq!(clip("中文", 4), "中文");
+        let accented = format!("e{}x", char::from_u32(0x301).unwrap());
+        assert_eq!(
+            clip(&accented, 1),
+            format!("e{}", char::from_u32(0x301).unwrap())
+        );
+        assert_eq!(clip("ab", 0), "");
     }
 
     #[test]
