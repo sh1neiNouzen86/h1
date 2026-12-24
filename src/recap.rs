@@ -1,0 +1,400 @@
+//! A recap a planner can use, made from H1's own records: the saved
+//! events say how each unit ended, the version store says what it
+//! changed. No daemon and no agent-written report is needed.
+//!
+//! Event kinds (written in units.rs and daemon.rs): `done` is a win,
+//! `failed` is giving up (or a failed dependency), `kia` is one attempt
+//! lost with a replacement coming, `owner` is waiting on the owner, and
+//! `unknown` is an action whose outcome the daemon could not confirm.
+
+use crate::bus::Event;
+use crate::versions::{Version, Who};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Done,
+    Failed,
+    Going,
+    Unknown,
+}
+
+impl Ending {
+    fn label(self) -> &'static str {
+        match self {
+            Ending::Done => "done",
+            Ending::Failed => "failed",
+            Ending::Going => "still going",
+            Ending::Unknown => "unknown",
+        }
+    }
+}
+
+struct Unit {
+    name: String,
+    first_ms: i64,
+    ending: Ending,
+    reason: String,
+    attempts: u32,
+    files: BTreeSet<String>,
+    more_files: bool,
+    last_version: Option<String>,
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Files a version changed, as recorded in its `why`: the store appends
+/// `: file, file +N more` (first few names only) when a parent exists.
+fn files_in_why(why: &str) -> (Vec<String>, bool) {
+    let (why, more) = match why.rsplit_once(" +") {
+        Some((head, tail)) if tail.ends_with(" more") => (head, true),
+        _ => (why, false),
+    };
+    let Some((_, tail)) = why.rsplit_once(": ") else {
+        return (Vec::new(), more);
+    };
+    let files: Vec<String> = tail
+        .split(", ")
+        .map(str::trim)
+        .filter(|name| {
+            !name.is_empty()
+                && !name.contains(char::is_whitespace)
+                && (name.contains('/') || name.contains('.'))
+        })
+        .map(str::to_owned)
+        .collect();
+    if files.is_empty() {
+        (files, false)
+    } else {
+        (files, more)
+    }
+}
+
+/// `gave up after N tries`, as written into the `failed` event detail.
+fn tries_in(detail: &str) -> u32 {
+    let words: Vec<&str> = detail.split_whitespace().collect();
+    words
+        .windows(2)
+        .find(|pair| pair[1] == "tries")
+        .and_then(|pair| pair[0].parse().ok())
+        .unwrap_or(0)
+}
+
+/// Summarise events and versions as Markdown: one section per unit, then
+/// a `Not finished` section listing every unit that did not end done,
+/// with its reason, ready to paste into a new plan's briefs. `filter`
+/// works as it does for `h1 history`: an empty unit keeps everything.
+/// Deterministic: same records, same text.
+pub fn recap(events: &[Event], versions: &[Version], filter: &Who) -> String {
+    let wanted = |unit: &str| filter.unit.is_empty() || filter.unit == unit;
+    let mut units: BTreeMap<String, Unit> = BTreeMap::new();
+    let unit = |units: &mut BTreeMap<String, Unit>, name: &str, at_ms: i64| {
+        let entry = units.entry(name.to_owned()).or_insert_with(|| Unit {
+            name: name.to_owned(),
+            first_ms: at_ms,
+            ending: Ending::Unknown,
+            reason: "no events recorded".into(),
+            attempts: 0,
+            files: BTreeSet::new(),
+            more_files: false,
+            last_version: None,
+        });
+        entry.first_ms = entry.first_ms.min(at_ms);
+    };
+    // Only a unit's own life, or a version from one of its attempts, makes
+    // it a unit: houses, services and the search index name panes too.
+    for event in events {
+        let lifecycle = matches!(
+            event.kind.as_str(),
+            "spawned" | "done" | "failed" | "kia" | "owner" | "unknown"
+        );
+        if lifecycle && !event.pane.is_empty() && wanted(&event.pane) {
+            unit(
+                &mut units,
+                &event.pane,
+                i64::try_from(event.at_ms).unwrap_or(i64::MAX),
+            );
+        }
+    }
+    for version in versions {
+        if version.who.attempt > 0 && wanted(&version.who.unit) {
+            unit(
+                &mut units,
+                &version.who.unit,
+                version.time.saturating_mul(1000),
+            );
+        }
+    }
+
+    // How each unit ended: walk its events in order, so a rerun after a
+    // terminal event (a later kia/owner) is still going, not done.
+    let mut ordered: Vec<&Event> = events.iter().collect();
+    ordered.sort_by_key(|event| event.seq);
+    for event in ordered {
+        let Some(unit) = units.get_mut(&event.pane) else {
+            continue;
+        };
+        let detail = one_line(&event.detail);
+        match event.kind.as_str() {
+            "done" => {
+                unit.ending = Ending::Done;
+                unit.reason = if detail.is_empty() {
+                    "objective met".into()
+                } else {
+                    detail
+                };
+            }
+            "failed" => {
+                unit.ending = Ending::Failed;
+                unit.attempts = unit.attempts.max(tries_in(&detail));
+                unit.reason = if detail.is_empty() {
+                    "gave up".into()
+                } else {
+                    detail
+                };
+            }
+            "kia" => {
+                unit.ending = Ending::Going;
+                unit.attempts += 1;
+                unit.reason = format!("lost an attempt: {detail}; waiting to retry");
+            }
+            "owner" => {
+                unit.ending = Ending::Going;
+                unit.reason = if detail.is_empty() {
+                    "waiting on the owner".into()
+                } else {
+                    detail
+                };
+            }
+            "unknown" => {
+                unit.ending = Ending::Unknown;
+                unit.reason = if detail.is_empty() {
+                    "outcome not confirmed".into()
+                } else {
+                    detail
+                };
+            }
+            "tokens" | "version" | "indexed" => {}
+            kind => {
+                if unit.ending == Ending::Unknown {
+                    unit.ending = Ending::Going;
+                    unit.reason = if detail.is_empty() {
+                        format!("last record: {kind}")
+                    } else {
+                        format!("last record: {kind} {detail}")
+                    };
+                }
+            }
+        }
+    }
+
+    // Attempts, changed files and the last version, from the store. The
+    // last version is the one no other version of this unit builds on.
+    for (name, unit) in units.iter_mut() {
+        let mine: Vec<&Version> = versions.iter().filter(|v| &v.who.unit == name).collect();
+        let parents: HashSet<&str> = mine
+            .iter()
+            .filter_map(|v| v.parent.as_ref().map(|p| p.0.as_str()))
+            .collect();
+        for version in &mine {
+            unit.attempts = unit.attempts.max(version.who.attempt);
+            if version.parent.is_some() {
+                let (files, more) = files_in_why(&version.why);
+                unit.files.extend(files);
+                unit.more_files |= more;
+            }
+        }
+        unit.last_version = mine
+            .iter()
+            .filter(|v| !parents.contains(v.id.0.as_str()))
+            .max_by(|a, b| (a.time, &a.id.0).cmp(&(b.time, &b.id.0)))
+            .map(|v| v.id.to_string());
+        unit.attempts = unit.attempts.max(1);
+    }
+
+    let mut units: Vec<Unit> = units.into_values().collect();
+    units.sort_by(|a, b| (a.first_ms, &a.name).cmp(&(b.first_ms, &b.name)));
+
+    let mut lines: Vec<String> = vec!["# Recap".into(), String::new()];
+    if units.is_empty() {
+        lines.push("No units recorded.".into());
+        lines.push(String::new());
+    }
+    for unit in &units {
+        lines.push(format!("## {}", unit.name));
+        lines.push(String::new());
+        lines.push(format!(
+            "- Ending: {} — {}",
+            unit.ending.label(),
+            unit.reason
+        ));
+        lines.push(format!("- Attempts: {}", unit.attempts));
+        if unit.files.is_empty() {
+            lines.push("- Files changed: none recorded".into());
+        } else {
+            let files: Vec<String> = unit.files.iter().map(|f| format!("`{f}`")).collect();
+            let more = if unit.more_files { " (and more)" } else { "" };
+            lines.push(format!("- Files changed: {}{more}", files.join(", ")));
+        }
+        match &unit.last_version {
+            Some(id) => lines.push(format!("- Last version: `{id}`")),
+            None => lines.push("- Last version: none".into()),
+        }
+        lines.push(String::new());
+    }
+    lines.push("## Not finished".into());
+    lines.push(String::new());
+    let unfinished: Vec<&Unit> = units.iter().filter(|u| u.ending != Ending::Done).collect();
+    if unfinished.is_empty() {
+        lines.push("Every unit finished done.".into());
+    }
+    for unit in unfinished {
+        let version = unit.last_version.as_deref().unwrap_or("none");
+        lines.push(format!(
+            "- {}: {} — {} (attempts: {}; last version: `{version}`)",
+            unit.name,
+            unit.ending.label(),
+            unit.reason,
+            unit.attempts
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_panes_are_not_units() {
+        let at = |seq, kind: &str, pane: &str| Event {
+            seq,
+            at_ms: seq * 1000,
+            kind: kind.into(),
+            pane: pane.into(),
+            detail: String::new(),
+        };
+        let events = [
+            at(1, "spawned", "u"),
+            at(2, "done", "u"),
+            at(3, "indexed", "u.1@abc"),
+            at(4, "house", "muse"),
+        ];
+        let text = recap(&events, &[], &Who::new("", 0));
+        assert!(text.contains("## u\n"), "{text}");
+        assert!(!text.contains("muse") && !text.contains("u.1"), "{text}");
+        assert!(text.contains("Every unit finished done."), "{text}");
+    }
+    use crate::versions::VersionId;
+
+    fn event(seq: u64, kind: &str, pane: &str, detail: &str) -> Event {
+        Event {
+            seq,
+            at_ms: seq * 1000,
+            kind: kind.into(),
+            pane: pane.into(),
+            detail: detail.into(),
+        }
+    }
+
+    fn version(id: &str, parent: Option<&str>, unit: &str, attempt: u32, why: &str) -> Version {
+        Version {
+            id: VersionId(id.into()),
+            parent: parent.map(|p| VersionId(p.into())),
+            who: Who::new(unit, attempt),
+            why: why.into(),
+            time: id.len() as i64,
+        }
+    }
+
+    #[test]
+    fn done_unit() {
+        let events = [event(1, "done", "alpha", "objective met")];
+        let versions = [
+            version("v1", None, "alpha", 1, "start"),
+            version("v22", Some("v1"), "alpha", 1, "end: src/a.rs, README.md"),
+        ];
+        let text = recap(&events, &versions, &Who::new("", 0));
+        assert!(text.contains("## alpha"), "{text}");
+        assert!(text.contains("- Ending: done — objective met"), "{text}");
+        assert!(text.contains("- Attempts: 1"), "{text}");
+        assert!(
+            text.contains("- Files changed: `README.md`, `src/a.rs`"),
+            "{text}"
+        );
+        assert!(text.contains("- Last version: `v22`"), "{text}");
+        assert!(text.contains("Every unit finished done."), "{text}");
+    }
+
+    #[test]
+    fn failed_unit_is_not_finished() {
+        let events = [
+            event(1, "kia", "beta", "stalled"),
+            event(2, "failed", "beta", "stalled; gave up after 3 tries"),
+        ];
+        let text = recap(&events, &[], &Who::new("", 0));
+        assert!(
+            text.contains("- Ending: failed — stalled; gave up after 3 tries"),
+            "{text}"
+        );
+        assert!(text.contains("- Attempts: 3"), "{text}");
+        assert!(
+            text.contains("- beta: failed — stalled; gave up after 3 tries"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn retried_then_done() {
+        let events = [
+            event(1, "kia", "gamma", "house down"),
+            event(2, "done", "gamma", "objective met"),
+        ];
+        let versions = [
+            version("v1", None, "gamma", 1, "start"),
+            version("v22", Some("v1"), "gamma", 2, "start"),
+            version("v333", Some("v22"), "gamma", 2, "end: src/b.rs +4 more"),
+        ];
+        let text = recap(&events, &versions, &Who::new("", 0));
+        assert!(text.contains("- Ending: done"), "{text}");
+        assert!(text.contains("- Attempts: 2"), "{text}");
+        assert!(
+            text.contains("- Files changed: `src/b.rs` (and more)"),
+            "{text}"
+        );
+        assert!(text.contains("- Last version: `v333`"), "{text}");
+    }
+
+    #[test]
+    fn unfinished_units_are_listed_with_reasons() {
+        let events = [
+            event(1, "kia", "delta", "stalled"),
+            event(2, "owner", "epsilon", "waiting on the owner: approve"),
+        ];
+        let versions = [version("v1", None, "zeta", 1, "start")];
+        let text = recap(&events, &versions, &Who::new("", 0));
+        assert!(
+            text.contains("- delta: still going — lost an attempt: stalled"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- epsilon: still going — waiting on the owner: approve"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- zeta: unknown — no events recorded"),
+            "{text}"
+        );
+        // Same records in another order, same text.
+        let shuffled = [events[1].clone(), events[0].clone()];
+        assert_eq!(text, recap(&shuffled, &versions, &Who::new("", 0)));
+        // A unit filter keeps only that unit.
+        let only = recap(&events, &versions, &Who::new("delta", 0));
+        assert!(
+            only.contains("## delta") && !only.contains("epsilon"),
+            "{only}"
+        );
+    }
+}

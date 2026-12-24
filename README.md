@@ -37,8 +37,10 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 canvas                  # every terminal on one free canvas: see below
     h1 down                    # stop everything in this scope
     h1 log [UNIT]              # versions snapshotted from this scope
+    h1 history [UNIT]          # what happened, oldest first: events and versions
+    h1 recap [UNIT]            # Markdown recap per unit, for the next plan
     h1 diff A B                # what changed between two versions
-    h1 restore ID [-- PATH...]  # bring paths back from a version
+    h1 restore ID [--exact | -- PATH...]  # bring paths back from a version
     h1 fork ID DIR | forks     # write a version out as an alternative
 
     h1 secret init             # make the store; gpg asks you for a passphrase
@@ -371,7 +373,10 @@ versions. pi units keep that and their brief in the system prompt.
 H1 snapshots the scope into a private git repository in its state folder,
 separate from any repository of yours. A version is taken when a pi unit
 finishes a turn, and again when a unit ends, done or lost. If nothing
-changed since the last version, no commit is made. Snapshots run on one
+changed since the last version, no commit is made, but the action is
+still linked to the version holding that state: its event reads
+`<id> <why> (in this version)` and is not indexed again. An unchanged
+`start` or `end` snapshot stays silent. Snapshots run on one
 writer thread, never on the daemon's loop, and `h1 down` waits for the
 queue to drain. A file holding a known secret value is left out.
 
@@ -381,8 +386,33 @@ secret values masked. A replacement unit's brief carries what its
 predecessor changed, as a diff capped at 4000 characters.
 
 `h1 log [UNIT]` lists versions newest first, `h1 diff A B` shows what
-changed between two, `h1 restore` brings paths back, and `h1 fork` writes
-a version into a new folder as an alternative (`h1 forks` lists them).
+changed between two, and `h1 fork` writes a version into a new folder
+as an alternative (`h1 forks` lists them). `h1 restore ID` brings the
+whole scope back and leaves newer files in place, listing them;
+`h1 restore ID --exact` also removes the files added since that
+version that the printed "before restore" version holds, printing each
+one, so restoring that version brings them back. `--exact` cannot be
+combined with named paths (`h1 restore ID -- PATH...`).
+
+### History
+
+`h1 history [UNIT]` rebuilds what happened from H1's own records, with no
+daemon running: one timeline, oldest first, merging the saved events with
+the version store. Each version appears once, with its id and what changed,
+even after its event has aged out of the saved events (only the last 4096
+are kept); token counts are skipped. `UNIT` filters as it does for `h1 log`
+(`NAME` or `NAME/ATTEMPT`). The last line says how to get a state back:
+`h1 restore <ID>`, or `h1 fork <ID> <DIR>`.
+
+### Recap
+
+`h1 recap [UNIT]` makes the same records into a Markdown recap a planner
+can use, with no daemon running and no agent report needed: one section
+per unit with how it ended (done, failed, still going, or unknown) and
+the reason, how many attempts it took, the files its versions changed,
+and its last version id. A final "Not finished" section lists every unit
+that did not end done, with the reason, ready to paste into a new plan's
+briefs. The same records always give the same text.
 
 ## Secrets
 

@@ -443,8 +443,15 @@ impl Daemon {
         let Some(made) = &self.made else { return };
         for v in made.try_iter().collect::<Vec<_>>() {
             let id = v.id.to_string();
-            self.mux
-                .event("version", &v.who.unit, format!("{id} {}", v.why));
+            let detail = if v.new {
+                format!("{id} {}", v.why)
+            } else {
+                format!("{id} {} (in this version)", v.why)
+            };
+            self.mux.event("version", &v.who.unit, detail);
+            if !v.new {
+                continue;
+            }
             let (Some(indexer), Some(diff)) = (&self.indexer, v.diff) else {
                 continue;
             };
