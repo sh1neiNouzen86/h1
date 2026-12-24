@@ -217,8 +217,10 @@ impl Recall {
         let id = String::from_utf8_lossy(&out).trim().to_owned();
         let blob_pos = self.remember_blob(id)?;
         let head = blob.len() - clean.len();
+        let parts = passages(&clean);
+        let count = parts.len();
         let mut todo = Vec::new();
-        for (n, (start, len)) in passages(&clean).into_iter().enumerate() {
+        for (n, (start, len)) in parts.into_iter().enumerate() {
             let key = hash8(format!("{unit}\0{n}").as_bytes());
             let hash = hash8(&clean.as_bytes()[start..start + len]);
             let known = self.store.get(key).map_err(d)?;
@@ -253,6 +255,19 @@ impl Recall {
             }
             self.store.put(&rows).map_err(d)?;
             embedded += rows.len();
+        }
+        let mut stale = Vec::new();
+        let mut n = count;
+        loop {
+            let key = hash8(format!("{unit}\0{n}").as_bytes());
+            if self.store.get(key).map_err(d)?.is_none() {
+                break;
+            }
+            stale.push(key);
+            n += 1;
+        }
+        if !stale.is_empty() {
+            self.store.delete(&stale).map_err(d)?;
         }
         self.store.flush().map_err(d)?;
         Ok(embedded)
@@ -341,5 +356,85 @@ mod tests {
             assert!(text.is_char_boundary(start + len));
             assert!(!text[start..start + len].is_empty());
         }
+    }
+
+    fn open_recall(name: &str, fail_at: Option<usize>) -> (Recall, PathBuf) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let split = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = buf.windows(4).position(|w| w == [13, 10, 13, 10]) {
+                        let head = String::from_utf8_lossy(&buf[..at]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= at + 4 + len {
+                            break Some(at);
+                        }
+                    }
+                };
+                let Some(at) = split else { continue };
+                let value: serde_json::Value =
+                    serde_json::from_slice(&buf[at + 4..]).unwrap_or_default();
+                let count = value["input"].as_array().map_or(0, |a| a.len());
+                let request = counter.fetch_add(1, Ordering::SeqCst);
+                let crlf = String::from_utf8(vec![13, 10]).unwrap();
+                let (status, body) = if fail_at == Some(request) {
+                    ("500 Internal Server Error", "{}".to_owned())
+                } else {
+                    let data: Vec<_> = (0..count)
+                        .map(|i| {
+                            let mut vector = vec![0.0; 64];
+                            vector[0] = 1.0;
+                            serde_json::json!({"index": i, "embedding": vector})
+                        })
+                        .collect();
+                    ("200 OK", serde_json::json!({"data": data}).to_string())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}{crlf}Content-Type: application/json{crlf}Content-Length: {}{crlf}Connection: close{crlf}{crlf}{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let dir =
+            std::env::temp_dir().join(format!("h1-recall-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let embedder = Embedder {
+            url: format!("http://{addr}/embed"),
+            model: "fake".into(),
+            dim: 64,
+        };
+        (Recall::open(&dir, embedder).unwrap(), dir)
+    }
+
+    #[test]
+    fn reindexing_a_shorter_text_drops_stale_passages() {
+        let (recall, dir) = open_recall("stale", None);
+        let long = format!(
+            "{} STALE-MARKER {}",
+            "alpha ".repeat(300),
+            "omega ".repeat(300)
+        );
+        recall.index("unit.1@abc", &long, &[]).unwrap();
+        recall.index("unit.1@abc", "short fresh text", &[]).unwrap();
+        let found = recall.find("anything", 10).unwrap();
+        assert_eq!(found.len(), 1, "stale passages still findable: {found:?}");
+        assert!(found[0].text.contains("fresh"));
+        let _ = fs::remove_dir_all(dir);
     }
 }
