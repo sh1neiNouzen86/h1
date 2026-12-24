@@ -274,6 +274,99 @@ fn units_are_replaced_until_the_objective_is_met() {
     mux.kill_all();
 }
 
+/// A nearly full disk holds new spawns without failing anything, says
+/// so once, and spawning resumes by itself once space is back.
+#[test]
+fn low_disk_holds_spawns_until_space_is_back() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-disk");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("agent.sh"), "echo ok > out; echo wrote; sleep 60").unwrap();
+    let bp = r#"
+        defaults { spawn_every = "50ms" }
+        house "good" { run = ["sh", "agent.sh"] }
+        production "u" {
+          houses = ["good"]
+          units = 1
+          brief = "write out"
+          done = "file:out"
+        }"#;
+    let process = Vars::from([("PATH".into(), "/usr/bin:/bin".into())]);
+    let (plan, _) = build(Input {
+        file: &dir.join("t.bp"),
+        text: bp,
+        scope: &dir,
+        process: &process,
+        vars: &Vars::new(),
+        probe: false,
+    })
+    .unwrap();
+    let (tx, inbox) = channel();
+    let tx = Arc::new(Mutex::new(tx));
+    let to_mux = tx.clone();
+    let mut mux = Mux::new(Arc::new(move |m| {
+        let _ = to_mux.lock().unwrap().send(Msg::Mux(m));
+    }));
+    let mut run = Run::new(
+        plan,
+        dir.join("units"),
+        Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(Msg::Probe(p));
+        }),
+    );
+    // Far more free space than any disk has: the guard must hold.
+    run.units.min_free_mb = 1 << 40;
+    for _ in 0..20 {
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    let log: Vec<String> = mux
+        .bus
+        .since(0)
+        .events
+        .iter()
+        .map(|e| format!("{} {} {}", e.kind, e.pane, e.detail))
+        .collect();
+    assert!(
+        !log.iter().any(|l| l.starts_with("spawned")),
+        "spawned despite low disk: {log:#?}"
+    );
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("disk")).count(),
+        1,
+        "low disk must be said once per episode: {log:#?}"
+    );
+    assert!(
+        !matches!(run.units.list[0].state, State::Running | State::Done),
+        "held unit must wait, not fail: {:?}",
+        run.units.list[0].state
+    );
+    // Space is back (guard off): the same unit spawns and finishes.
+    run.units.min_free_mb = 0;
+    let end = Instant::now() + secs(15);
+    while !run.units.finished() {
+        assert!(
+            Instant::now() < end,
+            "not finished after space returned: {:#?}",
+            mux.bus.since(0).events
+        );
+        match inbox.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Mux(m)) => mux.handle(m),
+            Ok(Msg::Probe(p)) => run.probed(&mut mux, p),
+            Err(_) => {}
+        }
+        run.tick(&mut mux);
+        mux.tick();
+    }
+    assert_eq!(run.units.list[0].state, State::Done);
+    mux.kill_all();
+}
+
 /// A stalled unit whose terminal ignores SIGTERM/SIGHUP: the replacement
 /// waits for the old pane to actually die instead of being refused as a
 /// duplicate name (which counted a try and a house death, forever).
