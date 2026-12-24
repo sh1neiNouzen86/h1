@@ -948,6 +948,7 @@ impl Units {
                 let u = &mut self.list[i];
                 u.pane = Some(id);
                 u.state = State::Running;
+                u.note.clear();
                 u.signin_keys = signin_keys;
                 self.log_check(plan, i, "spawn", true, "");
             }
@@ -1081,6 +1082,7 @@ impl Units {
                 let u = &mut self.list[i];
                 u.pane = Some(pane);
                 u.state = State::Running;
+                u.note.clear();
                 self.log_check(plan, i, "spawn", true, "");
             }
             Err(e) => self.lose(plan, mux, i, &e, true),

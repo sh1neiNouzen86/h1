@@ -138,6 +138,14 @@ impl Daemon {
                     data = b"\r".to_vec();
                 }
                 self.mux.send(&name, &data)?;
+                // What was told to a unit outlives it: the next try reads it in
+                // the job's notes. Other terminals have none, so this is a no-op.
+                let told = body["text"].as_str().unwrap_or_default().trim();
+                if !told.is_empty()
+                    && let Some(run) = &mut self.run
+                {
+                    let _ = run.note(&name, &format!("Sent to you with h1 send: {told}"));
+                }
                 Ok(json!({}))
             }
             "key" => {
