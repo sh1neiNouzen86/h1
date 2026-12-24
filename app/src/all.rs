@@ -748,6 +748,21 @@ fn feed_matches(filter: &str, who: &str, words: &str) -> bool {
             .contains(&filter.to_lowercase())
 }
 
+/// The web canvas rule: follow new entries only from near the bottom, so
+/// reading back through the feed is not interrupted.
+fn feed_sticks(offset: Pixels, max_offset: Pixels) -> bool {
+    offset + max_offset <= px(40.0)
+}
+
+/// Whether the entries behind the feed changed in a refresh.
+fn feed_changed(old: &[Live], new: &[Live]) -> bool {
+    old.len() != new.len()
+        || old
+            .iter()
+            .zip(new)
+            .any(|(a, b)| a.scope != b.scope || a.feed != b.feed || a.events != b.events)
+}
+
 struct Drag {
     scope: Option<String>,
     from: (f32, f32),
@@ -851,6 +866,11 @@ impl All {
                     .await;
                 if this
                     .update(cx, |v, cx| {
+                        if feed_changed(&v.lives, &lives)
+                            && feed_sticks(v.talk.offset().y, v.talk.max_offset().y)
+                        {
+                            v.talk.scroll_to_bottom();
+                        }
                         v.lives = lives;
                         v.build();
                         cx.notify();
@@ -1205,6 +1225,8 @@ impl All {
         if k.modifiers.platform {
             return;
         }
+        let before = matches!(self.keys, Keys::Filter).then(|| self.filter.clone());
+        let stick = before.is_some() && feed_sticks(self.talk.offset().y, self.talk.max_offset().y);
         match self.keys.clone() {
             Keys::View => {
                 if matches!(k.key.as_str(), "f" | "escape") && !k.modifiers.alt {
@@ -1269,6 +1291,9 @@ impl All {
                     let _ = self.send.send((unit, data, false));
                 }
             }
+        }
+        if stick && before.as_deref() != Some(self.filter.as_str()) {
+            self.talk.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -1989,7 +2014,10 @@ impl Render for All {
 
 #[cfg(test)]
 mod tests {
-    use super::{Live, cells, clip, feed_matches, front, key_bytes, pack, shelve, short};
+    use super::{
+        Live, cells, clip, feed_changed, feed_matches, feed_sticks, front, key_bytes, pack, px,
+        shelve, short,
+    };
     use crate::daemon::Pane;
     use serde_json::json;
     use std::sync::Arc;
@@ -2027,6 +2055,29 @@ mod tests {
         assert!(feed_matches("a hello", "Ada", "hello"));
         assert!(!feed_matches("bob", "Ada", "hello"));
         assert!(!feed_matches("ada bob", "Ada", "hello"));
+    }
+
+    #[test]
+    fn feed_sticks_only_from_near_the_bottom() {
+        assert!(feed_sticks(px(0.0), px(0.0)));
+        assert!(feed_sticks(px(-1000.0), px(1000.0)));
+        assert!(feed_sticks(px(-960.0), px(1000.0)));
+        assert!(!feed_sticks(px(-959.0), px(1000.0)));
+    }
+
+    #[test]
+    fn feed_changed_notices_new_entries() {
+        let live = |feed| Live {
+            scope: String::new(),
+            panes: Vec::new(),
+            run: json!(null),
+            events: Vec::new(),
+            feed,
+            theme: json!(null),
+        };
+        assert!(!feed_changed(&[live(Vec::new())], &[live(Vec::new())]));
+        assert!(feed_changed(&[live(Vec::new())], &[live(vec![json!(1)])]));
+        assert!(feed_changed(&[], &[live(Vec::new())]));
     }
 
     #[test]
