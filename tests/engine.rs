@@ -1046,6 +1046,11 @@ fn long_tools_live_and_nothing_waits_for_ever() {
         ..Seen::default()
     };
     assert_eq!(decide(&building, &limits), Verdict::Keep);
+    let stale_trouble = Seen {
+        trouble: Some("rate limit"),
+        ..building.clone()
+    };
+    assert_eq!(decide(&stale_trouble, &limits), Verdict::Keep);
     let endless = Seen {
         silent: Some(secs(2700)),
         ..building.clone()

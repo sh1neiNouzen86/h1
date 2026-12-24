@@ -111,6 +111,15 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
     if seen.age >= limits.try_max {
         return Verdict::Kia(format!("no result after {}s", seen.age.as_secs()));
     }
+    if seen.tool_running {
+        // A long build or test says nothing; only an endless one is stuck.
+        // Stale trouble text and finished-call patterns wait for it to end.
+        let limit = limits.tool_max.max(limits.stall);
+        if seen.silent.unwrap_or(seen.quiet) >= limit {
+            return Verdict::Kia(format!("a tool call ran over {}s", limit.as_secs()));
+        }
+        return Verdict::Keep;
+    }
     if let Some(text) = seen.trouble
         && seen.quiet >= TROUBLE_QUIET
     {
@@ -148,14 +157,6 @@ pub fn decide(seen: &Seen, limits: &Limits) -> Verdict {
                 "drifting: {drift} tool calls with no edit or write"
             ));
         }
-    }
-    if seen.tool_running {
-        // A long build or test says nothing; only an endless one is stuck.
-        let limit = limits.tool_max.max(limits.stall);
-        if seen.silent.unwrap_or(seen.quiet) >= limit {
-            return Verdict::Kia(format!("a tool call ran over {}s", limit.as_secs()));
-        }
-        return Verdict::Keep;
     }
     if let Some(silent) = seen.silent
         && silent >= limits.stall.max(limits.hang)
