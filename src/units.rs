@@ -2056,7 +2056,7 @@ impl Units {
                     if !self.list[i].watch
                         && let Some(dep) = self.waiting_dep(plan, at, services)
                     {
-                        self.list[i].note = format!("waiting: after {dep}");
+                        self.list[i].note = format!("waiting: {dep} not done");
                         continue;
                     }
                     if !self.list[i].checked {
@@ -2084,7 +2084,7 @@ impl Units {
                     }
                     if self.disk_blocked(plan, mux) {
                         self.list[i].note =
-                            format!("waiting: low disk, under {} MB free", self.min_free_mb);
+                            "waiting: low disk".into();
                         continue;
                     }
                     if now < self.next_spawn {
