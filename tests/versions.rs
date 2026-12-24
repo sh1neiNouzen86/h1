@@ -83,6 +83,31 @@ fn exact_restore_removes_newer_files_and_undo_brings_them_back() {
 }
 
 #[test]
+fn exact_restore_handles_a_file_that_became_a_folder_and_back() {
+    let dir = folder("restore-exact-kind");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("thing"), "file\n").unwrap();
+    fs::write(scope.join("keep.txt"), "one\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::remove_file(scope.join("thing")).unwrap();
+    fs::create_dir(scope.join("thing")).unwrap();
+    fs::write(scope.join("thing/inner.txt"), "inner\n").unwrap();
+    fs::write(scope.join("keep.txt"), "two\n").unwrap();
+    let before = take(&store, "u", "before restore");
+
+    let removed = store.restore_exact(&start, &before).unwrap();
+    assert_eq!(removed, ["thing/inner.txt"]);
+    assert_eq!(read(&scope.join("thing")), "file\n");
+    assert_eq!(read(&scope.join("keep.txt")), "one\n");
+
+    let removed = store.restore_exact(&before, &start).unwrap();
+    assert_eq!(removed, ["thing"]);
+    assert!(scope.join("thing").is_dir());
+    assert_eq!(read(&scope.join("thing/inner.txt")), "inner\n");
+    assert_eq!(read(&scope.join("keep.txt")), "two\n");
+}
+
+#[test]
 fn a_fork_goes_its_own_way() {
     let dir = folder("fork");
     let (store, scope) = open(&dir);
@@ -191,4 +216,49 @@ fn restore_never_writes_or_removes_through_a_link() {
     assert!(store.restore(&start, &[scope.join("d/y")]).is_err());
     assert_eq!(read(&outside.join("x")), "mine\n");
     assert_eq!(read(&outside.join("y")), "mine too\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_restore_changes_nothing() {
+    let dir = folder("restore-refused");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    fs::create_dir(scope.join("d")).unwrap();
+    fs::write(scope.join("d/x"), "versioned\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("x"), "mine\n").unwrap();
+    fs::remove_dir_all(scope.join("d")).unwrap();
+    std::os::unix::fs::symlink(&outside, scope.join("d")).unwrap();
+
+    assert!(store.restore(&start, &[]).is_err());
+    // The refusal is for d/x; a.txt sorts first and must not have
+    // been rewritten on the way to it.
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&outside.join("x")), "mine\n");
+}
+
+#[test]
+fn a_refused_exact_restore_removes_nothing() {
+    let dir = folder("restore-exact-refused");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    fs::write(scope.join("thing"), "file\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    fs::remove_file(scope.join("thing")).unwrap();
+    fs::create_dir(scope.join("thing")).unwrap();
+    fs::write(scope.join("thing/inner.txt"), "inner\n").unwrap();
+    let before = take(&store, "u", "before restore");
+    // Untracked, so the folder cannot become the file `thing` again:
+    // the exact restore must refuse before removing or rewriting.
+    fs::write(scope.join("thing/keep.txt"), "keep\n").unwrap();
+
+    assert!(store.restore_exact(&start, &before).is_err());
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&scope.join("thing/inner.txt")), "inner\n");
+    assert_eq!(read(&scope.join("thing/keep.txt")), "keep\n");
 }

@@ -434,6 +434,9 @@ the reason, how many attempts it took, the files its versions changed,
 and its last version id. A final "Not finished" section lists every unit
 that did not end done, with the reason, ready to paste into a new plan's
 briefs. The same records always give the same text.
+`h1 recap --jobs DIR` also writes `DIR/<unit>.md` for each unit that did not
+end done, ready for a production with `jobs = "DIR"`, with how it ended, its
+attempts, files and last version; existing files are never overwritten.
 
 ## Secrets
 

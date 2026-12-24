@@ -665,6 +665,18 @@ impl Units {
             .filter(|u| u.state == State::Done)
             .map(|u| u.name.clone())
             .collect();
+        // A done job whose file was gone at this restart has no unit in
+        // the list, but its name must survive to the next restart too:
+        // the file put back later is still the same finished job. Only for
+        // such plans: an observer's next round reuses unit names, and those
+        // are new work.
+        if self.endless {
+            for name in &self.done_before {
+                if !name.starts_with('@') && !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
         if self.round > 1 {
             names.push(format!("@round-{}", self.round));
         }
@@ -880,8 +892,19 @@ impl Units {
                     }
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.jobs_skipped.remove(&name);
+                        text
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                        if self.jobs_skipped.insert(name.clone()) {
+                            let text = format!("skipped {}: not UTF-8 text", path.display());
+                            mux.event("job", &p.name, text);
+                        }
+                        continue;
+                    }
+                    Err(_) => continue,
                 };
                 if text.trim().is_empty() {
                     continue;
