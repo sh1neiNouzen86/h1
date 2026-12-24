@@ -940,7 +940,11 @@ fn answer(
             .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
             .and_then(|t| endpoint.unit(t))
     };
-    if authorised && *req.method() == Method::Post && url == "/v1/find" {
+    let searching_unit = unit.is_some()
+        && recall
+            .lock()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(|r| r.open_to_units()));
+    if (authorised || searching_unit) && *req.method() == Method::Post && url == "/v1/find" {
         let mut raw = String::new();
         let read = std::io::Read::read_to_string(
             &mut std::io::Read::take(req.as_reader(), MAX_BODY),

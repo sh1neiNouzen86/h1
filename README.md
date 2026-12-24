@@ -522,7 +522,9 @@ plan and the daemon. Indexing runs off the daemon's loop; `h1 events` shows
 
 `h1 find WORDS...` embeds the query and prints the closest passages with
 their score and unit, five by default (`-k N`, at most 50). Without an
-embedder in the running plan it fails. The endpoint is OpenAI-style: h1
+embedder in the running plan it fails. Units cannot search unless the block
+says `units = true`; then each brief tells them how, and a unit can read what
+any earlier unit of the scope wrote. The endpoint is OpenAI-style: h1
 posts `{model, input}` and expects `data` items with `index` and
 `embedding`, each vector exactly `dim` long. Only plain `http://` is
 supported and no auth header is sent, so keep the embedder local or on a

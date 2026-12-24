@@ -536,6 +536,10 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         let url = f.take("url", "a string", &mut problems, string);
         let model = f.take("model", "a string", &mut problems, string);
         let dim = f.take("dim", "a number", &mut problems, number);
+        let units = f.take("units", "true or false", &mut problems, |v| match v {
+            bp::Value::Bool(b) => Some(*b),
+            _ => None,
+        });
         f.finish(&mut problems);
         if !has_url {
             problems.push(format!("line {}: embedder: `url` is required", block.line));
@@ -580,6 +584,7 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
                 url,
                 model,
                 dim: dim as usize,
+                units: units.unwrap_or(false),
             });
         }
     }

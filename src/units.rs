@@ -1197,6 +1197,12 @@ impl Units {
             plan.tools,
             plan.briefing
         );
+        if plan.embedder.as_ref().is_some_and(|e| e.units) {
+            text.push_str(
+                "\nWhat earlier units here finished is searchable: `h1 find WORDS...`. \
+                 Look there before you redo or undo something.",
+            );
+        }
         let house = plan.houses.iter().find(|h| h.name == u.house);
         let mut secrets: Vec<&str> = plan.productions[u.at]
             .secrets

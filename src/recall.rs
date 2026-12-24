@@ -25,6 +25,9 @@ pub struct Embedder {
     pub url: String,
     pub model: String,
     pub dim: usize,
+    /// Units may search too, not only whoever runs the plan.
+    #[serde(default)]
+    pub units: bool,
 }
 #[derive(Debug, serde::Serialize)]
 pub struct Found {
@@ -195,6 +198,11 @@ impl Recall {
             blobs: Mutex::new(blobs),
             embedder,
         })
+    }
+
+    /// Whether the plan lets its units search.
+    pub fn open_to_units(&self) -> bool {
+        self.embedder.units
     }
 
     pub fn index(&self, unit: &str, text: &str, secrets: &[String]) -> Result<usize, String> {
@@ -420,6 +428,7 @@ mod tests {
             url: format!("http://{addr}/embed"),
             model: "fake".into(),
             dim: 64,
+            units: false,
         };
         (Recall::open(&dir, embedder).unwrap(), dir)
     }
