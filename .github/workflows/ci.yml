@@ -35,6 +35,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --workspace --locked
       - run: cargo test --locked --test env
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
   terraform:
     runs-on: ubuntu-latest
     timeout-minutes: 10
