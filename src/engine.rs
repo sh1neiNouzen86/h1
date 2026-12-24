@@ -588,6 +588,10 @@ mod reset_in_tests {
             "resets at 11:60",
             "2h 10m of work remains",
             "the limit resets eventually",
+            "git reset HEAD 3",
+            "password reset at https://x",
+            "reset in the config 5",
+            "resets 25:00",
         ] {
             assert_eq!(reset_in(screen, 0), None, "{screen}");
         }
