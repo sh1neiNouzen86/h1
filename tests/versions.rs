@@ -217,3 +217,48 @@ fn restore_never_writes_or_removes_through_a_link() {
     assert_eq!(read(&outside.join("x")), "mine\n");
     assert_eq!(read(&outside.join("y")), "mine too\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_refused_restore_changes_nothing() {
+    let dir = folder("restore-refused");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    fs::create_dir(scope.join("d")).unwrap();
+    fs::write(scope.join("d/x"), "versioned\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("x"), "mine\n").unwrap();
+    fs::remove_dir_all(scope.join("d")).unwrap();
+    std::os::unix::fs::symlink(&outside, scope.join("d")).unwrap();
+
+    assert!(store.restore(&start, &[]).is_err());
+    // The refusal is for d/x; a.txt sorts first and must not have
+    // been rewritten on the way to it.
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&outside.join("x")), "mine\n");
+}
+
+#[test]
+fn a_refused_exact_restore_removes_nothing() {
+    let dir = folder("restore-exact-refused");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    fs::write(scope.join("thing"), "file\n").unwrap();
+    let start = take(&store, "u", "start");
+    fs::write(scope.join("a.txt"), "two\n").unwrap();
+    fs::remove_file(scope.join("thing")).unwrap();
+    fs::create_dir(scope.join("thing")).unwrap();
+    fs::write(scope.join("thing/inner.txt"), "inner\n").unwrap();
+    let before = take(&store, "u", "before restore");
+    // Untracked, so the folder cannot become the file `thing` again:
+    // the exact restore must refuse before removing or rewriting.
+    fs::write(scope.join("thing/keep.txt"), "keep\n").unwrap();
+
+    assert!(store.restore_exact(&start, &before).is_err());
+    assert_eq!(read(&scope.join("a.txt")), "two\n");
+    assert_eq!(read(&scope.join("thing/inner.txt")), "inner\n");
+    assert_eq!(read(&scope.join("thing/keep.txt")), "keep\n");
+}

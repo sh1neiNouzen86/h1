@@ -466,13 +466,12 @@ impl GitVersions {
         }
         Ok(skipped)
     }
-    /// Write a version's files under `root`: all of them, or only `paths`.
-    fn write_out(
+    /// A version's files as (mode, blob, path): all, or only `paths`.
+    fn tree_entries(
         &self,
         id: &VersionId,
-        root: &Path,
         paths: Option<&[PathBuf]>,
-    ) -> Result<usize, String> {
+    ) -> Result<Vec<(String, String, PathBuf)>, String> {
         let mut args: Vec<String> = vec!["ls-tree".into(), "-r".into(), "-z".into(), id.0.clone()];
         if let Some(paths) = paths {
             args.push("--".into());
@@ -480,7 +479,7 @@ impl GitVersions {
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let listed = self.git(&refs, None, None)?;
-        let mut written = 0;
+        let mut entries = Vec::new();
         for entry in listed.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let text = String::from_utf8_lossy(entry).into_owned();
             let Some((meta, name)) = text.split_once(char::from(9)) else {
@@ -494,13 +493,30 @@ impl GitVersions {
                 continue; // a submodule: its own repository, not ours to copy
             }
             let rel = self.relative(Path::new(name))?;
-            let dest = root.join(&rel);
-            refuse_link(root, &rel)?;
+            entries.push((mode.to_owned(), oid.to_owned(), rel));
+        }
+        Ok(entries)
+    }
+
+    /// Write a version's files under `root`: all of them, or only `paths`.
+    /// Every path is checked before the first write, so a refusal (a
+    /// link in the way, a folder where a file belongs) changes nothing
+    /// instead of stopping halfway through the tree.
+    fn write_out(
+        &self,
+        id: &VersionId,
+        root: &Path,
+        paths: Option<&[PathBuf]>,
+    ) -> Result<usize, String> {
+        let entries = self.tree_entries(id, paths)?;
+        for (_, _, rel) in &entries {
+            check_write(root, rel, &[])?;
+        }
+        let mut written = 0;
+        for (mode, oid, rel) in &entries {
+            let dest = root.join(rel);
             if let Some(parent) = dest.parent() {
                 io(fs::create_dir_all(parent))?;
-            }
-            if dest.is_dir() && !dest.is_symlink() {
-                return Err(format!("{} is a folder here", dest.display()));
             }
             let bytes = self.git(&["cat-file", "blob", oid], None, None)?;
             let _ = fs::remove_file(&dest);
@@ -599,7 +615,17 @@ impl GitVersions {
     /// Returns the removed paths, relative to the scope.
     pub fn restore_exact(&self, id: &VersionId, before: &VersionId) -> Result<Vec<String>, String> {
         refuse_unit()?;
-        let added = self.added(id, before)?;
+        let id = self.resolve(id)?;
+        let added = self.added(&id, before)?;
+        // Check every removal and write before changing anything: a
+        // refusal halfway would leave the scope neither version.
+        let clearing: Vec<PathBuf> = added.iter().map(PathBuf::from).collect();
+        for path in &clearing {
+            check_remove(&self.scope, path)?;
+        }
+        for (_, _, rel) in self.tree_entries(&id, None)? {
+            check_write(&self.scope, &rel, &clearing)?;
+        }
         // Remove first: a file in `before` may sit where `id` holds a
         // folder, or the other way round, and writing first would stop
         // on that clash. Folders left empty by a removal go too, so a
@@ -632,7 +658,7 @@ impl GitVersions {
         for folder in folders {
             let _ = fs::remove_dir(self.scope.join(folder));
         }
-        self.restore(id, &[])?;
+        self.restore(&id, &[])?;
         Ok(added)
     }
 
@@ -881,6 +907,18 @@ impl Versions for GitVersions {
             self.write_out(&id, &self.scope.clone(), None)?;
             return Ok(());
         }
+        // Check every path before changing any of them, so a refusal
+        // on a later path leaves the earlier ones as they were.
+        for path in paths {
+            let rel = self.relative(path)?;
+            let entries = self.tree_entries(&id, Some(std::slice::from_ref(&rel)))?;
+            if entries.is_empty() {
+                check_remove(&self.scope, &rel)?;
+            }
+            for (_, _, entry) in &entries {
+                check_write(&self.scope, entry, &[])?;
+            }
+        }
         for path in paths {
             let rel = self.relative(path)?;
             let written =
@@ -927,6 +965,74 @@ fn refuse_link(root: &Path, rel: &Path) -> Result<(), String> {
                 at.display()
             ));
         }
+    }
+    Ok(())
+}
+
+/// Refuse removing `rel` through a link, or where a folder sits.
+fn check_remove(root: &Path, rel: &Path) -> Result<(), String> {
+    refuse_link(root, rel)?;
+    let dest = root.join(rel);
+    if dest.is_dir() && !dest.is_symlink() {
+        return Err(format!("{} is a folder here", dest.display()));
+    }
+    Ok(())
+}
+
+/// Whether removing every path in `clearing` leaves the folder at
+/// `rel` empty, so the folder itself can go and a file take its place.
+fn folder_clears(root: &Path, rel: &Path, clearing: &[PathBuf]) -> bool {
+    let mut stack = vec![rel.to_path_buf()];
+    let mut any = false;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(root.join(&dir)) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            let child = dir.join(entry.file_name());
+            if kind.is_dir() {
+                stack.push(child);
+            } else if clearing.contains(&child) {
+                any = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    any
+}
+
+/// Refuse writing `rel` before anything is written: a link or a file
+/// among its folders, or a folder where the file belongs. Paths in
+/// `clearing` are removed first (an exact restore), so a file there
+/// that blocks a folder, or a folder holding only cleared files,
+/// is no refusal.
+fn check_write(root: &Path, rel: &Path, clearing: &[PathBuf]) -> Result<(), String> {
+    let mut at = root.to_path_buf();
+    let mut ancestor = PathBuf::new();
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        ancestor.push(part);
+        at.push(part);
+        if clearing.contains(&ancestor) {
+            continue;
+        }
+        if at.is_symlink() {
+            return Err(format!(
+                "{} is a link: remove it first, or files behind it would change",
+                at.display()
+            ));
+        }
+        if at.exists() && !at.is_dir() {
+            return Err(format!("{} is a file here", at.display()));
+        }
+    }
+    let dest = root.join(rel);
+    if dest.is_dir() && !dest.is_symlink() && !folder_clears(root, rel, clearing) {
+        return Err(format!("{} is a folder here", dest.display()));
     }
     Ok(())
 }
