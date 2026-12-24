@@ -470,6 +470,7 @@ impl GitVersions {
             }
             let rel = self.relative(Path::new(name))?;
             let dest = root.join(&rel);
+            refuse_link(root, &rel)?;
             if let Some(parent) = dest.parent() {
                 io(fs::create_dir_all(parent))?;
             }
@@ -831,6 +832,7 @@ impl Versions for GitVersions {
                 self.write_out(&id, &self.scope.clone(), Some(std::slice::from_ref(&rel)))?;
             if written == 0 {
                 // It did not exist in that version: restoring removes it.
+                refuse_link(&self.scope, &rel)?;
                 let dest = self.scope.join(&rel);
                 if dest.is_dir() && !dest.is_symlink() {
                     return Err(format!("{} is a folder here", dest.display()));
@@ -855,6 +857,23 @@ impl Versions for GitVersions {
         let end = (at.end as usize).min(bytes.len()).max(start);
         Ok(bytes[start..end].to_vec())
     }
+}
+
+/// Refuse a path whose folders lead through a link: writing or removing
+/// there would change files somewhere else. No version holds a file under
+/// a link, so nothing a restore should bring back needs one.
+fn refuse_link(root: &Path, rel: &Path) -> Result<(), String> {
+    let mut at = root.to_path_buf();
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        at.push(part);
+        if at.is_symlink() {
+            return Err(format!(
+                "{} is a link: remove it first, or files behind it would change",
+                at.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn refuse_unit() -> Result<(), String> {

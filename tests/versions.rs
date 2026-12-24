@@ -167,3 +167,28 @@ fn versions_of_the_same_second_are_listed_newest_first() {
         .collect();
     assert_eq!(listed, taken.into_iter().rev().collect::<Vec<_>>());
 }
+
+#[cfg(unix)]
+#[test]
+fn restore_never_writes_or_removes_through_a_link() {
+    let dir = folder("restore-link");
+    let (store, scope) = open(&dir);
+    fs::create_dir_all(scope.join("d")).unwrap();
+    fs::write(scope.join("d/x"), "versioned\n").unwrap();
+    let start = take(&store, "u", "start");
+
+    // The folder is swapped for a link leading out of the scope.
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("x"), "mine\n").unwrap();
+    fs::write(outside.join("y"), "mine too\n").unwrap();
+    fs::remove_dir_all(scope.join("d")).unwrap();
+    std::os::unix::fs::symlink(&outside, scope.join("d")).unwrap();
+
+    assert!(store.restore(&start, &[]).is_err());
+    assert!(store.restore(&start, &[scope.join("d/x")]).is_err());
+    // Not in the version: restoring that path would remove it.
+    assert!(store.restore(&start, &[scope.join("d/y")]).is_err());
+    assert_eq!(read(&outside.join("x")), "mine\n");
+    assert_eq!(read(&outside.join("y")), "mine too\n");
+}
