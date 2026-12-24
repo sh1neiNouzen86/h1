@@ -35,7 +35,7 @@ pub struct Entry {
 #[derive(Clone, Default)]
 pub struct Chat {
     pub entries: Arc<Vec<Entry>>,
-    files: HashMap<PathBuf, (u64, Arc<Vec<Entry>>)>,
+    files: HashMap<PathBuf, (u64, SystemTime, Arc<Vec<Entry>>)>,
 }
 
 /// `2026-12-23T10:40:39.614Z` as seconds since 1970.
@@ -118,7 +118,7 @@ fn parse(who: &str, lines: &str) -> Vec<Entry> {
     out
 }
 
-fn newest(dir: &Path) -> Option<(PathBuf, u64)> {
+fn newest(dir: &Path) -> Option<(PathBuf, u64, SystemTime)> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -128,7 +128,7 @@ fn newest(dir: &Path) -> Option<(PathBuf, u64)> {
             Some((m.modified().ok()?, e.path(), m.len()))
         })
         .max_by_key(|f| f.0)
-        .map(|f| (f.1, f.2))
+        .map(|f| (f.1, f.2, f.0))
 }
 
 fn tail(path: &Path, len: u64) -> Option<String> {
@@ -156,22 +156,24 @@ impl Chat {
             else {
                 continue;
             };
-            let Some((path, len)) = newest(Path::new(dir)) else {
+            let Some((path, len, stamp)) = newest(Path::new(dir)) else {
                 continue;
             };
             let entries = match self.files.get(&path) {
-                Some((old, entries)) if *old == len => entries.clone(),
+                Some((old_len, old_stamp, entries)) if *old_len == len && *old_stamp == stamp => {
+                    entries.clone()
+                }
                 _ => {
                     changed = true;
                     Arc::new(parse(name, &tail(&path, len).unwrap_or_default()))
                 }
             };
-            files.insert(path, (len, entries));
+            files.insert(path, (len, stamp, entries));
         }
         if changed || files.len() != self.files.len() {
             let mut all: Vec<Entry> = files
                 .values()
-                .flat_map(|(_, e)| e.iter().cloned())
+                .flat_map(|(_, _, e)| e.iter().cloned())
                 .collect();
             all.sort_by(|a, b| (a.at, &a.who).cmp(&(b.at, &b.who)));
             self.entries = Arc::new(all);
@@ -485,5 +487,57 @@ mod tests {
             addressed("@x go", &["a".into()], &known),
             (vec!["a".into()], "@x go".into())
         );
+    }
+
+    fn fixture(tag: &str) -> PathBuf {
+        let scope = std::env::temp_dir().join(format!("h1-chat-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scope);
+        std::fs::create_dir_all(&scope).unwrap();
+        scope
+    }
+
+    fn listing(scope: &Path, members: &[(&str, &Path)]) {
+        let members: Vec<_> = members
+            .iter()
+            .map(|(name, dir)| serde_json::json!({"name": name, "sessions": dir.to_str().unwrap()}))
+            .collect();
+        let listed = serde_json::json!({"members": members}).to_string();
+        std::fs::write(scope.join("h1.chat.json"), listed).unwrap();
+    }
+
+    fn session(dir: &Path, text: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let line = serde_json::json!({
+            "timestamp": "1970-01-02T00:00:01.000Z",
+            "message": {"role": "assistant", "content": text},
+        });
+        std::fs::write(&path, line.to_string()).unwrap();
+        path
+    }
+
+    fn texts(chat: &Chat) -> Vec<&str> {
+        chat.entries.iter().map(|e| e.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_same_length_rewrite_is_reread() {
+        let scope = fixture("same-length");
+        let dir = scope.join("a");
+        let file = session(&dir, "one");
+        listing(&scope, &[("a", &dir)]);
+        let mut chat = Chat::default();
+        chat.read(&scope);
+        assert_eq!(texts(&chat), ["one"]);
+        session(&dir, "two");
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        chat.read(&scope);
+        assert_eq!(texts(&chat), ["two"]);
+        let _ = std::fs::remove_dir_all(&scope);
     }
 }
