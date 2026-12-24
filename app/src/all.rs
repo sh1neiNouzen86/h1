@@ -1453,7 +1453,6 @@ impl All {
                 div()
                     .id(("said", i))
                     .flex_none()
-                    .w_full()
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(10.0))
