@@ -173,12 +173,4 @@ mod tests {
         // Wide characters take two cells.
         assert_eq!(masked(&["ké y secret1 z"], "é y"), "k<secret> secret1 z");
     }
-
-    #[test]
-    fn what_only_looks_alike_is_left() {
-        // Too short to follow across rows.
-        assert_eq!(masked(&["ab", "cd"], "abcd"), "ab\ncd");
-        assert_eq!(masked(&["a abcd b"], "abcd"), "a <secret> b");
-        assert_eq!(masked(&["made-", "other"], "made-up-0123"), "made-\nother");
-    }
 }

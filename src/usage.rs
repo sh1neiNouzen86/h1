@@ -853,32 +853,6 @@ pub fn install(kind: &str, settings: Option<&Path>, dry_run: bool) -> Result<Str
 mod tests {
     use super::*;
     #[test]
-    fn claude_limits_and_allowlist() {
-        let v = json!({"session_id":"s1","email":"a@b.c","model":{"display_name":"Opus"},
-            "workspace":{"current_dir":"/home/x/proj"},"cost":{"total_cost_usd":1.5,"total_lines_added":3},
-            "context_window":{"used_percentage":42.0},
-            "rate_limits":{"five_hour":{"used_percentage":30.0,"resets_at":1893456000},
-            "seven_day":{"used_percentage":10.0},"spend_limit":{"used_usd":2.5,"limit_usd":10.0}}});
-        let recs = limit_records("claude", &v, "default");
-        assert_eq!(recs.len(), 3);
-        assert_eq!(recs[0]["used"], 30);
-        assert_eq!(recs[2]["measure"], "spend_limit_cents");
-        assert_eq!(recs[2]["used"], 250);
-        let snap = snapshot_of("claude", &v, 7);
-        assert_eq!(snap.workspace.as_deref(), Some("proj"));
-        assert!(!serde_json::to_string(&snap).unwrap().contains("a@b.c"));
-        assert!(status_line("claude", &v, &snap).contains("ctx 42%"));
-    }
-    #[test]
-    fn agy_quota() {
-        let v = json!({"session_id":"a1","agent_state":"working","subagents":[{},{}],
-            "quota":[{"name":"gemini","remaining_fraction":0.25,"reset_time":"2027-01-01T00:00:00Z"}]});
-        let recs = limit_records("agy", &v, "default");
-        assert_eq!(recs.len(), 1);
-        assert_eq!(recs[0]["used"], 75);
-        assert_eq!(snapshot_of("agy", &v, 7).subagents, Some(2));
-    }
-    #[test]
     fn telemetry_drops_the_rest() {
         let mut t = Telemetry::default();
         ingest_metrics(

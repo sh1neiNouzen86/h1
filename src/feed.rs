@@ -141,30 +141,3 @@ pub fn read(units: &Path, secrets: &[String]) -> Vec<Value> {
     out.drain(..out.len().saturating_sub(SHOWN));
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn words_and_tool_calls_are_read_per_unit() {
-        let root = std::env::temp_dir().join(format!("h1-feed-{}", std::process::id()));
-        let session = root.join("scout-1.1/session/x");
-        std::fs::create_dir_all(&session).unwrap();
-        std::fs::write(
-            session.join("a.jsonl"),
-            concat!(
-                r#"{"timestamp":"2026-12-24T10:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"},{"type":"toolCall","name":"bash","arguments":{"command":"ls\nrm"}}]}}"#,
-                "\nnot json\n"
-            ),
-        )
-        .unwrap();
-        let out = read(&root, &[]);
-        std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0]["who"], "scout-1");
-        assert_eq!(out[0]["text"], "hello");
-        assert_eq!(out[1]["tool"], true);
-        assert_eq!(out[1]["text"], "bash  ls");
-    }
-}

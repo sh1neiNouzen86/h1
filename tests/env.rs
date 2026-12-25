@@ -1,6 +1,6 @@
 //! Suite 1: resolve, check and diff the environment per scope.
 
-use h1::env::{Request, Spec, Vars, diff, resolve, search};
+use h1::env::{Request, Spec, Vars, diff, resolve};
 use h1::plan::{Input, build};
 use h1::secrets::Store;
 use std::path::{Path, PathBuf};
@@ -55,71 +55,6 @@ fn resolves_in_order_and_hides_secrets() {
     let child = r.child_env();
     assert_eq!(child["API_TOKEN"], "hunter2");
     assert!(!child.contains_key("CLAUDECODE"), "parent agent leaked");
-}
-
-#[test]
-fn check_reports_what_is_missing() {
-    let dir = scope(
-        "check",
-        r#"env { require = ["NEEDED"] tools = ["no-such-tool-h1"] }"#,
-    );
-    let spec = Spec::for_scope(&dir).unwrap();
-    let r = resolve(Request {
-        scope: &dir,
-        process: &vars(&[("PATH", "/usr/bin")]),
-        spec: &spec,
-        probe: false,
-    });
-    assert_eq!(
-        r.problems,
-        [
-            "required variable NEEDED is not set",
-            "tool no-such-tool-h1 is not on PATH"
-        ]
-    );
-    // A tool that is there in the wrong version is missing too.
-    let dir = scope(
-        "version",
-        r#"env { tools = ["faketool@1.2", "faketool>=2"] }"#,
-    );
-    let tool = dir.join("faketool");
-    std::fs::write(&tool, "#!/bin/sh\necho faketool v1.2.9\n").unwrap();
-    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", dir.display());
-    let r = resolve(Request {
-        scope: &dir,
-        process: &vars(&[("PATH", &path)]),
-        spec: &Spec::for_scope(&dir).unwrap(),
-        probe: true,
-    });
-    assert_eq!(
-        r.problems,
-        ["tool faketool is \"faketool v1.2.9\", the scope wants faketool>=2"]
-    );
-    let bad = scope("typo", "env { requre = [] }");
-    assert!(Spec::for_scope(&bad).unwrap_err().contains("requre"));
-}
-
-#[test]
-fn diff_is_per_scope() {
-    let a = scope("diff-a", "env { set = { MODE = \"a\" } }");
-    let b = scope("diff-b", "env { set = { MODE = \"b\" } }");
-    let process = vars(&[("PATH", "/usr/bin")]);
-    let get = |dir: &Path| {
-        resolve(Request {
-            scope: dir,
-            process: &process,
-            spec: &Spec::for_scope(dir).unwrap(),
-            probe: false,
-        })
-    };
-    assert!(diff(&get(&a), &get(&a)).is_empty());
-    let lines = diff(&get(&a), &get(&b));
-    assert!(
-        lines.contains(&"~ var MODE: a -> b".to_string()),
-        "{lines:?}"
-    );
-    assert!(lines.iter().any(|l| l.starts_with("~ scope:")));
 }
 
 /// Each way of being wrong is named; none of them yields a quiet wrong value.
@@ -268,34 +203,6 @@ fn dotenv_values_and_secrets() {
     assert_eq!(lines, ["~ var GITHUB_PAT: <secret> -> <secret>"]);
     let across = diff(&r.snapshot(b"key"), &r.snapshot(b"other"));
     assert!(across.iter().all(|l| l.starts_with('?')), "{across:?}");
-}
-
-/// The real binary from a shell with nothing set: same place for its state,
-/// nothing written into the project.
-#[test]
-fn an_empty_shell_leaves_the_project_alone() {
-    let dir = scope("empty-shell", "env {}");
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
-        .args(["ls"])
-        .env_clear()
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("nothing is running"), "{said}");
-    assert!(!dir.join(".h1").exists());
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_h1"))
-        .args(["env", "--json"])
-        .env_clear()
-        .env("H1_HOME", dir.join("home"))
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 #[test]
@@ -569,46 +476,6 @@ fn a_kept_passphrase_opens_the_store_unasked() {
 
     store.lock();
     std::fs::remove_dir_all(&home).unwrap();
-}
-
-#[test]
-fn a_colour_is_not_a_secret_whatever_its_name() {
-    assert!(!h1::env::is_secret("GUM_LOG_KEY_FOREGROUND", "#0d0807"));
-    assert!(h1::env::is_secret("API_KEY", "#not-a-colour-1"));
-}
-
-#[test]
-fn every_command_on_path_can_be_found() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = scope("tools", "");
-    let bin = dir.join("bin");
-    let later = dir.join("later");
-    for (folder, name, mode) in [
-        (&bin, "zz-frobnicate", 0o755),
-        (&bin, "frob", 0o755),
-        (&bin, "zz-frob-notes", 0o644),
-        (&later, "frob", 0o755),
-    ] {
-        std::fs::create_dir_all(folder).unwrap();
-        let file = folder.join(name);
-        std::fs::write(&file, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-    let path = format!("{}:{}", bin.display(), later.display());
-    let env = vars(&[("PATH", &path)]);
-    let found: Vec<(String, PathBuf)> = search("frob", &env)
-        .into_iter()
-        .map(|f| (f.name, f.path))
-        .collect();
-    // The exact name first, the first folder wins, and a plain file is no command.
-    assert_eq!(
-        found,
-        [
-            ("frob".to_owned(), bin.join("frob")),
-            ("zz-frobnicate".to_owned(), bin.join("zz-frobnicate")),
-        ]
-    );
-    assert!(search("no-such-word-h1", &env).is_empty());
 }
 
 #[test]

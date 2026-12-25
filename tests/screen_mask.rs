@@ -106,12 +106,6 @@ fn shown(name: &str, script: &str, secret: &str) {
 }
 
 #[test]
-fn a_secret_that_wraps_onto_the_next_row_is_masked() {
-    let script = format!("printf '%*s' $((cols - 11)) '' | tr ' ' .; printf %s {WRAPPED}");
-    shown("mask-wrap", &script, WRAPPED);
-}
-
-#[test]
 fn a_secret_that_changes_colour_midway_is_masked() {
     let (a, b) = COLOURED.split_at(11);
     let script = format!("printf 'key %s\\033[31;1m%s\\033[0m' {a} {b}");

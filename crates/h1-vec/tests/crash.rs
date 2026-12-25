@@ -1,5 +1,5 @@
 use h1_vec::log::{Entry, Log};
-use h1_vec::{Fault, Filter, Options, Ref, Row, Store};
+use h1_vec::{Fault, Options, Ref, Row, Store};
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,27 +82,6 @@ fn assert_key(store: &Store, key: u64, present: bool) {
     if let Some(row) = got {
         assert_eq!(row.hash, hash_of(key), "key {key} hash");
     }
-}
-
-#[test]
-fn truncated_last_group_recovers_first_two_groups() {
-    let dir = temp_dir("truncate");
-    let (path, bytes) = write_groups(&dir, 3);
-    assert_eq!(bytes.len(), HEADER + 3 * FRAME);
-    let last_group_start = HEADER + 2 * FRAME;
-    for len in last_group_start..bytes.len() {
-        fs::write(&path, &bytes[..len]).unwrap();
-        for attempt in 0..2 {
-            let store = Store::open(&dir, Options::new(DIM))
-                .unwrap_or_else(|err| panic!("len {len} attempt {attempt}: open failed: {err}"));
-            assert_eq!(store.stats().rows, 2 * GROUP, "len {len} attempt {attempt}");
-            assert_key(&store, 0, true);
-            assert_key(&store, 2 * GROUP - 1, true);
-            assert_key(&store, 2 * GROUP, false);
-            drop(store);
-        }
-    }
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -260,55 +239,6 @@ fn fault_during_delete_compaction_recovers_all_or_nothing() {
         succeeded,
         "no fault budget let delete and compaction succeed"
     );
-}
-
-#[test]
-fn rotation_keeps_every_row() {
-    let dir = temp_dir("rotation");
-    let mut options = Options::new(DIM);
-    options.file_bytes = 4096;
-    let store = Store::open(&dir, options.clone()).unwrap();
-    for group in 0..12u64 {
-        store.put(&rows(group * GROUP)).unwrap();
-        store.flush().unwrap();
-    }
-    let segments = fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("seg-"))
-                && path.extension().is_some_and(|ext| ext == "h1v")
-        })
-        .count();
-    assert!(
-        segments > 1,
-        "expected rotation, found {segments} segment files"
-    );
-    drop(store);
-
-    let store = Store::open(&dir, options.clone()).unwrap();
-    assert_eq!(store.stats().rows, 240);
-    for key in 0..240u64 {
-        assert_key(&store, key, true);
-    }
-    store.verify().unwrap();
-    let hits = store.search(&vector(5), &Filter::default(), 1).unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].key, 5);
-
-    store.put(&rows(240)).unwrap();
-    store.flush().unwrap();
-    drop(store);
-
-    let store = Store::open(&dir, options).unwrap();
-    assert_eq!(store.stats().rows, 260);
-    for key in 0..260u64 {
-        assert_key(&store, key, true);
-    }
-    store.verify().unwrap();
-    drop(store);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

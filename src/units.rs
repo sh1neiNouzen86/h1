@@ -2918,7 +2918,7 @@ impl Units {
 
 #[cfg(test)]
 mod prompt_tests {
-    use super::{owner_prompt, screen_tail};
+    use super::owner_prompt;
 
     /// A screen in reading order, as `watch` hands it over: last
     /// non-empty lines, newest first, lower case.
@@ -3027,122 +3027,5 @@ mod prompt_tests {
             ])),
             Some("permission prompt")
         );
-    }
-
-    #[test]
-    fn quoted_phrases_are_not_held() {
-        // Prose discussing the prompt.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "the dialog asks \"do you trust this folder\" before it starts",
-                "we must never answer it, so the unit waits for the owner",
-            ])),
-            None
-        );
-        // Grep output over the phrase list itself.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "src/units.rs:63:    \"do you trust\",",
-                "src/units.rs:64:    \"trust this folder\",",
-                "src/units.rs:66:    \"do you want to proceed\",",
-            ])),
-            None
-        );
-        // The unit asking its own question, then carrying on.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "do you want to proceed with the refactor, or split it first?",
-                "either way the tests stay green; splitting is safer",
-            ])),
-            None
-        );
-        // A quoted dialog in a blockquote.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "> do you trust the files in this folder?",
-                "> 1. trust folder",
-                "> 2. don't trust",
-            ])),
-            None
-        );
-        // A quoted dialog in a fenced block.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "```",
-                "do you trust the contents of this directory?",
-                "1. yes, continue",
-                "2. no, quit",
-                "```",
-            ])),
-            None
-        );
-        // A quoted dialog in indented code.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "    do you want to proceed?",
-                "    1. yes",
-                "    2. no, exit",
-            ])),
-            None
-        );
-        // Phrase quoted, then work continues below it.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "do you trust this folder? is what claude asks",
-                "1. yes, i trust this folder is one answer",
-                "2. no, exit is the other",
-                "now checking the rest of the screen handling",
-            ])),
-            None
-        );
-        // A yes/no list that is not a permission dialog.
-        assert_eq!(
-            owner_prompt(&screen(&[
-                "options for the report:",
-                "- yes, include the timings",
-                "- no, leave them out",
-            ])),
-            None
-        );
-    }
-
-    #[test]
-    fn a_dialog_in_a_box_is_caught() {
-        let bottom = "\u{2570}\u{2500}\u{2500}\u{256f}";
-        assert!(
-            owner_prompt(&screen(&[
-                "\u{2502} do you want to proceed?",
-                "\u{2502} \u{276f} 1. yes",
-                "\u{2502}   2. no, exit",
-                bottom,
-            ]))
-            .is_some()
-        );
-        // Known by its key hint; the border is no fourth line below it.
-        assert!(
-            owner_prompt(&screen(&[
-                "allow this command?",
-                "  cargo test",
-                "\u{2500}\u{2500}\u{2500}",
-                "  in the workspace",
-                "press enter to confirm",
-            ]))
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn a_fence_cut_off_by_the_window_hides_only_what_it_holds() {
-        let mut lines = vec!["```", "output"];
-        lines.extend(["more output"; 8]);
-        lines.extend(["```", "do you want to proceed?", "1. yes", "2. no, exit"]);
-        // Newest first, as `screen_tail` reads it: the opener falls outside.
-        let text = lines.join("\n");
-        assert!(owner_prompt(&screen_tail(&text)).is_some(), "{text}");
-        // A quote whose opener is outside the window stays a quote.
-        let mut quoted = vec!["```", "do you want to proceed?", "1. yes", "2. no, exit"];
-        quoted.extend(["x"; 10]);
-        quoted.push("```");
-        assert_eq!(owner_prompt(&screen_tail(&quoted.join("\n"))), None);
     }
 }

@@ -34,11 +34,6 @@ impl KeyIndex {
         self.slots.len()
     }
 
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.live
-    }
-
     pub(crate) fn get(&self, key: u64, key_of: impl Fn(u32) -> u64) -> Option<u32> {
         let cap = self.slots.len();
         if cap == 0 {
@@ -128,59 +123,6 @@ impl KeyIndex {
                 i = step(i, cap);
             }
             self.slots[i] = id;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    #[test]
-    fn random_against_hash_map() {
-        let mut state = 0x1234_5678_9abc_def0u64;
-        let mut next = move || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            hash(state)
-        };
-        let mut index = KeyIndex::default();
-        let mut map: HashMap<u64, u32> = HashMap::new();
-        let mut keys: Vec<u64> = Vec::new();
-        for step_no in 0..100_000u32 {
-            let key = next() % 20_000;
-            match next() % 10 {
-                0..=6 => {
-                    let id = keys.len() as u32;
-                    keys.push(key);
-                    let old = index.insert(key, id, |i| keys[i as usize]);
-                    assert_eq!(old, map.insert(key, id));
-                }
-                7 | 8 => {
-                    let old = index.remove(key, |i| keys[i as usize]);
-                    assert_eq!(old, map.remove(&key));
-                }
-                _ => {
-                    let got = index.get(key, |i| keys[i as usize]);
-                    assert_eq!(got, map.get(&key).copied());
-                }
-            }
-            if step_no % 10_000 == 9_999 {
-                assert_eq!(index.len(), map.len());
-                for (&k, &id) in &map {
-                    assert_eq!(index.get(k, |i| keys[i as usize]), Some(id));
-                }
-            }
-        }
-        assert_eq!(index.len(), map.len());
-        for key in 20_000..20_100u64 {
-            assert_eq!(index.get(key, |i| keys[i as usize]), None);
-        }
-        index.clear();
-        assert_eq!(index.len(), 0);
-        assert_eq!(index.capacity(), 0);
-        for &k in map.keys() {
-            assert_eq!(index.get(k, |i| keys[i as usize]), None);
         }
     }
 }

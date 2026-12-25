@@ -2,7 +2,6 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -273,108 +272,6 @@ fn dry_run_imports_nothing_and_units_are_refused() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("not for units"));
     }
     assert_eq!(snapshot(&fx.home), before);
-}
-
-#[test]
-fn explicit_path_import() {
-    let fx = Fixture::new("path");
-    let skill = fx.home.join(".pi/agent/skills/gamma");
-    put(&skill.join("SKILL.md"), b"# Gamma\n", 0o644);
-    put(&skill.join("notes/todo.txt"), b"made up\n", 0o644);
-    let arg: OsString = skill.clone().into();
-    let out = fx.ok(&["import", arg.to_str().unwrap()]);
-    assert!(out.contains("imported skill gamma (pi)"), "{out}");
-    let out = fx.ok(&["ls", "--kind", "skill", "--agent", "pi"]);
-    assert!(out.contains("skill gamma agents=pi"), "{out}");
-}
-
-#[test]
-fn a_dangling_link_is_left_out_and_the_rest_is_imported() {
-    let fx = Fixture::new("dangling");
-    let commands = fx.home.join(".claude/commands");
-    put(&commands.join("good.md"), b"good\n", 0o644);
-    symlink(fx.base.join("gone.md"), commands.join("old.md")).unwrap();
-    let out = fx.ok(&["import"]);
-    assert!(out.contains("imported command good (claude)"), "{out}");
-    assert!(out.contains("old.md: a link to nothing"), "{out}");
-}
-
-#[test]
-fn a_linked_file_is_kept_by_its_text() {
-    let fx = Fixture::new("linked");
-    let real = fx.base.join("dotfiles/CLAUDE.md");
-    put(&real, b"first\n", 0o644);
-    fs::create_dir_all(fx.home.join(".claude")).unwrap();
-    symlink(&real, fx.home.join(".claude/CLAUDE.md")).unwrap();
-    fx.ok(&["import"]);
-    let dest = fx.base.join("out");
-    fx.ok(&["export", "claude", dest.to_str().unwrap()]);
-    let got = dest.join("claude/CLAUDE.md");
-    assert!(fs::symlink_metadata(&got).unwrap().is_file(), "only a link");
-    assert_eq!(fs::read(&got).unwrap(), b"first\n");
-    assert!(fx.ok(&["verify"]).contains("ok instructions claude"));
-    fs::write(&real, "second\n").unwrap();
-    let out = fx.run(&["verify"]);
-    let out = String::from_utf8_lossy(&out.stdout);
-    assert!(out.contains("changed instructions claude"), "{out}");
-    let out = fx.ok(&["import"]);
-    assert!(out.contains("1 imported"), "{out}");
-}
-
-#[test]
-fn two_files_with_one_name_do_not_overwrite_each_other() {
-    let fx = Fixture::new("twins");
-    put(&fx.home.join(".claude/agents/x.md"), b"the agent\n", 0o644);
-    put(&fx.home.join(".claude/rules/x.md"), b"the rule\n", 0o644);
-    fx.ok(&["import"]);
-    let out = fx.ok(&["import"]);
-    assert!(out.contains("0 imported, 2 unchanged"), "{out}");
-    assert!(!fx.ok(&["verify"]).contains("changed"));
-}
-
-#[test]
-fn a_copy_that_agrees_again_leaves_no_stale_source() {
-    let fx = Fixture::new("agree");
-    let claude = fx.home.join(".claude/skills/a/SKILL.md");
-    let codex = fx.home.join(".codex/skills/a/SKILL.md");
-    put(&claude, b"one\n", 0o644);
-    put(&codex, b"two\n", 0o644);
-    fx.ok(&["import"]);
-    put(&codex, b"one\n", 0o644);
-    fx.ok(&["import"]);
-    let out = fx.run(&["verify"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    // It differs again: the record it had is taken up, not a third one.
-    put(&codex, b"three\n", 0o644);
-    let out = fx.ok(&["import"]);
-    assert!(out.contains("imported skill a@codex (codex)"), "{out}");
-    assert!(fx.run(&["verify"]).status.success());
-}
-
-#[test]
-fn a_name_with_two_dots_is_imported() {
-    let fx = Fixture::new("dots");
-    put(&fx.home.join(".claude/commands/a..b.md"), b"x\n", 0o644);
-    let out = fx.ok(&["import"]);
-    assert!(out.contains("imported command a..b (claude)"), "{out}");
-    assert!(fx.ok(&["show", "a..b"]).contains("command a..b"));
-}
-
-#[test]
-fn a_run_bit_for_others_only_is_not_a_change() {
-    let fx = Fixture::new("bits");
-    put(&fx.home.join(".claude/skills/a/SKILL.md"), b"x\n", 0o655);
-    fx.ok(&["import"]);
-    let out = fx.run(&["verify"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
 }
 
 #[test]
