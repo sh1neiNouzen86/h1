@@ -12,10 +12,13 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tiny_http::{Header, Method, Response, Server};
 
 const PAGE: &str = include_str!("hub.html");
+
+/// How long one refresh of the page waits for the daemons.
+const ANSWER_BY: Duration = Duration::from_secs(2);
 
 pub fn page() -> &'static str {
     PAGE
@@ -141,17 +144,23 @@ pub fn collect(home: &Path) -> Value {
             }
         }
     }
-    // Ask in parallel: one hung or dead daemon must not stall the rest.
-    let mut found: Vec<(SystemTime, Value)> = std::thread::scope(|s| {
-        let handles: Vec<_> = infos
-            .into_iter()
-            .map(|(at, info)| s.spawn(move || ask(info).map(|entry| (at, entry))))
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
-    });
+    // Ask in parallel. A scope that has not answered by the deadline is left
+    // out this time; its thread ends by itself at the client's own timeout.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (at, info) in infos {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            if let Some(entry) = ask(info) {
+                let _ = tx.send((at, entry));
+            }
+        });
+    }
+    drop(tx);
+    let end = Instant::now() + ANSWER_BY;
+    let mut found: Vec<(SystemTime, Value)> = Vec::new();
+    while let Ok(one) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        found.push(one);
+    }
     // Newest runs first, so a fresh scope shows at the top without a reload.
     found.sort_by(|a, b| {
         b.0.cmp(&a.0)
@@ -213,19 +222,17 @@ pub fn live_hub(home: &Path) -> Option<String> {
     let token = record["token"].as_str().filter(|t| !t.is_empty())?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_read_timeout(Some(ANSWER_BY + Duration::from_secs(1)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
     let request = format!(
         "POST /v1/all HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-h1-token: {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
     );
     stream.write_all(request.as_bytes()).ok()?;
-    let mut reply = String::new();
-    stream.take(4096).read_to_string(&mut reply).ok()?;
-    reply
-        .lines()
-        .next()
-        .filter(|line| line.contains(" 200"))
-        .map(|_| format!("http://127.0.0.1:{port}/#t={token}"))
+    // Only the status line matters: the body is never decoded.
+    let mut head = [0u8; 12]; // "HTTP/1.1 200"
+    stream.read_exact(&mut head).ok()?;
+    head.ends_with(b" 200")
+        .then(|| format!("http://127.0.0.1:{port}/#t={token}"))
 }
 
 fn reuse(url: &str, print: bool, open: &dyn Fn(&str) -> Result<(), String>) -> Result<(), String> {

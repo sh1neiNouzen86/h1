@@ -257,3 +257,55 @@ fn a_card_says_its_unit_is_waiting_on_the_owner() {
     // An ended terminal of the same name keeps its own ending.
     assert_eq!(entry["terminals"][1]["note"], "killed: by hand");
 }
+
+#[test]
+fn a_hung_daemon_does_not_stall_the_page() {
+    let home = std::env::temp_dir().join(format!("h1-hub-hung-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // Accepts (the backlog does) and never answers.
+    let hung = TcpListener::bind("127.0.0.1:0").unwrap();
+    for (dir, port) in [
+        ("scope-a-1", fake_daemon("/tmp/scope-a")),
+        ("scope-h-2", hung.local_addr().unwrap().port()),
+    ] {
+        let at = home.join("scopes").join(dir);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(
+            at.join("daemon.json"),
+            json!({"port": port, "token": "daemon-secret", "pid": 1, "scope": "/tmp/x"})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let began = std::time::Instant::now();
+    let out = collect(&home);
+    let took = began.elapsed();
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(took.as_secs() < 5, "took {took:?}");
+    assert_eq!(out["scopes"].as_array().unwrap().len(), 1, "{out}");
+}
+
+#[test]
+fn a_slow_or_long_answer_still_proves_the_hub_alive() {
+    let home = std::env::temp_dir().join(format!("h1-hub-long-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    for (wait_ms, pad) in [(0, 1), (1200, 0)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+            // Byte 4096 of the reply falls inside a three-byte character.
+            let fill = "x".repeat((4096 - head.len() - 1) % 3 * pad);
+            let body = format!("{fill}{}", "\u{2500}".repeat(3000 * pad));
+            let _ = write!(stream, "{head}{body}");
+        });
+        record_hub(&home, port, "hub-secret").unwrap();
+        assert!(live_hub(&home).is_some(), "wait {wait_ms} ms, pad {pad}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
