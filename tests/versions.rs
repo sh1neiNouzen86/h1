@@ -262,3 +262,33 @@ fn a_refused_exact_restore_removes_nothing() {
     assert_eq!(read(&scope.join("thing/inner.txt")), "inner\n");
     assert_eq!(read(&scope.join("thing/keep.txt")), "keep\n");
 }
+
+#[test]
+fn restore_never_removes_a_file_no_version_could_hold() {
+    let dir = folder("restore-unversioned");
+    let scope = dir.join("scope");
+    let secret = "hunter2-secret".to_string();
+    let store = GitVersions::new(&scope, &dir.join("state"), vec![secret.clone()]).unwrap();
+    fs::write(scope.join("a.txt"), "one\n").unwrap();
+    fs::write(scope.join(".gitignore"), "ignored.db\nbuild/\n").unwrap();
+    let start = take(&store, "u", "start");
+
+    fs::create_dir_all(scope.join("build")).unwrap();
+    fs::create_dir_all(scope.join("inner/.git")).unwrap();
+    let held = [
+        ".env",
+        "prod.env",
+        "ignored.db",
+        "build/out",
+        "token.txt",
+        "inner/file",
+    ];
+    for name in held {
+        fs::write(scope.join(name), format!("{secret}\n")).unwrap();
+    }
+    for name in held {
+        let refused = store.restore(&start, &[scope.join("a.txt"), scope.join(name)]);
+        assert!(refused.is_err(), "{name} was not refused");
+        assert!(scope.join(name).exists(), "{name} was removed");
+    }
+}

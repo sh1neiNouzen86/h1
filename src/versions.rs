@@ -170,6 +170,19 @@ fn clean(name: &str) -> String {
     }
 }
 
+/// Env files and H1's or git's own folders are never put in a version.
+fn env_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    name.starts_with(".env")
+        || name.ends_with(".env")
+        || path
+            .components()
+            .any(|c| c.as_os_str() == ".h1" || c.as_os_str() == ".git")
+}
+
 fn io<T>(r: std::io::Result<T>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
@@ -411,6 +424,27 @@ impl GitVersions {
         }
         Ok(out)
     }
+    /// True for a file no snapshot holds, so that a version lacking it says
+    /// nothing about whether it existed.
+    fn never_versioned(&self, rel: &Path) -> Result<bool, String> {
+        let embedded = rel
+            .ancestors()
+            .skip(1)
+            .any(|d| !d.as_os_str().is_empty() && self.scope.join(d).join(".git").exists());
+        if env_file(rel) || embedded {
+            return Ok(true);
+        }
+        let mut stdin = rel.as_os_str().as_encoded_bytes().to_vec();
+        stdin.push(0);
+        let args = ["check-ignore", "-z", "--no-index", "--stdin"];
+        // 1 is "not ignored"; anything else, a failure too, keeps the file.
+        if self.run(&args, None, Some(&stdin))?.0 != 1 {
+            return Ok(true);
+        }
+        Ok(fs::read(self.scope.join(rel))
+            .is_ok_and(|b| self.secrets.iter().any(|s| contains(&b, s.as_bytes()))))
+    }
+
     /// Take ignored files, env files and secret-bearing files back out of
     /// the index. Secret-bearing files are named in the return value.
     fn prune(&self, index: &Path) -> Result<Vec<PathBuf>, String> {
@@ -441,16 +475,7 @@ impl GitVersions {
         let mut remove: Vec<String> = Vec::new();
         let mut skipped = Vec::new();
         for path in &paths {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let env_file = name.starts_with(".env")
-                || name.ends_with(".env")
-                || path
-                    .components()
-                    .any(|c| c.as_os_str() == ".h1" || c.as_os_str() == ".git");
-            if env_file || ignored.contains(path) {
+            if env_file(path) || ignored.contains(path) {
                 remove.push(path.to_string_lossy().into_owned());
                 continue;
             }
@@ -923,6 +948,12 @@ impl Versions for GitVersions {
             let entries = self.tree_entries(&id, Some(std::slice::from_ref(&rel)))?;
             if entries.is_empty() {
                 check_remove(&self.scope, &rel)?;
+                if self.scope.join(&rel).exists() && self.never_versioned(&rel)? {
+                    return Err(format!(
+                        "{} is never versioned; restore will not remove it",
+                        rel.display()
+                    ));
+                }
             }
             for (_, _, entry) in &entries {
                 check_write(&self.scope, entry, &[])?;
