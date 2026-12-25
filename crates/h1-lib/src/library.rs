@@ -414,6 +414,18 @@ impl Library {
                     records[i] = record;
                     imported += 1;
                 }
+                // Its differing copy elsewhere is no longer this file.
+                let at = source_of(p);
+                for &j in same.iter().filter(|&&j| j != i) {
+                    let mut meta = records[j].meta.clone();
+                    let had = meta.sources.len();
+                    meta.sources.retain(|s| !replaces(&at, s));
+                    if meta.sources.len() != had {
+                        meta.agents = agents_of(&meta.sources);
+                        let old_tree = records[j].tree.clone();
+                        records[j] = self.commit(&old_tree, Some(&records[j].clone()), &meta)?;
+                    }
+                }
                 self.append_blobs(&tree)?;
                 continue;
             }
@@ -449,14 +461,21 @@ impl Library {
                 let record = self.commit(&old_tree, Some(&records[i].clone()), &meta)?;
                 records[i] = record;
             }
+            // A record every source has left is taken up again by its name.
+            let left = format!("{}@{}", p.cand.name, p.cand.agent);
+            let left = same
+                .iter()
+                .copied()
+                .find(|&i| records[i].meta.sources.is_empty() && records[i].meta.name == left);
             let name = if same.is_empty() {
                 p.cand.name.clone()
             } else {
                 // Differing copies stay side by side as name and name@agent.
                 let wanted = format!("{}@{}", p.cand.name, p.cand.agent);
-                if records
-                    .iter()
-                    .any(|r| r.meta.kind == p.cand.kind && r.meta.name == wanted)
+                if left.is_none()
+                    && records
+                        .iter()
+                        .any(|r| r.meta.kind == p.cand.kind && r.meta.name == wanted)
                 {
                     let mut n = 2;
                     loop {
@@ -482,12 +501,16 @@ impl Library {
                 project: p.cand.project.clone(),
                 installed_from: p.cand.installed_from.clone(),
             };
-            let record = self.commit(&tree, None, &meta)?;
+            let parent = left.map(|i| records[i].clone());
+            let record = self.commit(&tree, parent.as_ref(), &meta)?;
             lines.push(format!(
                 "imported {} {} ({})",
                 meta.kind, meta.name, p.cand.agent
             ));
-            records.push(record);
+            match left {
+                Some(i) => records[i] = record,
+                None => records.push(record),
+            }
             imported += 1;
             self.append_blobs(&tree)?;
         }

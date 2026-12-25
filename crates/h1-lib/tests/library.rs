@@ -331,3 +331,26 @@ fn two_files_with_one_name_do_not_overwrite_each_other() {
     assert!(out.contains("0 imported, 2 unchanged"), "{out}");
     assert!(!fx.ok(&["verify"]).contains("changed"));
 }
+
+#[test]
+fn a_copy_that_agrees_again_leaves_no_stale_source() {
+    let fx = Fixture::new("agree");
+    let claude = fx.home.join(".claude/skills/a/SKILL.md");
+    let codex = fx.home.join(".codex/skills/a/SKILL.md");
+    put(&claude, b"one\n", 0o644);
+    put(&codex, b"two\n", 0o644);
+    fx.ok(&["import"]);
+    put(&codex, b"one\n", 0o644);
+    fx.ok(&["import"]);
+    let out = fx.run(&["verify"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // It differs again: the record it had is taken up, not a third one.
+    put(&codex, b"three\n", 0o644);
+    let out = fx.ok(&["import"]);
+    assert!(out.contains("imported skill a@codex (codex)"), "{out}");
+    assert!(fx.run(&["verify"]).status.success());
+}
