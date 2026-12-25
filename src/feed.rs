@@ -33,8 +33,15 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
-/// The entries in the lines of a pi or Claude Code session.
-fn parse(who: &str, lines: &str) -> Vec<Value> {
+/// The entries in the lines of a pi or Claude Code session. Secrets are
+/// masked before anything is cut: half a secret would pass a later mask.
+fn parse(who: &str, lines: &str, secrets: &[String]) -> Vec<Value> {
+    let hide = |text: &str| {
+        secrets
+            .iter()
+            .filter(|s| !s.is_empty())
+            .fold(text.to_owned(), |t, s| t.replace(s.as_str(), "<secret>"))
+    };
     let mut out = Vec::new();
     for line in lines.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -55,13 +62,14 @@ fn parse(who: &str, lines: &str) -> Vec<Value> {
             }
         };
         match &v["message"]["content"] {
-            Value::String(text) => put(short(text, 900), false),
+            Value::String(text) => put(short(&hide(text), 900), false),
             Value::Array(blocks) => {
                 for b in blocks {
                     match b["type"].as_str() {
-                        Some("text") => {
-                            put(short(b["text"].as_str().unwrap_or_default(), 900), false)
-                        }
+                        Some("text") => put(
+                            short(&hide(b["text"].as_str().unwrap_or_default()), 900),
+                            false,
+                        ),
                         Some("toolCall" | "tool_use") => {
                             let given = if b["arguments"].is_object() {
                                 &b["arguments"]
@@ -72,6 +80,7 @@ fn parse(who: &str, lines: &str) -> Vec<Value> {
                                 .iter()
                                 .find_map(|k| given[*k].as_str())
                                 .unwrap_or_default();
+                            let what = hide(what);
                             let what = what.lines().next().unwrap_or_default();
                             let name = b["name"].as_str().unwrap_or("tool");
                             put(short(&format!("{name}  {what}"), 140), true);
@@ -112,7 +121,7 @@ fn tail(path: &Path) -> Option<String> {
 }
 
 /// The newest entries of every unit under `units`, oldest first.
-pub fn read(units: &Path) -> Vec<Value> {
+pub fn read(units: &Path, secrets: &[String]) -> Vec<Value> {
     let mut out = Vec::new();
     for unit in std::fs::read_dir(units).into_iter().flatten().flatten() {
         // Folders are `name.try`.
@@ -124,7 +133,7 @@ pub fn read(units: &Path) -> Vec<Value> {
         sessions(&unit.path().join("session"), 3, &mut files);
         for file in files {
             if let Some(lines) = tail(&file) {
-                out.extend(parse(who, &lines));
+                out.extend(parse(who, &lines, secrets));
             }
         }
     }
@@ -150,7 +159,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let out = read(&root);
+        let out = read(&root, &[]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["who"], "scout-1");

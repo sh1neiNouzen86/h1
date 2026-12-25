@@ -261,7 +261,8 @@ impl Daemon {
             }
             "feed" => {
                 let units = scope::state_dir(&self.scope).join("units");
-                Ok(self.redacted(json!({ "entries": crate::feed::read(&units) })))
+                let entries = crate::feed::read(&units, &self.secrets());
+                Ok(self.redacted(json!({ "entries": entries })))
             }
             "down" => {
                 self.stop();
