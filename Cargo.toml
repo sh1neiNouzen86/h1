@@ -3,7 +3,7 @@ name = "h1"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 description = "One runtime per scope: environment, terminals, services and agent units from one battle plan"
 publish = false
 

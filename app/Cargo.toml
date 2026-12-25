@@ -2,7 +2,7 @@
 name = "h1-app"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 publish = false
 
 # Its own workspace: the runtime builds and tests without a desktop's libraries.
