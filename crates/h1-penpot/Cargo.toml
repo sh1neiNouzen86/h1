@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Small client for the Penpot RPC API, used by the h1 penpot verbs"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 
 [dependencies]
 anyhow = "1.0"

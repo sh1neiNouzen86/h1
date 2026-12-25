@@ -55,4 +55,4 @@ This project was extracted from [agent-toolkit](https://github.com/TuanKietTran/
 falls back to the configured fallback model; point h1 at a checkout with `H1_SYSTEM_ONE_DIR` or
 `h1 doctor --set-system-one <dir>`.
 
-MIT, see [LICENSE](LICENSE).
+MIT-NC, see [LICENSE](LICENSE).

@@ -3,7 +3,7 @@ name = "h1-store"
 version = "0.1.0"
 edition = "2024"
 description = "Encrypted credential store for h1 (age passphrase file)"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 
 [dependencies]
 age = "0.12.1"

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Battleplan (.bp) parser, vault and launcher plan for h1 agent labs"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 
 [dependencies]
 h1-reap = { path = "../h1-reap" }

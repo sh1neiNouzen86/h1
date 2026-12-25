@@ -3,7 +3,7 @@ name = "h1-tokens"
 version = "0.1.0"
 edition = "2024"
 description = "Token accounting from harness transcripts for h1"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 
 [dependencies]
 serde_json = "1.0.154"
