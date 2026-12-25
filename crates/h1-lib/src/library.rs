@@ -1254,7 +1254,14 @@ fn prepare(home: &Path, cand: Candidate, notes: &mut Vec<String>) -> R<Option<Pr
         return Ok(None);
     }
     let mut files = Vec::new();
-    if io(fs::metadata(&cand.source))?.is_dir() {
+    let Ok(md) = fs::metadata(&cand.source) else {
+        notes.push(format!(
+            "left out {}: a link to nothing",
+            cand.source.display()
+        ));
+        return Ok(None);
+    };
+    if md.is_dir() {
         if fs::symlink_metadata(cand.source.join(".git")).is_ok() {
             notes.push(format!(
                 "left out {}: a folder with its own .git",

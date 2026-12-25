@@ -287,3 +287,14 @@ fn explicit_path_import() {
     let out = fx.ok(&["ls", "--kind", "skill", "--agent", "pi"]);
     assert!(out.contains("skill gamma agents=pi"), "{out}");
 }
+
+#[test]
+fn a_dangling_link_is_left_out_and_the_rest_is_imported() {
+    let fx = Fixture::new("dangling");
+    let commands = fx.home.join(".claude/commands");
+    put(&commands.join("good.md"), b"good\n", 0o644);
+    symlink(fx.base.join("gone.md"), commands.join("old.md")).unwrap();
+    let out = fx.ok(&["import"]);
+    assert!(out.contains("imported command good (claude)"), "{out}");
+    assert!(out.contains("old.md: a link to nothing"), "{out}");
+}
