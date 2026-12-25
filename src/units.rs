@@ -2507,7 +2507,9 @@ impl Units {
                         self.win(plan, mux, i, "already done: its check passes");
                         continue;
                     }
-                    if let Some(dep) = self.failed_dep(plan, at) {
+                    if !self.list[i].watch
+                        && let Some(dep) = self.failed_dep(plan, at)
+                    {
                         let why = format!("blocked: {dep} failed");
                         let u = &mut self.list[i];
                         u.state = State::Failed;
