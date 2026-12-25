@@ -321,8 +321,36 @@ impl Library {
         self.git(Some(&root), &["read-tree", "--empty"])?;
         // -f: a .gitignore inside a skill must not drop its files.
         let mut args: Vec<&str> = vec!["add", "-f", "--"];
-        args.extend(prepared.files.iter().map(|(rel, _)| rel.as_str()));
-        self.git(Some(&root), &args)?;
+        let mut linked = Vec::new();
+        for (rel, path) in &prepared.files {
+            // Where the file is not at its own name, git would add the link.
+            if *path == root.join(rel) {
+                args.push(rel);
+            } else {
+                linked.push((rel, path));
+            }
+        }
+        if args.len() > 3 {
+            self.git(Some(&root), &args)?;
+        }
+        for (rel, path) in linked {
+            let (mode, _) = self.file_entry(path)?;
+            let oid = self.git_text(
+                None,
+                &[
+                    "hash-object",
+                    "-w",
+                    "--no-filters",
+                    "--",
+                    &path.display().to_string(),
+                ],
+            )?;
+            let info = format!("{mode},{oid},{rel}");
+            self.git(
+                Some(&root),
+                &["update-index", "--add", "--cacheinfo", &info],
+            )?;
+        }
         let tree = self.git_text(Some(&root), &["write-tree"])?;
         let _ = fs::remove_file(index);
         Ok(tree)
@@ -1277,14 +1305,22 @@ fn prepare(home: &Path, cand: Candidate, notes: &mut Vec<String>) -> R<Option<Pr
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        if secret_name(&name) {
+        // A linked file is kept by its text, as a linked skill folder is.
+        let real = io(fs::canonicalize(&cand.source))?;
+        let target = real.file_name().unwrap_or_default().to_string_lossy();
+        if secret_name(&name) || secret_name(&target) {
             notes.push(format!(
                 "left out {}: credentials or settings never go in",
                 cand.source.display()
             ));
             return Ok(None);
         }
-        files.push((name, cand.source.clone()));
+        if let Some(why) = forbidden(&real, &home) {
+            notes.push(format!("left out {}: {why}", cand.source.display()));
+            return Ok(None);
+        }
+        let linked = fs::symlink_metadata(&cand.source).is_ok_and(|m| m.is_symlink());
+        files.push((name, if linked { real } else { cand.source.clone() }));
     }
     if files.is_empty() {
         notes.push(format!(

@@ -298,3 +298,25 @@ fn a_dangling_link_is_left_out_and_the_rest_is_imported() {
     assert!(out.contains("imported command good (claude)"), "{out}");
     assert!(out.contains("old.md: a link to nothing"), "{out}");
 }
+
+#[test]
+fn a_linked_file_is_kept_by_its_text() {
+    let fx = Fixture::new("linked");
+    let real = fx.base.join("dotfiles/CLAUDE.md");
+    put(&real, b"first\n", 0o644);
+    fs::create_dir_all(fx.home.join(".claude")).unwrap();
+    symlink(&real, fx.home.join(".claude/CLAUDE.md")).unwrap();
+    fx.ok(&["import"]);
+    let dest = fx.base.join("out");
+    fx.ok(&["export", "claude", dest.to_str().unwrap()]);
+    let got = dest.join("claude/CLAUDE.md");
+    assert!(fs::symlink_metadata(&got).unwrap().is_file(), "only a link");
+    assert_eq!(fs::read(&got).unwrap(), b"first\n");
+    assert!(fx.ok(&["verify"]).contains("ok instructions claude"));
+    fs::write(&real, "second\n").unwrap();
+    let out = fx.run(&["verify"]);
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(out.contains("changed instructions claude"), "{out}");
+    let out = fx.ok(&["import"]);
+    assert!(out.contains("1 imported"), "{out}");
+}
