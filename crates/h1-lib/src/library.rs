@@ -729,7 +729,8 @@ impl Library {
             .to_string();
             Ok(("120000".into(), oid))
         } else {
-            let mode = if md.permissions().mode() & 0o111 != 0 {
+            // As git does: only the owner's run bit counts.
+            let mode = if md.permissions().mode() & 0o100 != 0 {
                 "100755"
             } else {
                 "100644"

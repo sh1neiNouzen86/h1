@@ -363,3 +363,16 @@ fn a_name_with_two_dots_is_imported() {
     assert!(out.contains("imported command a..b (claude)"), "{out}");
     assert!(fx.ok(&["show", "a..b"]).contains("command a..b"));
 }
+
+#[test]
+fn a_run_bit_for_others_only_is_not_a_change() {
+    let fx = Fixture::new("bits");
+    put(&fx.home.join(".claude/skills/a/SKILL.md"), b"x\n", 0o655);
+    fx.ok(&["import"]);
+    let out = fx.run(&["verify"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
