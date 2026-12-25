@@ -621,6 +621,12 @@ impl GitVersions {
         Ok(fork)
     }
 
+    /// Refuse a bad id or path before anything is written.
+    pub fn check(&self, id: &VersionId, paths: &[PathBuf]) -> Result<(), String> {
+        self.resolve(id)?;
+        paths.iter().try_for_each(|p| self.relative(p).map(|_| ()))
+    }
+
     /// Files `later` has that `earlier` did not: what restoring `earlier`
     /// over `later` leaves where they are.
     pub fn added(&self, earlier: &VersionId, later: &VersionId) -> Result<Vec<String>, String> {

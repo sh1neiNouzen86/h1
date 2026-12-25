@@ -1058,6 +1058,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .collect::<Result<_, _>>()?;
             let store = version_store(&scope)?;
             let id = VersionId(id);
+            store.check(&id, &paths)?;
             // What is here now, so that a restore can be undone.
             let before =
                 store.snapshot(&Who::shared(), h1::versions::Paths::All, "before restore")?;
@@ -1076,7 +1077,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     let left = store.added(&id, &before)?;
                     if !left.is_empty() {
                         println!("newer files left in place (name them to remove them):");
-                        println!("  h1 restore {id} -- {}", left.join(" "));
+                        // Whole paths, quoted for a shell: the names are relative
+                        // to the scope, which need not be the current folder.
+                        let quoted: Vec<String> = left
+                            .iter()
+                            .map(|p| store.scope().join(p).display().to_string())
+                            .map(|p| format!("'{}'", p.replace('\'', r"'\''")))
+                            .collect();
+                        println!("  h1 restore {id} -- {}", quoted.join(" "));
                     }
                 }
             }
