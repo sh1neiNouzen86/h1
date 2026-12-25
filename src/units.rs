@@ -168,6 +168,35 @@ fn footer(line: &str) -> bool {
     .any(|f| line.contains(f))
 }
 
+/// A box border or separator row: nothing but box-drawing characters.
+fn rule(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty()
+        && t.chars()
+            .all(|c| c == ' ' || ('\u{2500}'..='\u{257f}').contains(&c))
+}
+
+/// The last 12 non-empty lines of a screen, newest first.
+fn screen_tail(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let mut tail = lines
+        .iter()
+        .take(12)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    // A fence opened above the window is still open where the window starts.
+    let above = lines.iter().skip(12);
+    if above.filter(|l| l.trim_start().starts_with("```")).count() % 2 == 1 {
+        tail.push_str("\n```"); // newest first, so this is the oldest line
+    }
+    tail
+}
+
 /// The owner prompt a screen tail is held at, if any. `tail` is the last
 /// non-empty screen lines, newest first, lower case. A phrase alone is
 /// not a prompt: a unit quoting one in prose, code or grep output must
@@ -196,7 +225,7 @@ fn owner_prompt(tail: &str) -> Option<&'static str> {
         match last {
             Some(last) => lines[last + 1..]
                 .iter()
-                .all(|l| footer(l) || answer(l).is_some()),
+                .all(|l| rule(l) || footer(l) || answer(l).is_some()),
             None => false,
         }
     };
@@ -221,7 +250,9 @@ fn owner_prompt(tail: &str) -> Option<&'static str> {
         let below = &lines[i + 1..(i + 9).min(lines.len())];
         let answered = below.iter().any(|l| answer(l).is_some());
         let hinted = below.iter().any(|l| footer(l));
-        if (answered && settled(i + 1)) || (hinted && below.len() <= 3) {
+        if (answered && settled(i + 1))
+            || (hinted && below.iter().filter(|l| !rule(l)).count() <= 3)
+        {
             return Some(phrase);
         }
     }
@@ -2748,12 +2779,7 @@ impl Units {
         let spoke = is_pi(&house.run) && !u.doing.is_empty();
         let tail = if !spoke && pane.alive() && pane.quiet() >= Duration::from_secs(10) {
             let text = pane.text().to_lowercase();
-            let lines: Vec<&str> = text
-                .lines()
-                .rev()
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            lines.into_iter().take(12).collect::<Vec<_>>().join("\n")
+            screen_tail(&text)
         } else {
             String::new()
         };
@@ -2883,7 +2909,7 @@ impl Units {
 
 #[cfg(test)]
 mod prompt_tests {
-    use super::owner_prompt;
+    use super::{owner_prompt, screen_tail};
 
     /// A screen in reading order, as `watch` hands it over: last
     /// non-empty lines, newest first, lower case.
@@ -3069,5 +3095,45 @@ mod prompt_tests {
             ])),
             None
         );
+    }
+
+    #[test]
+    fn a_dialog_in_a_box_is_caught() {
+        let bottom = "\u{2570}\u{2500}\u{2500}\u{256f}";
+        assert!(
+            owner_prompt(&screen(&[
+                "\u{2502} do you want to proceed?",
+                "\u{2502} \u{276f} 1. yes",
+                "\u{2502}   2. no, exit",
+                bottom,
+            ]))
+            .is_some()
+        );
+        // Known by its key hint; the border is no fourth line below it.
+        assert!(
+            owner_prompt(&screen(&[
+                "allow this command?",
+                "  cargo test",
+                "\u{2500}\u{2500}\u{2500}",
+                "  in the workspace",
+                "press enter to confirm",
+            ]))
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn a_fence_cut_off_by_the_window_hides_only_what_it_holds() {
+        let mut lines = vec!["```", "output"];
+        lines.extend(["more output"; 8]);
+        lines.extend(["```", "do you want to proceed?", "1. yes", "2. no, exit"]);
+        // Newest first, as `screen_tail` reads it: the opener falls outside.
+        let text = lines.join("\n");
+        assert!(owner_prompt(&screen_tail(&text)).is_some(), "{text}");
+        // A quote whose opener is outside the window stays a quote.
+        let mut quoted = vec!["```", "do you want to proceed?", "1. yes", "2. no, exit"];
+        quoted.extend(["x"; 10]);
+        quoted.push("```");
+        assert_eq!(owner_prompt(&screen_tail(&quoted.join("\n"))), None);
     }
 }
