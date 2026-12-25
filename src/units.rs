@@ -290,6 +290,9 @@ pub struct Unit {
     pub tokens: Option<u64>,
     pub note: String,
     pub doing: String,
+    /// Why the previous attempt was lost; `note` gets overwritten by waits.
+    #[serde(skip)]
+    lost: String,
     /// For a review unit: the unit it judges. Empty for every other unit.
     #[serde(skip)]
     review_of: String,
@@ -517,6 +520,7 @@ fn blank_unit(name: String, production: String, index: u32, at: usize, checked: 
         attempt: 0,
         pane: None,
         tokens: None,
+        lost: String::new(),
         note: String::new(),
         doing: String::new(),
         said: String::new(),
@@ -1303,7 +1307,7 @@ impl Units {
             text.push_str(&format!(
                 "\nA unit at this post before you was lost ({}). Check what is already in the \
                  folder before you redo anything.",
-                u.note
+                u.lost
             ));
             if let Some(diff) = self
                 .versions
@@ -1835,6 +1839,7 @@ impl Units {
         self.houses.release(&u.house);
         self.kia += 1;
         u.note = why.to_owned();
+        u.lost = why.to_owned();
         u.house_deaths += u32::from(house_fault);
         let Some(a) = agent(plan, u.at) else { return };
         // It may have finished just before it died: look before replacing it.

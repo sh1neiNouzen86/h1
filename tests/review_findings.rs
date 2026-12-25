@@ -94,3 +94,16 @@ fn a_failed_first_line_does_not_hang_a_validating_observer() {
     assert!(run.units.finished(), "the run never ends");
     assert_eq!(run.units.met, Some(false));
 }
+
+#[test]
+fn a_respawn_is_told_why_the_last_unit_was_lost() {
+    let (run, dir) = drive(
+        "lost-reason",
+        r#"if [ -e first ]; then echo ok > out; else echo x > first; fi"#,
+        r#"production "a" { houses = ["shell"] units = 1 respawn = 1 brief = "a" done = "file:out" }"#,
+    );
+    assert_eq!(state_of(&run, "a-1"), State::Done);
+    let brief = std::fs::read_to_string(dir.join("units/a-1.2/brief")).unwrap();
+    assert!(brief.contains("before it was done"), "{brief}");
+    assert!(!brief.contains("waiting:"), "{brief}");
+}
