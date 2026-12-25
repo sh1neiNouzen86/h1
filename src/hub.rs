@@ -85,6 +85,15 @@ pub fn scope_entry(path: &str, state: &Value) -> Value {
                 .iter()
                 .map(|pane| {
                     let screen = pane.get("screen").cloned().unwrap_or_else(|| json!([]));
+                    // The owner wait is noted on the unit, not on its pane.
+                    let note = state["run"]["units"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|u| pane["exit"].is_null() && u["name"] == pane["name"])
+                        .filter_map(|u| u["note"].as_str())
+                        .find(|n| n.starts_with("waiting on the owner"))
+                        .map_or_else(|| pane["note"].clone(), |n| json!(n));
                     json!({
                         "id": pane["id"],
                         "name": pane["name"],
@@ -92,7 +101,7 @@ pub fn scope_entry(path: &str, state: &Value) -> Value {
                         "cols": pane["cols"],
                         "rows": pane["rows"],
                         "exit": pane["exit"],
-                        "note": pane["note"],
+                        "note": note,
                         "command": pane["command"],
                         "screen": screen,
                         "text": text_of(&screen),

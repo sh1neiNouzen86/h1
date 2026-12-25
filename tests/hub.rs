@@ -242,3 +242,18 @@ fn recorded_hub_is_reused_only_while_live() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn a_card_says_its_unit_is_waiting_on_the_owner() {
+    let state = json!({"panes": [
+        {"id": 1, "name": "u-1", "exit": null, "note": "", "screen": []},
+        {"id": 2, "name": "u-1", "exit": 1, "note": "killed: by hand", "screen": []}
+    ], "run": {"units": [
+        {"name": "u-1", "state": "running", "note": "waiting on the owner: permission prompt"}
+    ]}});
+    let entry = scope_entry("/tmp/scope-a", &state);
+    let note = "waiting on the owner: permission prompt";
+    assert_eq!(entry["terminals"][0]["note"], note);
+    // An ended terminal of the same name keeps its own ending.
+    assert_eq!(entry["terminals"][1]["note"], "killed: by hand");
+}
