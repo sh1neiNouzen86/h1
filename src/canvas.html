@@ -658,7 +658,6 @@ async function follow() {
     const line = e => `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ` +
       esc(e.detail.slice(0, 90));
     $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">${line(e)}</div>`).join("");
-    $("latest").innerHTML = events.length ? line(events[events.length - 1]) : "";
     if (p.events.length) refresh();
     setTimeout(follow, 0);
   } catch (e) {
