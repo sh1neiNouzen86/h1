@@ -52,7 +52,8 @@ function render(data){
     el('span','waiting',(c.waiting_owner||0)+' waiting on the owner'),
     el('span',null,' · '+(c.done||0)+' done'));
   const scrolls=new Map();
-  for(const pre of app.querySelectorAll('pre'))scrolls.set(pre.dataset.key,pre.scrollTop);
+  // Kept only where the reader scrolled up: the rest follow their output.
+  for(const pre of app.querySelectorAll('pre'))if(pre.scrollHeight-pre.scrollTop-pre.clientHeight>4)scrolls.set(pre.dataset.key,pre.scrollTop);
   app.replaceChildren();
   let total=0;
   for(const s of scopes){
