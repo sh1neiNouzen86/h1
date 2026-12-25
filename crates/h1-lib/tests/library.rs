@@ -320,3 +320,14 @@ fn a_linked_file_is_kept_by_its_text() {
     let out = fx.ok(&["import"]);
     assert!(out.contains("1 imported"), "{out}");
 }
+
+#[test]
+fn two_files_with_one_name_do_not_overwrite_each_other() {
+    let fx = Fixture::new("twins");
+    put(&fx.home.join(".claude/agents/x.md"), b"the agent\n", 0o644);
+    put(&fx.home.join(".claude/rules/x.md"), b"the rule\n", 0o644);
+    fx.ok(&["import"]);
+    let out = fx.ok(&["import"]);
+    assert!(out.contains("0 imported, 2 unchanged"), "{out}");
+    assert!(!fx.ok(&["verify"]).contains("changed"));
+}

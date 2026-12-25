@@ -419,13 +419,11 @@ impl Library {
             }
             // This agent already has a differing copy of its own: update it,
             // unless the base record is shared with agents still on the old copy.
-            let own = same.iter().copied().find(|&i| {
-                records[i]
-                    .meta
-                    .sources
-                    .iter()
-                    .any(|s| s.agent == p.cand.agent)
-            });
+            let at = source_of(p);
+            let own = same
+                .iter()
+                .copied()
+                .find(|&i| records[i].meta.sources.iter().any(|s| replaces(&at, s)));
             if let Some(i) = own {
                 if records[i].meta.sources.len() == 1 {
                     let mut meta = records[i].meta.clone();
@@ -445,7 +443,7 @@ impl Library {
                 }
                 // It split from the shared copy: the base keeps the other agents.
                 let mut meta = records[i].meta.clone();
-                meta.sources.retain(|s| s.agent != p.cand.agent);
+                meta.sources.retain(|s| !replaces(&at, s));
                 meta.agents = agents_of(&meta.sources);
                 let old_tree = records[i].tree.clone();
                 let record = self.commit(&old_tree, Some(&records[i].clone()), &meta)?;
@@ -812,14 +810,19 @@ fn agents_of(sources: &[Source]) -> Vec<String> {
     agents
 }
 
+/// Whether `new` takes the place of `old`: the same agent's file, still at
+/// its path or moved from one that is gone. Another file of the same name
+/// (an agent's `agents/x.md` and `rules/x.md`) is its own source.
+fn replaces(new: &Source, old: &Source) -> bool {
+    new.agent == old.agent && (new.path == old.path || fs::symlink_metadata(&old.path).is_err())
+}
+
 fn merge_source(meta: &mut Meta, p: &Prepared) {
     let source = source_of(p);
-    if let Some(old) = meta.sources.iter_mut().find(|s| s.agent == source.agent) {
-        *old = source;
-    } else {
-        meta.sources.push(source);
-    }
-    meta.sources.sort_by(|a, b| a.agent.cmp(&b.agent));
+    meta.sources.retain(|old| !replaces(&source, old));
+    meta.sources.push(source);
+    meta.sources
+        .sort_by(|a, b| (&a.agent, &a.path).cmp(&(&b.agent, &b.path)));
     meta.agents = agents_of(&meta.sources);
 }
 
