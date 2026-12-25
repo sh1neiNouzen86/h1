@@ -190,9 +190,10 @@ impl Daemon {
             }
             "screen" => {
                 let name = text(&body, "name")?;
+                let secrets = self.screen_secrets();
                 let pane = self.mux.named(&name);
                 let pane = pane.ok_or_else(|| format!("no pane named {name}"))?;
-                let shown = json!({ "text": pane.text(), "alive": pane.alive() });
+                let shown = json!({ "text": pane.shown_text(&secrets), "alive": pane.alive() });
                 Ok(self.redacted(shown))
             }
             "up" => {
@@ -281,6 +282,14 @@ impl Daemon {
         own.chain(plan).chain(held).collect()
     }
 
+    /// What to mask on a screen. A dead unit's screen still shows the key it
+    /// held, so values hidden earlier count too.
+    fn screen_secrets(&self) -> Vec<String> {
+        let mut secrets = self.secrets();
+        secrets.extend(self.mux.bus.hidden());
+        secrets
+    }
+
     /// Take every secret value out of something about to be shown.
     fn redacted(&self, shown: Value) -> Value {
         redact(shown, &self.secrets())
@@ -305,6 +314,7 @@ impl Daemon {
         let want: Option<HashSet<u64>> = body["want"]
             .as_array()
             .map(|ids| ids.iter().filter_map(Value::as_u64).collect());
+        let secrets = self.screen_secrets();
         let panes: Vec<Value> = self
             .mux
             .panes
@@ -321,7 +331,7 @@ impl Daemon {
                     && want.as_ref().is_none_or(|w| w.contains(&p.id))
                     && known.get(&p.id) != Some(&p.rev)
                 {
-                    out["screen"] = json!(p.styled());
+                    out["screen"] = json!(p.shown(&secrets));
                 }
                 out
             })

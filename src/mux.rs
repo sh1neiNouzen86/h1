@@ -183,10 +183,26 @@ impl Pane {
         Ok(out)
     }
 
-    /// The visible screen as plain text, without trailing blank lines.
+    /// The screen as it may be shown to anyone: secret values masked.
+    pub fn shown(&mut self, secrets: &[String]) -> Vec<Vec<Run>> {
+        let mut rows = self.styled();
+        crate::screen_mask::mask(&mut rows, secrets);
+        rows
+    }
+
+    /// The visible screen as plain text, without trailing blank lines. As it
+    /// is, for H1's own reading; use [`Pane::shown_text`] to send it out.
     pub fn text(&mut self) -> String {
-        let mut lines: Vec<String> = self
-            .styled()
+        Self::plain(&self.styled())
+    }
+
+    /// [`Pane::text`] with secret values masked.
+    pub fn shown_text(&mut self, secrets: &[String]) -> String {
+        Self::plain(&self.shown(secrets))
+    }
+
+    fn plain(rows: &[Vec<Run>]) -> String {
+        let mut lines: Vec<String> = rows
             .iter()
             .map(|row| {
                 let line: String = row.iter().map(|r| r.t.as_str()).collect();

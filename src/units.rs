@@ -1781,10 +1781,11 @@ impl Units {
     /// finished run's logs say how each unit ended.
     fn capture_end(&self, mux: &mut Mux, i: usize, state: &str, why: &str) {
         let unit = &self.list[i];
+        let secrets = self.screen_secrets(mux);
         if let Some(id) = unit.pane
             && let Some(pane) = mux.get_mut(id)
         {
-            let text = pane.text();
+            let text = pane.shown_text(&secrets);
             self.write_attempt(unit, "screen.txt", &text);
         }
         self.write_attempt(unit, "end.txt", &format!("{state}: {why}\n"));
@@ -1792,6 +1793,7 @@ impl Units {
 
     /// Save the screen of every unit still running, before a stop.
     pub fn save_screens(&self, mux: &mut Mux) {
+        let secrets = self.screen_secrets(mux);
         for unit in &self.list {
             if unit.state != State::Running {
                 continue;
@@ -1799,10 +1801,17 @@ impl Units {
             if let Some(id) = unit.pane
                 && let Some(pane) = mux.get_mut(id)
             {
-                let text = pane.text();
+                let text = pane.shown_text(&secrets);
                 self.write_attempt(unit, "screen.txt", &text);
             }
         }
+    }
+
+    /// What to mask in a screen that is written down.
+    fn screen_secrets(&self, mux: &Mux) -> Vec<String> {
+        let mut secrets = mux.bus.hidden();
+        secrets.extend(self.held());
+        secrets
     }
 
     /// Queue an ended unit's work for the indexer.

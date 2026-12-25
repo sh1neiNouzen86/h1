@@ -28,6 +28,7 @@ pub mod recall;
 pub mod recap;
 pub mod run;
 pub mod scope;
+mod screen_mask;
 pub mod secrets;
 pub mod services;
 pub mod session;
