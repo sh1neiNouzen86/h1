@@ -432,10 +432,18 @@ impl Library {
             // This agent already has a differing copy of its own: update it,
             // unless the base record is shared with agents still on the old copy.
             let at = source_of(p);
+            // Its own path first: a source that is gone may be another file's.
+            let holds =
+                |i: &usize, f: &dyn Fn(&Source) -> bool| records[*i].meta.sources.iter().any(f);
             let own = same
                 .iter()
                 .copied()
-                .find(|&i| records[i].meta.sources.iter().any(|s| replaces(&at, s)));
+                .find(|i| holds(i, &|s| *s == at))
+                .or_else(|| {
+                    same.iter()
+                        .copied()
+                        .find(|i| holds(i, &|s| replaces(&at, s)))
+                });
             if let Some(i) = own {
                 if records[i].meta.sources.len() == 1 {
                     let mut meta = records[i].meta.clone();

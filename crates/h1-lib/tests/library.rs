@@ -376,3 +376,19 @@ fn a_run_bit_for_others_only_is_not_a_change() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[test]
+fn a_deleted_twin_does_not_take_the_other_files_update() {
+    let fx = Fixture::new("deleted-twin");
+    let agent = fx.home.join(".claude/agents/x.md");
+    let rule = fx.home.join(".claude/rules/x.md");
+    put(&agent, b"the agent\n", 0o644);
+    put(&rule, b"the rule\n", 0o644);
+    fx.ok(&["import"]);
+    fs::remove_file(&agent).unwrap();
+    put(&rule, b"the rule, edited\n", 0o644);
+    fx.ok(&["import"]);
+    let out = fx.run(&["verify"]);
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.contains("changed"), "{out}");
+}
