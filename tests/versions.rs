@@ -309,3 +309,26 @@ fn a_successor_is_shown_what_the_lost_attempt_changed() {
     assert!(diff.contains("+written-by-the-unit"), "{diff}");
     assert!(!diff.contains("before-the-unit"), "{diff}");
 }
+
+#[test]
+fn a_file_ignored_later_leaves_versions_and_is_not_overwritten() {
+    let dir = folder("ignored-later");
+    let (store, scope) = open(&dir);
+    fs::write(scope.join("late.log"), "old\n").unwrap();
+    let first = take(&store, "u", "start");
+    fs::write(scope.join(".gitignore"), "late.log\n").unwrap();
+    fs::write(scope.join("late.log"), "new\n").unwrap();
+    let second = take(&store, "u", "tool edit");
+    // What `first` holds and `second` does not.
+    assert_eq!(store.added(&second, &first).unwrap(), ["late.log"]);
+
+    // No version holds "new", so nothing may write over it.
+    assert!(store.restore(&first, &[]).is_err());
+    assert!(store.restore(&first, &[scope.join("late.log")]).is_err());
+    assert!(store.restore_exact(&first, &second).is_err());
+    assert_eq!(read(&scope.join("late.log")), "new\n");
+    assert!(
+        scope.join(".gitignore").exists(),
+        "a refusal changed things"
+    );
+}

@@ -445,6 +445,44 @@ impl GitVersions {
             .is_ok_and(|b| self.secrets.iter().any(|s| contains(&b, s.as_bytes()))))
     }
 
+    /// Refuse to write over an ignored file that differs: it is left out of
+    /// new versions, so what it holds now could not be brought back.
+    fn check_overwrite(&self, entries: &[(String, String, PathBuf)]) -> Result<(), String> {
+        let mut stdin = Vec::new();
+        for (_, _, rel) in entries {
+            if fs::symlink_metadata(self.scope.join(rel)).is_ok() {
+                stdin.extend_from_slice(rel.as_os_str().as_encoded_bytes());
+                stdin.push(0);
+            }
+        }
+        if stdin.is_empty() {
+            return Ok(());
+        }
+        let args = ["check-ignore", "-z", "--no-index", "--stdin"];
+        let (code, ignored) = self.run(&args, None, Some(&stdin))?;
+        if code > 1 {
+            return Err("cannot tell which files are ignored".into());
+        }
+        for name in ignored.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let name = PathBuf::from(String::from_utf8_lossy(name).into_owned());
+            let Some((_, oid, _)) = entries.iter().find(|(_, _, rel)| *rel == name) else {
+                continue;
+            };
+            let dest = self.scope.join(&name);
+            let now = match fs::read_link(&dest) {
+                Ok(to) => Some(to.into_os_string().into_encoded_bytes()),
+                Err(_) => fs::read(&dest).ok(),
+            };
+            if now != Some(self.git(&["cat-file", "blob", oid], None, None)?) {
+                return Err(format!(
+                    "{} is ignored and changed; move it aside before restoring over it",
+                    name.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Take ignored files, env files and secret-bearing files back out of
     /// the index. Secret-bearing files are named in the return value.
     fn prune(&self, index: &Path) -> Result<Vec<PathBuf>, String> {
@@ -463,7 +501,7 @@ impl GitVersions {
             stdin.push(0);
         }
         let (_, ignored_out) = self.run(
-            &["check-ignore", "-z", "--stdin"],
+            &["check-ignore", "-z", "--no-index", "--stdin"],
             Some(index),
             Some(&stdin),
         )?;
@@ -663,9 +701,11 @@ impl GitVersions {
         for path in &clearing {
             check_remove(&self.scope, path)?;
         }
-        for (_, _, rel) in self.tree_entries(&id, None)? {
-            check_write(&self.scope, &rel, &clearing)?;
+        let entries = self.tree_entries(&id, None)?;
+        for (_, _, rel) in &entries {
+            check_write(&self.scope, rel, &clearing)?;
         }
+        self.check_overwrite(&entries)?;
         // Remove first: a file in `before` may sit where `id` holds a
         // folder, or the other way round, and writing first would stop
         // on that clash. Folders left empty by a removal go too, so a
@@ -944,6 +984,7 @@ impl Versions for GitVersions {
             .map_err(|_| "version store lock poisoned".to_string())?;
         let id = self.resolve(id)?;
         if paths.is_empty() {
+            self.check_overwrite(&self.tree_entries(&id, None)?)?;
             self.write_out(&id, &self.scope.clone(), None)?;
             return Ok(());
         }
@@ -964,6 +1005,7 @@ impl Versions for GitVersions {
             for (_, _, entry) in &entries {
                 check_write(&self.scope, entry, &[])?;
             }
+            self.check_overwrite(&entries)?;
         }
         for path in paths {
             let rel = self.relative(path)?;
