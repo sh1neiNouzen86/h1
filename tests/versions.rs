@@ -292,3 +292,20 @@ fn restore_never_removes_a_file_no_version_could_hold() {
         assert!(scope.join(name).exists(), "{name} was removed");
     }
 }
+
+#[test]
+fn a_successor_is_shown_what_the_lost_attempt_changed() {
+    let dir = folder("predecessor");
+    let (store, scope) = open(&dir);
+    let writer = Writer::start(Arc::new(store));
+    let who = || Who::new("u", 1);
+    fs::write(scope.join("a.txt"), "before-the-unit\n").unwrap();
+    writer.snapshot(who(), Paths::All, "start");
+    writer.flush();
+    fs::write(scope.join("b.txt"), "written-by-the-unit\n").unwrap();
+    writer.snapshot(who(), Paths::All, "tool edit");
+
+    let diff = writer.predecessor_diff("u", 2).expect("no diff");
+    assert!(diff.contains("+written-by-the-unit"), "{diff}");
+    assert!(!diff.contains("before-the-unit"), "{diff}");
+}

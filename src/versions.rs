@@ -1187,11 +1187,16 @@ impl Writer {
         let versions = self.store.log(&Who::new(name, attempt - 1)).ok()?;
         let newest = versions.first()?;
         let oldest = versions.last()?;
-        // No parent: the predecessor made the first version, diff from empty.
-        let from = oldest
-            .parent
-            .clone()
-            .unwrap_or_else(|| VersionId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()));
+        // Diff from where the predecessor began: its newest "start" (a chain
+        // can be reused). In a fork an unchanged "start" makes no commit;
+        // then the oldest version's parent is the base.
+        let start = versions
+            .iter()
+            .find(|v| v.why == "start" || v.why.starts_with("start: "));
+        let from = match start {
+            Some(v) => v.id.clone(),
+            None => oldest.parent.clone()?,
+        };
         let diff = self.store.diff(&from, &newest.id).ok()?;
         if diff.trim().is_empty() {
             return None;
