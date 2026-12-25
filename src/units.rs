@@ -2179,6 +2179,7 @@ impl Units {
                 .iter_mut()
                 .find(|u| u.name == name && u.state == State::Running)
         {
+            u.heard = Instant::now(); // streaming text is the model talking
             let room = (1usize << 20).saturating_sub(u.said.len());
             let mut end = room.min(t.len());
             while !t.is_char_boundary(end) {
