@@ -784,7 +784,7 @@ fn encode_ref(name: &str) -> String {
     for (i, b) in name.bytes().enumerate() {
         let keep = b.is_ascii_alphanumeric()
             || matches!(b, b'-' | b'_' | b'@')
-            || (b == b'.' && i > 0 && i + 1 < name.len());
+            || (b == b'.' && i > 0 && i + 1 < name.len() && name.as_bytes()[i - 1] != b'.');
         if keep {
             out.push(b as char);
         } else {

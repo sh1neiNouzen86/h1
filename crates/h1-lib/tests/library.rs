@@ -354,3 +354,12 @@ fn a_copy_that_agrees_again_leaves_no_stale_source() {
     assert!(out.contains("imported skill a@codex (codex)"), "{out}");
     assert!(fx.run(&["verify"]).status.success());
 }
+
+#[test]
+fn a_name_with_two_dots_is_imported() {
+    let fx = Fixture::new("dots");
+    put(&fx.home.join(".claude/commands/a..b.md"), b"x\n", 0o644);
+    let out = fx.ok(&["import"]);
+    assert!(out.contains("imported command a..b (claude)"), "{out}");
+    assert!(fx.ok(&["show", "a..b"]).contains("command a..b"));
+}
