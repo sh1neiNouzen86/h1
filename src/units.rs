@@ -1352,6 +1352,15 @@ impl Units {
         u.tools.clear();
         u.calls.clear();
         u.house = house.clone();
+        // A reused folder must not lend this unit an earlier one's session.
+        let dir = self.dir.join(format!("{}.{}", u.name, u.attempt));
+        if dir.join("session").exists()
+            && let Some(to) = (1..)
+                .map(|n| dir.join(format!("session.old{n}")))
+                .find(|p| !p.exists())
+        {
+            let _ = std::fs::rename(dir.join("session"), to);
+        }
         let u = &self.list[i];
         let p = &plan.productions[u.at];
         let (Some(a), Some(h)) = (

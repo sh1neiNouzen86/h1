@@ -107,3 +107,24 @@ fn a_respawn_is_told_why_the_last_unit_was_lost() {
     assert!(brief.contains("before it was done"), "{brief}");
     assert!(!brief.contains("waiting:"), "{brief}");
 }
+
+#[test]
+fn a_reused_unit_folder_does_not_lend_an_old_session() {
+    let (run, dir) = drive(
+        "reused-folder",
+        r#"case "$H1_UNIT" in
+             observer-ask-1) echo no > units/$H1_UNIT.answer ;;
+             observer-ask-2) echo yes > units/$H1_UNIT.answer ;;
+             *) [ -e "$H1_UNIT_DIR/session/turn.jsonl" ] && echo stale >> stale
+                mkdir -p "$H1_UNIT_DIR/session"
+                echo '{}' > "$H1_UNIT_DIR/session/turn.jsonl"
+                echo run >> runs; echo ok > out-$(wc -l < runs | tr -d " ") ;;
+           esac"#,
+        r#"observer { house = "shell" question = "Met?" rounds = 2 }
+           production "a" { houses = ["shell"] units = 1 brief = "a" done = "file:out-${round}" }"#,
+    );
+    assert_eq!(run.units.met, Some(true));
+    let runs = std::fs::read_to_string(dir.join("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 2, "the post ran once per round");
+    assert!(!dir.join("stale").exists(), "the old session was reused");
+}
