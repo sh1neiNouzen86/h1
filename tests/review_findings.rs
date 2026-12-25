@@ -81,3 +81,16 @@ fn a_failed_dependency_does_not_fail_the_observer() {
     assert_eq!(state_of(&run, "observer-ask-1"), State::Done);
     assert_eq!(run.units.met, Some(true));
 }
+
+#[test]
+fn a_failed_first_line_does_not_hang_a_validating_observer() {
+    let (run, _) = drive(
+        "validate-failed",
+        "exit 0",
+        r#"observer { house = "shell" question = "Met?" rounds = 1 validate = "Would it fail?" }
+           production "a" { houses = ["shell"] units = 1 respawn = 0 brief = "a" done = "file:never-a" }
+           production "b" { houses = ["shell"] units = 1 after = ["a"] brief = "b" done = "file:never-b" }"#,
+    );
+    assert!(run.units.finished(), "the run never ends");
+    assert_eq!(run.units.met, Some(false));
+}

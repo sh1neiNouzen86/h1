@@ -2317,6 +2317,20 @@ impl Units {
                     unit.decision = true;
                     unit.watch = true;
                     self.list.push(unit);
+                } else if !done && !self.asking.contains(&first) && {
+                    let mut units = self
+                        .list
+                        .iter()
+                        .filter(|u| u.at == first && !u.decision)
+                        .peekable();
+                    units.peek().is_some()
+                        && units.all(|u| matches!(u.state, State::Done | State::Failed))
+                } {
+                    // Nothing to validate and nothing left that could be.
+                    self.validated = true;
+                    self.watching = false;
+                    self.met = Some(false);
+                    mux.event("validated", "observer", "the first line failed");
                 }
             }
             Some(i) if matches!(self.list[i].state, State::Done | State::Failed) => {
