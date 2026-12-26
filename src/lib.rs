@@ -34,6 +34,7 @@ pub mod services;
 pub mod session;
 pub mod sessions;
 pub mod signin;
+pub mod tally;
 #[cfg(feature = "usage")]
 pub mod tracker;
 pub mod trust;

@@ -58,6 +58,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 editor nvim             # install Neovim .bp syntax, ftdetect and ftplugin
 
     h1 note "done X; next Y"   # from inside a unit: for whoever continues the job
+    h1 tally                   # jobs, memory, CPU and disk, counted now
     h1 usage                   # what is left of each service's limits
     h1 usage --json
     h1 usage --host NAME       # ask another machine, over ssh
@@ -279,6 +280,14 @@ Continuing a job does not depend on an agent's own sessions or memory. Every
 unit is asked to run `h1 note` after each step (ACP units call a `note` tool),
 and whoever takes the post next, in any program, is given the notes. They are
 kept per job until it is done, through restarts and `h1 down`.
+
+## Tally
+
+`h1 tally` prints one quick count of what H1 is using now: jobs by state,
+memory and CPU summed over each live daemon and everything under it, and
+disk (H1's home, the shared build folder when `CARGO_TARGET_DIR` names
+one, and free space). Daemons are found from their records in H1's home
+and asked directly; looking starts nothing, and dead records are skipped.
 
 ## Usage
 

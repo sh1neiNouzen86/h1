@@ -5,7 +5,7 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, history, logs, outbox, recall, recap, scope, sessions, signin};
+use h1::{bunker, daemon, history, logs, outbox, recall, recap, scope, sessions, signin, tally};
 #[cfg(feature = "usage")]
 use h1::{tracker, usage};
 use serde_json::{Value, json};
@@ -184,6 +184,8 @@ enum Cmd {
         #[arg(long)]
         print: bool,
     },
+    /// One quick count of jobs, memory, CPU and disk
+    Tally,
     #[cfg(feature = "usage")]
     /// What is left of each service's limits
     #[command(args_conflicts_with_subcommands = true)]
@@ -1392,6 +1394,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
         }
         Cmd::Daemon => daemon::serve(scope)?,
+        Cmd::Tally => print!("{}", tally::report(&scope::home())),
         #[cfg(feature = "usage")]
         Cmd::Usage {
             command: Some(UsageCmd::Statusline { kind, then }),
