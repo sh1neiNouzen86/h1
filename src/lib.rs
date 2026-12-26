@@ -39,6 +39,7 @@ pub mod signin;
 pub mod tally;
 #[cfg(feature = "usage")]
 pub mod tracker;
+pub mod transfer;
 pub mod trust;
 pub mod units;
 #[cfg(feature = "usage")]

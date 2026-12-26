@@ -58,6 +58,8 @@ struct Daemon {
     endpoint: Arc<crate::endpoint::Endpoint>,
     stopping: Option<Instant>,
     remembered: String,
+    /// Done units carried by `h1 unpack`, waiting for a matching `h1 up`.
+    carried: Option<(Vec<String>, String)>,
     stop_secrets: Vec<String>,
     outbox: Sender<crate::outbox::Msg>,
     acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
@@ -210,7 +212,24 @@ impl Daemon {
                 self.mux
                     .event("plan", "", format!("up {}", plan.file.display()));
                 std::thread::spawn(crate::logs::pack_pending);
+                let restore = match self.carried.take() {
+                    Some((done, digest)) if digest.is_empty() || digest == plan.digest => {
+                        Some(done)
+                    }
+                    Some(_) => {
+                        self.mux.event(
+                            "plan",
+                            "",
+                            "the plan changed since unpack, so carried done units were dropped",
+                        );
+                        None
+                    }
+                    None => None,
+                };
                 self.start(plan);
+                if let (Some(done), Some(run)) = (restore, &mut self.run) {
+                    run.units.restore(&done);
+                }
                 Ok(json!({}))
             }
             "done" => {
@@ -485,16 +504,22 @@ impl Daemon {
                 .run
                 .as_ref()
                 .map(|r| (r.plan.file.clone(), r.plan.vars.clone())),
-            done: self
-                .run
-                .as_ref()
-                .map(|r| r.units.done_names())
-                .unwrap_or_default(),
-            digest: self
-                .run
-                .as_ref()
-                .map(|r| r.plan.digest.clone())
-                .unwrap_or_default(),
+            done: match &self.run {
+                Some(r) => r.units.done_names(),
+                None => self
+                    .carried
+                    .as_ref()
+                    .map(|(done, _)| done.clone())
+                    .unwrap_or_default(),
+            },
+            digest: match &self.run {
+                Some(r) => r.plan.digest.clone(),
+                None => self
+                    .carried
+                    .as_ref()
+                    .map(|(_, digest)| digest.clone())
+                    .unwrap_or_default(),
+            },
             // Terminals and pool servers: whatever the next daemon must end.
             hosted: self
                 .mux
@@ -583,6 +608,11 @@ impl Daemon {
             }
         }
         let Some((path, vars)) = record.plan else {
+            // Seeded by `h1 unpack`: nothing resumes by itself, but the
+            // done units wait for the `h1 up` it printed.
+            if !record.done.is_empty() {
+                self.carried = Some((record.done, record.digest));
+            }
             return;
         };
         let process = std::env::vars().collect();
@@ -648,6 +678,7 @@ impl Daemon {
 
     fn stop(&mut self) {
         if self.stopping.is_none() {
+            self.carried = None;
             // Stopped on purpose: nothing to resume.
             let empty = Record {
                 plan: None,
@@ -1158,6 +1189,7 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         endpoint: endpoint.clone(),
         stopping: None,
         remembered: recovered.state.clone().unwrap_or_default(),
+        carried: None,
         stop_secrets: Vec::new(),
         outbox: outbox.sender(),
         acp,

@@ -220,6 +220,17 @@ impl Plan {
         self.granted.extend(values);
     }
 
+    /// Unlock from the kept passphrase only, never prompting: for a daemon
+    /// resuming a plan with no terminal to ask on.
+    pub fn unlock_kept(&mut self) -> Result<(), String> {
+        if self.locked.is_empty() {
+            return Ok(());
+        }
+        let values = crate::secrets::Store::at(&crate::scope::home()).open(&self.locked, false)?;
+        self.unlock(values);
+        Ok(())
+    }
+
     /// `env` plus the secrets these names ask for.
     pub fn env_for<'a>(&self, names: impl IntoIterator<Item = &'a String>) -> Vars {
         let mut env = self.env.clone();

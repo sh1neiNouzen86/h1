@@ -633,6 +633,32 @@ prefix of 8 or more characters. A file already there with different bytes
 is left alone and reported. `h1 resume ID --print` restores, then prints
 the folder and command instead of running it.
 
+## Moving a run to another machine
+
+`h1 pack [-o FILE]` in a scope writes one bundle (default
+`h1-transfer.json` in the scope): the plan file(s), which units are done,
+each unit's notes, the plan's `--var` values, the fronts file, and the
+scope repo's remote URL, branch and commit. Secret names travel, never a
+value; pack refuses if a value would be written. It also refuses while
+the work tree has uncommitted changes, unless `--dirty` is given. Packing
+works while the plan is up; units in progress are named and start over on
+the other machine.
+
+On the other machine, check the repo out, carry the bundle over, and run
+`h1 unpack FILE [DIR]` in that checkout. Unpack rewrites the old scope
+path, reports what is missing there (the commit not present, a secret not
+set, a house command not found), and starts nothing. It prints the
+`h1 up` to run; that run skips the done units and hands the notes back.
+Both commands refuse inside a unit (`H1_UNIT` set) and make no network
+calls of their own.
+
+What does not travel: the code itself (it moves by git, hence the dirty
+refusal), secret values (set them again on the new machine), uncommitted
+changes even with `--dirty`, any in-progress unit's partial work, and
+standing rules (they belong to the H1 home, not to a run). Unpack refuses a
+bundle whose plan path or note names point outside the checkout or the
+notes folder.
+
 ## Limits
 
 - A `file:` check only proves the file exists. Agents are told the condition, so

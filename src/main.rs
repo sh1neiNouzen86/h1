@@ -81,6 +81,22 @@ enum Cmd {
         #[arg(long = "var", value_parser = pair)]
         vars: Vec<(String, String)>,
     },
+    /// Pack this run into one bundle to move it to another machine
+    Pack {
+        /// Bundle file to write (default: h1-transfer.json in the scope)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Pack even with uncommitted changes in the work tree
+        #[arg(long)]
+        dirty: bool,
+    },
+    /// Restore a packed run into a checkout here; starts nothing
+    Unpack {
+        /// The bundle file from h1 pack
+        file: PathBuf,
+        /// The checkout to restore into (default: current directory)
+        dir: Option<PathBuf>,
+    },
     /// Services, units and houses of the running plan
     Status,
     /// Wait until every unit is done or failed
@@ -1183,6 +1199,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 "{} productions starting; watch with: h1 status  |  h1 canvas",
                 plan.productions.len()
             );
+        }
+        Cmd::Pack { out, dirty } => {
+            h1::transfer::pack(&scope, out.as_deref(), dirty)?.print();
+        }
+        Cmd::Unpack { file, dir } => {
+            let dir = dir.unwrap_or_else(here);
+            h1::transfer::unpack(&file, &dir)?.print();
         }
         Cmd::Status => {
             let s = state(&client(&scope)?, 0)?;
