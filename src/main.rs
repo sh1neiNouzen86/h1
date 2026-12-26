@@ -5,7 +5,7 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, history, logs, outbox, recall, recap, scope, sessions, signin, tally};
+use h1::{bunker, daemon, history, logs, outbox, recall, recap, rules, scope, sessions, signin, tally};
 #[cfg(feature = "usage")]
 use h1::{tracker, usage};
 use serde_json::{Value, json};
@@ -103,6 +103,11 @@ enum Cmd {
         text: Vec<String>,
         #[arg(long, env = "H1_UNIT")]
         unit: String,
+    },
+    /// Standing rules every unit is given, kept by H1
+    Rule {
+        #[command(subcommand)]
+        command: RuleCmd,
     },
     /// Memory held by the daemon and everything it hosts
     Mem,
@@ -270,6 +275,52 @@ enum Cmd {
 }
 
 #[cfg(feature = "usage")]
+#[derive(Subcommand)]
+enum RuleCmd {
+    /// Add a rule
+    Add {
+        #[arg(required = true)]
+        text: Vec<String>,
+        /// A command that must pass before any unit counts as done
+        #[arg(long)]
+        check: Option<String>,
+    },
+    /// Every rule
+    List,
+    /// Remove a rule by its number
+    Rm { id: u64 },
+}
+
+/// Rules are the owner's: a unit reads them and cannot change them.
+fn rule(command: RuleCmd) -> Result<(), String> {
+    let home = scope::home();
+    if !matches!(command, RuleCmd::List) && std::env::var_os("H1_UNIT").is_some() {
+        return Err("a unit cannot change standing rules".into());
+    }
+    let shown = |r: &rules::Rule| match &r.check {
+        Some(check) => format!("[{}] {}  (gate: {check})", r.id, r.text),
+        None => format!("[{}] {}", r.id, r.text),
+    };
+    match command {
+        RuleCmd::Add { text, check } => {
+            let added = rules::add(&home, &text.join(" "), check.as_deref(), &rules::who())?;
+            println!("added {}", shown(&added));
+        }
+        RuleCmd::List => {
+            let all = rules::list(&home)?;
+            if all.is_empty() {
+                println!("no standing rules");
+            }
+            all.iter().for_each(|r| println!("{}", shown(r)));
+        }
+        RuleCmd::Rm { id } => {
+            let gone = rules::remove(&home, id, &rules::who())?;
+            println!("removed {}", shown(&gone));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Subcommand)]
 enum UsageCmd {
     /// Record one JSON object from stdin
@@ -1166,6 +1217,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let reply = client(&scope)?.call("done", json!({ "unit": unit }))?;
             println!("{}", reply["text"].as_str().unwrap_or(""));
         }
+        Cmd::Rule { command } => rule(command)?,
         Cmd::Note { text, unit } => {
             let body = json!({ "unit": unit, "text": text.join(" ") });
             let reply = client(&scope)?.call("note", body)?;

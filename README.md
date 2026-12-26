@@ -289,6 +289,28 @@ disk (H1's home, the shared build folder when `CARGO_TARGET_DIR` names
 one, and free space). Daemons are found from their records in H1's home
 and asked directly; looking starts nothing, and dead records are skipped.
 
+## Standing rules
+
+H1 keeps the rules every agent must follow, so they do not depend on an
+agent's memory.
+
+    h1 rule add "serve apps from the cluster, not this machine"
+    h1 rule add "no server left listening" --check "! ss -ltn | grep -q :8080"
+    h1 rule list
+    h1 rule rm 2
+
+Every unit's brief carries all of them. A rule with `--check` is a gate: after
+the production's own `done` check, the command runs in the unit's folder, and
+while it fails the unit is not done and is told which rule. A production with
+no `done` check runs the gates when its unit says `h1 done`. Review and
+decision units are not gated. If the rules cannot be read, nothing passes.
+
+Rules live in `rules.json` in the H1 home, with who added or removed each one,
+when, and what it replaced. `add` and `rm` are refused inside a unit. That
+stops a unit by accident, not by force: only a sandboxed unit cannot reach the
+file. Gate commands run outside the sandbox, so do not point one at a script a
+unit can write.
+
 ## Usage
 
 One tracker process per H1 home holds what is left of each service's limits. It

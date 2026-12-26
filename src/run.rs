@@ -1,13 +1,15 @@
 //! A battle plan in progress: its services, then its agent units.
 
 use crate::engine::Houses;
+use crate::env::Vars;
 use crate::mux::Mux;
-use crate::plan::{Kind, Plan};
+use crate::plan::{Check, Kind, Plan};
 use crate::probe;
+use crate::rules;
 use crate::services::{Services, State};
 use crate::units::{Job, Units};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -77,10 +79,11 @@ impl Run {
                     Job::Done {
                         unit,
                         check,
+                        gates,
                         cwd,
                         secrets,
                     } => {
-                        let said = probe::run(&check, &cwd, &env, probe::DONE_LIMIT);
+                        let said = done_check(check, gates, &cwd, &env);
                         let values: Vec<String> = secrets
                             .iter()
                             .filter_map(|name| env.get(name).cloned())
@@ -211,4 +214,32 @@ impl Run {
             "observer": self.units.checks,
         })
     }
+}
+
+/// The plan's check, then every standing rule's: the first to fail decides.
+fn done_check(
+    check: Option<Check>,
+    gates: Vec<rules::Rule>,
+    cwd: &Path,
+    env: &Vars,
+) -> probe::Outcome {
+    let run = |check: &Check| probe::run(check, cwd, env, probe::DONE_LIMIT);
+    let mut said = run(&check.unwrap_or(Check::None));
+    for rule in gates {
+        let Some(command) = rule.check else { continue };
+        if !said.ok {
+            break;
+        }
+        said = run(&Check::Cmd(command));
+        if !said.ok {
+            said.tail = format!(
+                "{}[{}] \"{}\" is not met: {}",
+                rules::UNMET,
+                rule.id,
+                rule.text,
+                said.tail
+            );
+        }
+    }
+    said
 }

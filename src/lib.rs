@@ -26,6 +26,7 @@ pub mod pool;
 pub mod probe;
 pub mod recall;
 pub mod recap;
+pub mod rules;
 pub mod run;
 pub mod scope;
 mod screen_mask;

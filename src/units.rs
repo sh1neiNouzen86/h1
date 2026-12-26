@@ -404,7 +404,9 @@ pub struct Unit {
 pub enum Job {
     Done {
         unit: usize,
-        check: Check,
+        /// The plan's own check; none when only standing rules apply.
+        check: Option<Check>,
+        gates: Vec<crate::rules::Rule>,
         cwd: PathBuf,
         secrets: Vec<String>,
     },
@@ -1505,6 +1507,7 @@ impl Units {
             argv.insert(2, "--standalone".into());
         }
         let mut brief = self.brief(plan, u, a, &p.cwd);
+        brief.push_str(&crate::rules::brief(&crate::scope::home()));
         for value in &plan.secrets {
             brief = brief.replace(value, "<secret>");
         }
@@ -1673,6 +1676,7 @@ impl Units {
                 .or_insert_with(|| "read-only".into());
         }
         let mut brief = self.brief(plan, u, a, &p.cwd);
+        brief.push_str(&crate::rules::brief(&crate::scope::home()));
         for value in &plan.secrets {
             brief = brief.replace(value, "<secret>");
         }
@@ -2032,19 +2036,16 @@ impl Units {
             .iter_mut()
             .find(|u| u.name == name && u.state == State::Running)
             .ok_or_else(|| format!("no running unit {name}"))?;
-        match (!u.decision)
-            .then(|| agent(plan, u.at).and_then(|a| a.done.as_ref()))
-            .flatten()
-        {
-            None => {
-                u.done = true;
-                Ok("done".into())
-            }
-            Some(_) => {
-                u.next_done = Instant::now();
-                u.claimed = Some(Instant::now());
-                Ok("noted; the plan's done check decides".into())
-            }
+        let checked = !u.decision
+            && (agent(plan, u.at).is_some_and(|a| a.done.is_some())
+                || !crate::rules::gates(&crate::scope::home()).is_empty());
+        if checked {
+            u.next_done = Instant::now();
+            u.claimed = Some(Instant::now());
+            Ok("noted; the plan's done check decides".into())
+        } else {
+            u.done = true;
+            Ok("done".into())
         }
     }
 
@@ -2053,7 +2054,12 @@ impl Units {
         if u.decision {
             return None;
         }
-        let check = agent(plan, u.at)?.done.clone()?;
+        let check = agent(plan, u.at)?.done.clone();
+        let gates = crate::rules::gates(&crate::scope::home());
+        // Without its own check a unit is only asked once it says it is done.
+        if check.is_none() && gates.is_empty() && u.claimed.is_none() {
+            return None;
+        }
         let fill = |text: &str| {
             bp::expand(text, |name| match name {
                 "unit" => Some(u.name.clone()),
@@ -2062,14 +2068,15 @@ impl Units {
                 _ => None,
             })
         };
-        let check = match check {
+        let check = check.map(|check| match check {
             Check::File(f) => Check::File(fill(&f.display().to_string()).into()),
             Check::Cmd(c) => Check::Cmd(fill(&c)),
             other => other,
-        };
+        });
         Some(Job::Done {
             unit: i,
             check,
+            gates,
             cwd: plan.productions[u.at].cwd.clone(),
             secrets: plan.productions[u.at].secrets.clone(),
         })
@@ -2183,8 +2190,9 @@ impl Units {
             return None;
         };
         let why = match check {
-            Check::File(f) => format!("the file {} does not exist.", f.display()),
-            Check::Cmd(c) => format!("`{c}` failed: {}", tail.trim()),
+            _ if tail.starts_with(crate::rules::UNMET) => tail.trim().to_owned(),
+            Some(Check::File(f)) => format!("the file {} does not exist.", f.display()),
+            Some(Check::Cmd(c)) => format!("`{c}` failed: {}", tail.trim()),
             _ => "the done check failed.".to_owned(),
         };
         let why: String = why
@@ -2750,7 +2758,11 @@ impl Units {
         let Some(house) = plan.houses.iter().find(|h| h.name == u.house) else {
             return;
         };
-        if now >= u.next_done && !u.probing && !u.decision && a.done.is_some() {
+        if now >= u.next_done
+            && !u.probing
+            && !u.decision
+            && (a.done.is_some() || u.claimed.is_some())
+        {
             u.probing = true;
             u.asked_done = now;
             if let Some(job) = self.check_job(plan, i) {
@@ -2771,7 +2783,7 @@ impl Units {
         if !pane.alive()
             && !u.done
             && !u.decision
-            && a.done.is_some()
+            && (a.done.is_some() || u.claimed.is_some() || u.probing)
             && !(u.last_look && !u.probing)
         {
             if !u.probing {
