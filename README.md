@@ -169,7 +169,8 @@ only a plain no lets the plan proceed. When every line is done, `question`
 is asked: yes ends the run, no starts another round, up to `rounds` (1 to
 3) in all. `${round}` in a brief or `done` is the current round number, so
 each round can keep its own folder. `spawn = "60s"` replaces a unit that
-never starts working within that time.
+never starts working within that time; without it a quiet unit gets its
+production's full `stall`.
 
 A house can instead share one agent process among many units, over the Agent
 Client Protocol. It takes `acp` in place of `run`:

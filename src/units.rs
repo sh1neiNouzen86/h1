@@ -74,8 +74,6 @@ pub(crate) fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
 
-/// Replace a unit that never starts working, when no observer sets the time.
-const SPAWN_MS: u64 = 180_000;
 /// Screen text of a question h1 must not answer, lower case. Wordings are
 /// the ones Claude Code, Codex and the Gemini/Antigravity CLI (agy) ship;
 /// longest first so the reported phrase is the specific one.
@@ -2826,7 +2824,9 @@ impl Units {
             String::new()
         };
         let prompt = owner_prompt(&tail);
-        let spawn_ms = plan.observer.as_ref().map_or(SPAWN_MS, |o| o.spawn_ms);
+        // Only an observer's `spawn` cuts in before the production's `stall`:
+        // a plain program may build quietly and never make a tool call.
+        let spawn_ms = plan.observer.as_ref().map_or(0, |o| o.spawn_ms);
         if spawn_ms > 0
             && prompt.is_none()
             && pane.alive()
