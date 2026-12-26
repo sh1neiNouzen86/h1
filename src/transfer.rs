@@ -360,8 +360,24 @@ pub fn unpack(file: &Path, dir: &Path) -> Result<Report, String> {
     if let Some(parent) = plan_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    std::fs::write(&plan_path, rewrite(&bundle.plan_text))
-        .map_err(|e| format!("{}: {e}", plan_path.display()))?;
+    let plan_text = rewrite(&bundle.plan_text);
+    // A plan already here and different is renamed, not written over.
+    if std::fs::read(&plan_path).is_ok_and(|old| old != plan_text.as_bytes()) {
+        let mut aside = plan_path.clone().into_os_string();
+        aside.push(".before-unpack");
+        let mut n = 0;
+        while Path::new(&aside).symlink_metadata().is_ok() {
+            n += 1;
+            aside = plan_path.clone().into_os_string();
+            aside.push(format!(".before-unpack-{n}"));
+        }
+        std::fs::rename(&plan_path, &aside).map_err(|e| format!("{}: {e}", plan_path.display()))?;
+        lines.push(format!(
+            "the plan that was here is now {}",
+            Path::new(&aside).display()
+        ));
+    }
+    std::fs::write(&plan_path, plan_text).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     lines.push(format!("plan restored at {}", plan_path.display()));
     if let Some(fronts) = &bundle.fronts {
         let path = dir.join("h1.fronts.json");

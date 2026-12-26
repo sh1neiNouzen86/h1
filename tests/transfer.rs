@@ -167,6 +167,9 @@ fn a_packed_run_resumes_on_the_other_machine() {
     assert!(text.contains("world"), "vars travel: {text}");
     a.ok(&["down"], true);
 
+    // A plan already on the other machine that differs is renamed, not lost.
+    let mine = std::fs::read_to_string(b.scope.join("t.bp")).unwrap() + "// mine\n";
+    std::fs::write(b.scope.join("t.bp"), &mine).unwrap();
     let b_arg = b.scope.to_string_lossy().into_owned();
     let unpacked = b.ok(&["unpack", &bundle_arg, &b_arg], false);
     assert!(
@@ -176,6 +179,10 @@ fn a_packed_run_resumes_on_the_other_machine() {
     assert!(unpacked.contains("skipped: u-1"), "{unpacked}");
     assert!(unpacked.contains("--var who=world"), "{unpacked}");
     assert!(unpacked.contains("nothing was started"), "{unpacked}");
+    assert_eq!(
+        std::fs::read_to_string(b.scope.join("t.bp.before-unpack")).unwrap(),
+        mine
+    );
     assert!(
         contains_text(&b.home, "note-from-u-2"),
         "notes are handed back"
