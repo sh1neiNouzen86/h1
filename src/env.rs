@@ -941,13 +941,14 @@ fn resolve_keeping(req: Request, keep: bool) -> Resolved {
                     let found = which(name, path);
                     let version = match &found {
                         Some(p) if req.probe => {
-                            let flag = if name == "zig" {
-                                "version"
-                            } else {
-                                "--version"
+                            let flags: &[&str] = match name {
+                                "go" | "zig" => &["version"],
+                                "kubectl" => &["version", "--client"],
+                                "tmux" => &["-V"],
+                                _ => &["--version"],
                             };
                             seen.version(p, || {
-                                capture(p, &[flag], env, Duration::from_secs(8))
+                                capture(p, flags, env, Duration::from_secs(8))
                                     .and_then(|o| o.lines().next().map(|l| l.trim().to_owned()))
                                     .unwrap_or_default()
                             })

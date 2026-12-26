@@ -258,8 +258,19 @@ pub fn cmd_init(dir: &Path, write: bool) -> Result<String, String> {
     if !tools.0.is_empty() {
         lines.push(format!("  tools = {}", list(tools.0.into_values())));
     }
-    if !vars.is_empty() {
-        lines.push(format!("  require = {}", list(vars.into_iter())));
+    // An example file also names optional settings, so only what is set here is
+    // required; a draft has to pass `h1 env check` as it is written.
+    let (set, unset): (Vec<String>, Vec<String>) = vars
+        .into_iter()
+        .partition(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+    if !set.is_empty() {
+        lines.push(format!("  require = {}", list(set.into_iter())));
+    }
+    if !unset.is_empty() {
+        lines.push(format!(
+            "  # Named in the example file and not set here: {}. Add the needed ones to require.",
+            unset.join(", ")
+        ));
     }
     lines.push("}".to_owned());
     let plan = lines.join("\n");
