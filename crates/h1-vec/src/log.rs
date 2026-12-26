@@ -81,6 +81,14 @@ impl Log {
         Ok(parse(&fs::read(path.as_ref())?).0)
     }
 
+    /// When a file holds bytes that no longer read back, such as a torn or
+    /// overwritten record: how many bytes from its start still do.
+    pub fn torn(path: impl AsRef<Path>) -> io::Result<Option<u64>> {
+        let bytes = fs::read(path.as_ref())?;
+        let good = parse(&bytes).1;
+        Ok((good < bytes.len() as u64).then_some(good))
+    }
+
     pub fn append(&mut self, number: u64, count: u32, body: &[u8]) -> io::Result<()> {
         if self.failed {
             return Err(io::Error::other("log append failed earlier"));

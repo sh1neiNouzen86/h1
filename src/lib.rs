@@ -8,6 +8,7 @@ pub mod bus;
 pub mod client;
 pub mod context;
 pub mod daemon;
+pub mod doctor;
 pub mod endpoint;
 pub mod engine;
 pub mod env;

@@ -63,7 +63,8 @@ enum Cmd {
         #[arg(long)]
         write: bool,
     },
-    /// Check what is missing for this scope: tools, variables, git, landlock, user namespaces
+    /// Say whether this scope is all right, before, during or after a run, and
+    /// what fixes what is not; changes and starts nothing
     Doctor {
         /// Target directory (default: current)
         dir: Option<PathBuf>,
@@ -179,7 +180,8 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Stop everything in this scope, the daemon included
+    /// Stop everything in this scope, the daemon included; after a crash, end
+    /// what it left and keep the run from resuming
     Down,
     /// Stop agent harnesses asking whether they trust a folder
     Trust {
@@ -816,15 +818,33 @@ fn client(scope: &Path) -> Result<Client, String> {
         return Ok(c);
     }
     // A plan that was up when its daemon died comes back with the next one.
-    if daemon::resumable(&scope::state_dir(scope)) {
+    let state = scope::state_dir(scope);
+    if daemon::resumable(&state) {
         eprintln!("h1: the daemon had died; starting it again and resuming");
         return Client::start(scope);
     }
-    Err(format!("nothing is running in {}", scope.display()))
+    let mut said = format!("nothing is running in {}", scope.display());
+    if daemon::record_lost(&state) {
+        said.push_str("; its state record is damaged and cannot be read: h1 doctor");
+    }
+    Err(said)
 }
 
 fn state(c: &Client, since: u64) -> Result<Value, String> {
     c.call("state", json!({ "since": since }))
+}
+
+/// What to say when the daemon has no run: why, if one could not resume.
+fn nothing_up(state: &Value) -> String {
+    let stuck = &state["stuck"];
+    match stuck["file"].as_str() {
+        Some(file) => format!(
+            "no plan is up: the recorded run of {file} could not resume: {}\n\
+             its done units are kept; remove the cause, then: h1 up {file}",
+            stuck["why"].as_str().unwrap_or("")
+        ),
+        None => "no plan is up; `h1 ls` lists terminals".into(),
+    }
 }
 
 fn print_panes(state: &Value) {
@@ -936,7 +956,11 @@ fn unit_filter(unit: Option<&str>) -> Who {
 }
 
 fn version_store(scope: &Path) -> Result<GitVersions, String> {
-    let spec = env::Spec::for_scope(scope)?;
+    // A damaged h1.bp must not keep anyone from the version that mends it.
+    let spec = env::Spec::for_scope(scope).unwrap_or_else(|e| {
+        eprintln!("h1: {e}; going on without its env block");
+        Default::default()
+    });
     let resolved = env::resolve(env::Request {
         scope,
         process: &process_vars(),
@@ -975,8 +999,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             println!("{out}");
         }
         Cmd::Doctor { dir } => {
-            let dir = dir.unwrap_or_else(here);
-            if !h1::init::cmd_doctor(&dir)? {
+            if !h1::doctor::run(dir.as_deref())? {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -1194,11 +1217,29 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let mut plan = build(&scope, &file, vars)?;
             unlock(&mut plan)?;
             let body = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
-            Client::start(&scope)?.call("up", body)?;
+            let reply = Client::start(&scope)?.call("up", body)?;
+            if reply["resumed"] == true {
+                println!(
+                    "already up: resumed from the record, done units are not run again (h1 status)"
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
             println!(
                 "{} productions starting; watch with: h1 status  |  h1 canvas",
                 plan.productions.len()
             );
+            let kept: Vec<&str> = reply["kept"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if !kept.is_empty() {
+                println!(
+                    "done before, not run again: {} (h1 down, then h1 up, runs everything)",
+                    kept.join(", ")
+                );
+            }
         }
         Cmd::Pack { out, dirty } => {
             h1::transfer::pack(&scope, out.as_deref(), dirty)?.print();
@@ -1210,7 +1251,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Cmd::Status => {
             let s = state(&client(&scope)?, 0)?;
             match s["run"].is_null() {
-                true => println!("no plan is up; `h1 ls` lists terminals"),
+                true => println!("{}", nothing_up(&s)),
                 false => print_status(&s["run"]),
             }
         }
@@ -1221,7 +1262,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let s = state(&c, 0)?;
                 let run = &s["run"];
                 if run.is_null() {
-                    return Err("no plan is up".into());
+                    return Err(nothing_up(&s));
                 }
                 let units = run["units"].as_array().cloned().unwrap_or_default();
                 let failed_service = run["services"]
@@ -1455,7 +1496,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 c.down()?;
                 println!("stopped {}", scope.display());
             }
-            None => println!("nothing is running in {}", scope.display()),
+            None => {
+                let said = daemon::tidy(&scope)?;
+                println!("nothing is running in {}", scope.display());
+                for line in said {
+                    println!("{line}");
+                }
+            }
         },
         Cmd::Trust { what } => {
             if what != "status" && std::env::var_os("H1_UNIT").is_some() {

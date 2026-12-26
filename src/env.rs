@@ -779,6 +779,16 @@ fn anchor_accounts(env: &Vars) -> BTreeMap<String, String> {
 }
 
 pub fn resolve(req: Request) -> Resolved {
+    resolve_keeping(req, true)
+}
+
+/// `resolve` for a command that changes nothing: tool versions already kept
+/// are used, and none are added.
+pub(crate) fn look(req: Request) -> Resolved {
+    resolve_keeping(req, false)
+}
+
+fn resolve_keeping(req: Request, keep: bool) -> Resolved {
     let spec = req.spec;
     let mut problems = Vec::new();
     let mut vars: BTreeMap<String, Var> = BTreeMap::new();
@@ -955,7 +965,9 @@ pub fn resolve(req: Request) -> Resolved {
             .collect();
         jobs.into_iter().filter_map(|j| j.join().ok()).collect()
     });
-    seen.save();
+    if keep {
+        seen.save();
+    }
     for (name, tool) in &tools {
         if tool.declared && tool.path.is_none() {
             problems.push(format!("tool {name} is not on PATH"));

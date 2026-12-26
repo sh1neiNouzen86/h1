@@ -45,7 +45,7 @@ fn local_secs_of_day() -> u64 {
 
 /// Free space a new spawn needs on the scope and unit filesystems.
 /// `H1_MIN_FREE_MB` overrides it; 0 turns the guard off.
-fn min_free_mb() -> u64 {
+pub(crate) fn min_free_mb() -> u64 {
     std::env::var("H1_MIN_FREE_MB")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -55,7 +55,7 @@ fn min_free_mb() -> u64 {
 /// Bytes free for an unprivileged writer on `path`'s filesystem,
 /// looking at the nearest ancestor that exists.
 #[cfg(unix)]
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     for at in path.ancestors() {
         let Ok(c) = std::ffi::CString::new(at.as_os_str().as_bytes()) else {
@@ -70,7 +70,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn free_bytes(_path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
 

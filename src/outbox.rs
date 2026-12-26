@@ -16,6 +16,8 @@ pub struct Recovered {
     pub state: Option<String>,
     pub events: Vec<Event>,
     pub last: u64,
+    /// Damaged record files that `Outbox::start` set aside just now.
+    pub aside: Vec<PathBuf>,
 }
 pub struct Outbox {
     tx: Sender<Msg>,
@@ -23,6 +25,8 @@ pub struct Outbox {
 }
 type Hidden = Box<dyn Fn() -> Vec<String> + Send>;
 const SOON: &str = "working idle tokens connected dropped tools reading call_done";
+/// A second copy of the last state, so one damaged file does not lose it.
+const COPY: &str = "state.copy";
 fn now_ms() -> u64 {
     u64::try_from(EPOCH.elapsed().map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
 }
@@ -57,6 +61,59 @@ fn parse(path: &Path) -> (Vec<Event>, Option<(String, Vec<u8>)>) {
     }
     (evs, state)
 }
+/// Every file that holds records: the logs and the copy of the last state.
+pub fn record_files(dir: &Path) -> Vec<PathBuf> {
+    let logs = files(dir).into_iter().map(|(_, p)| p);
+    let copy = Some(dir.join(COPY)).filter(|p| p.symlink_metadata().is_ok());
+    logs.chain(copy).collect()
+}
+/// Record files with bytes that no longer read back.
+pub fn damaged(dir: &Path) -> Vec<PathBuf> {
+    let mut all = record_files(dir);
+    all.retain(|p| !matches!(Log::torn(p), Ok(None)));
+    all
+}
+/// How many damaged files have been set aside here.
+pub fn set_aside_files(dir: &Path) -> usize {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_string_lossy().contains(".damaged"))
+        .count()
+}
+/// Rename a damaged file, byte for byte, and put back the part that reads.
+fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let Some(good) = Log::torn(path)? else {
+        return Ok(path.into());
+    };
+    let mut bytes = fs::read(path)?;
+    bytes.truncate(good as usize);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut aside = path.with_file_name(format!("{name}.damaged"));
+    let mut n = 0;
+    while aside.symlink_metadata().is_ok() {
+        n += 1;
+        aside = path.with_file_name(format!("{name}.damaged-{n}"));
+    }
+    fs::rename(path, &aside)?;
+    if !bytes.is_empty() {
+        fs::write(path, bytes)?;
+        fs::File::open(path)?.sync_all()?;
+    }
+    Ok(aside)
+}
+/// When a raw state record was written.
+fn written(record: &[u8]) -> u64 {
+    u64::from_le_bytes(record[8..16].try_into().unwrap_or_default())
+}
+fn keep_copy(dir: &Path, number: u64, record: &[u8]) -> io::Result<()> {
+    let new = dir.join("state.new");
+    let _ = fs::remove_file(&new);
+    let (mut log, _) = Log::open(&new)?;
+    log.append(number, 1, record)?;
+    log.sync()?;
+    fs::rename(&new, dir.join(COPY))?;
+    fs::File::open(dir)?.sync_all()
+}
 fn scan(dir: &Path) -> (Recovered, Option<Vec<u8>>) {
     let all = files(dir);
     let (mut s, mut rec, mut chunks, mut got) = (None, None, Vec::new(), 0);
@@ -72,11 +129,20 @@ fn scan(dir: &Path) -> (Recovered, Option<Vec<u8>>) {
     events.drain(..events.len().saturating_sub(4096));
     let fb = all.last().map_or(0, |(n, _)| n.saturating_sub(1));
     let last = events.iter().map(|e| e.seq).max().unwrap_or(fb);
+    // The copy wins unless the log holds a later state.
+    if let Some((state, record)) = parse(&dir.join(COPY)).1
+        && rec
+            .as_deref()
+            .is_none_or(|r| written(&record) >= written(r))
+    {
+        (s, rec) = (Some(state), Some(record));
+    }
     (
         Recovered {
             state: s,
             events,
             last,
+            aside: Vec::new(),
         },
         rec,
     )
@@ -166,6 +232,13 @@ fn flush(w: &mut W, g: &[Msg], sync_now: bool) -> io::Result<()> {
         }
         w.log.append(first, g.len() as u32, &body)?;
         w.unsynced_since.get_or_insert_with(Instant::now);
+        if g.iter().any(|m| matches!(m, Msg::State(_)))
+            && let Some(record) = &w.latest_state
+            && let Err(e) = keep_copy(&w.dir, first, record)
+        {
+            // The log still has it.
+            eprintln!("outbox: copy of the state: {e}");
+        }
     }
     if sync_now { sync(w) } else { Ok(()) }
 }
@@ -221,7 +294,12 @@ impl Outbox {
         let mut b = fs::DirBuilder::new();
         b.recursive(true).mode(0o700).create(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        let (r, latest) = scan(dir);
+        let aside = damaged(dir)
+            .iter()
+            .map(|path| set_aside(path))
+            .collect::<io::Result<Vec<_>>>()?;
+        let (mut r, latest) = scan(dir);
+        r.aside = aside;
         let cur = files(dir).last().map_or(r.last.saturating_add(1), |x| x.0);
         let (log, _) = Log::open(dir.join(format!("{cur:020}.h1e")))?;
         let (tx, rx) = mpsc::channel();

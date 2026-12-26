@@ -55,6 +55,15 @@ fn path(home: &Path) -> PathBuf {
     home.join("rules.json")
 }
 
+/// A second copy of the rules file, to put back if it is damaged.
+pub fn backup(home: &Path) -> PathBuf {
+    home.join("rules.json.bak")
+}
+
+pub fn backup_reads(home: &Path) -> bool {
+    fs::read_to_string(backup(home)).is_ok_and(|t| serde_json::from_str::<Store>(&t).is_ok())
+}
+
 fn read(home: &Path) -> Result<Store, String> {
     match fs::read_to_string(path(home)) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("rules file: {e}")),
@@ -71,8 +80,11 @@ fn write(home: &Path, store: &Store) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     let tmp = home.join("rules.json.tmp");
     let text = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path(home)).map_err(|e| e.to_string())
+    fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path(home)).map_err(|e| e.to_string())?;
+    // The rules stand without it, so a failure here does not fail the change.
+    let _ = fs::write(backup(home), text);
+    Ok(())
 }
 
 /// Who is changing rules, for the history. Units never reach here:

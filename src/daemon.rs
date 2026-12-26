@@ -9,7 +9,7 @@ use crate::run::{Probed, Run};
 use crate::scope;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
@@ -50,6 +50,17 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
+/// Why the daemon is stopping.
+#[derive(Clone, Copy)]
+enum End {
+    /// `h1 down`.
+    Down,
+    /// A shutdown, a logout, a `kill`.
+    Signal,
+    /// Nothing was left to run.
+    Idle,
+}
+
 struct Daemon {
     scope: PathBuf,
     mux: Mux,
@@ -60,6 +71,13 @@ struct Daemon {
     remembered: String,
     /// Done units carried by `h1 unpack`, waiting for a matching `h1 up`.
     carried: Option<(Vec<String>, String)>,
+    /// A recorded run that could not be resumed, kept as it was, and why.
+    stuck: Option<(Record, String)>,
+    /// The run came back from the record, and the `h1 up` that started this
+    /// daemon for it may still arrive.
+    resumed: bool,
+    /// The record stays for the next daemon.
+    kept: bool,
     stop_secrets: Vec<String>,
     outbox: Sender<crate::outbox::Msg>,
     acp: std::sync::mpsc::Sender<(String, crate::acp::Out)>,
@@ -78,23 +96,205 @@ struct Daemon {
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static ASKED: AtomicBool = AtomicBool::new(false);
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Record {
-    plan: Option<(PathBuf, crate::env::Vars)>,
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Record {
+    pub(crate) plan: Option<(PathBuf, crate::env::Vars)>,
     done: Vec<String>,
     /// Process id and its start time, so a reused id is left alone.
     hosted: Vec<(u32, u64)>,
     /// Digest of the plan file as `h1 up` saw it.
     #[serde(default)]
-    digest: String,
+    pub(crate) digest: String,
+    /// The boot the hosted processes belong to.
+    #[serde(default)]
+    boot: String,
+}
+
+impl Record {
+    /// The units that won, without the marks kept beside their names.
+    pub(crate) fn done_units(&self) -> Vec<String> {
+        let names = self.done.iter().filter(|n| !n.starts_with('@'));
+        names.cloned().collect()
+    }
+}
+
+/// The last state written for a scope. Reads only.
+pub(crate) fn record(state_dir: &Path) -> Option<Record> {
+    let text = crate::outbox::recover(&state_dir.join("events")).state?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Whether the record is damaged and nothing of it reads.
+pub fn record_lost(state_dir: &Path) -> bool {
+    record(state_dir).is_none() && !crate::outbox::damaged(&state_dir.join("events")).is_empty()
 }
 
 /// Whether the last state holds a plan to resume, or processes left to end.
-pub fn resumable(state_dir: &std::path::Path) -> bool {
-    crate::outbox::recover(&state_dir.join("events"))
-        .state
-        .and_then(|text| serde_json::from_str::<Record>(&text).ok())
-        .is_some_and(|record| record.plan.is_some() || !record.hosted.is_empty())
+pub fn resumable(state_dir: &Path) -> bool {
+    record(state_dir).is_some_and(|r| r.plan.is_some() || !r.hosted.is_empty())
+}
+
+fn boot_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id");
+        id.unwrap_or_default().trim().to_owned()
+    })
+}
+
+/// A live process: its pid, group, session and start time (Linux).
+fn facts(pid: u32) -> Option<(u32, u32, u32, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    if matches!(*fields.first()?, "Z" | "X") {
+        return None;
+    }
+    let number = |at: usize| -> Option<u32> { fields.get(at)?.parse().ok() };
+    let start = fields.get(19)?.parse().ok()?;
+    Some((pid, number(2)?, number(3)?, start))
+}
+
+/// What a dead daemon's processes left running: each one it hosted, and
+/// whatever still sits in its group or session, even with the leader gone.
+pub(crate) fn leftovers(record: &Record) -> Vec<u32> {
+    // Nothing outlives a reboot: the same number would be another process.
+    if record.hosted.is_empty() || (!record.boot.is_empty() && record.boot != boot_id()) {
+        return Vec::new();
+    }
+    let all: Vec<_> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| facts(e.file_name().to_str()?.parse().ok()?))
+        .collect();
+    let mut left = Vec::new();
+    for &(leader, was) in &record.hosted {
+        // The number names another process now, so the old group is gone.
+        if started(leader).is_some_and(|now| now != was) {
+            continue;
+        }
+        let ours = all.iter().filter(|&&(pid, group, session, start)| {
+            (pid == leader || group == leader || session == leader)
+                && start >= was
+                && pid != std::process::id()
+        });
+        left.extend(ours.map(|p| p.0));
+    }
+    left.sort_unstable();
+    left.dedup();
+    left
+}
+
+/// Kill the leftovers and wait for them to be gone: a port or a lock is free
+/// only then. Returns those found.
+fn end_leftovers(record: &Record) -> Vec<u32> {
+    let found = leftovers(record);
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut left = found.clone();
+    while !left.is_empty() && Instant::now() < until {
+        for &pid in &left {
+            // SAFETY: signalling a process id; a stale one is refused.
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        left = leftovers(record);
+    }
+    found
+}
+
+/// Whether a daemon holds the scope, and its pid where the kernel says.
+pub(crate) fn holder(state_dir: &Path) -> Option<Option<u32>> {
+    let lock = std::fs::File::open(state_dir.join("daemon.lock")).ok()?;
+    if lock.try_lock_shared().is_ok() {
+        return None;
+    }
+    #[cfg(unix)]
+    let inode = lock
+        .metadata()
+        .map(|m| std::os::unix::fs::MetadataExt::ino(&m))
+        .ok();
+    #[cfg(not(unix))]
+    let inode: Option<u64> = None;
+    let locks = std::fs::read_to_string("/proc/locks").unwrap_or_default();
+    let pid = locks.lines().find_map(|line| -> Option<u32> {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let on = fields.get(5)?.rsplit(':').next()?.parse().ok();
+        if fields.get(1) != Some(&"FLOCK") || on != inode {
+            return None;
+        }
+        fields.get(4)?.parse().ok()
+    });
+    Some(pid)
+}
+
+/// `h1 down` with no daemon to tell: end what a dead one left and see that
+/// nothing resumes by itself. Done units are kept for the next `h1 up`;
+/// asked again, they are dropped too. Says what it did.
+pub fn tidy(scope: &Path) -> Result<Vec<String>, String> {
+    let state = scope::state_dir(scope);
+    let events = state.join("events");
+    if std::env::var_os("H1_UNIT").is_some() || !events.is_dir() {
+        return Ok(Vec::new());
+    }
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(state.join("daemon.lock"))
+        .map_err(|e| e.to_string())?;
+    if lock.try_lock().is_err() {
+        return Err(
+            "a daemon holds this scope but does not answer; `h1 doctor` says how to stop it".into(),
+        );
+    }
+    let record = record(&state);
+    let waiting = record
+        .as_ref()
+        .is_some_and(|r| r.plan.is_some() || !r.hosted.is_empty());
+    let record = record.filter(|r| waiting || !r.done_units().is_empty());
+    if record.is_none() && crate::outbox::damaged(&events).is_empty() {
+        return Ok(Vec::new());
+    }
+    let (outbox, recovered) = crate::outbox::Outbox::start(&events, Box::new(Vec::new))
+        .map_err(|e| format!("{}: {e}", events.display()))?;
+    let mut said: Vec<String> = recovered
+        .aside
+        .iter()
+        .map(|p| format!("set a damaged record aside as {}", p.display()))
+        .collect();
+    if let Some(mut record) = record {
+        let ended = end_leftovers(&record);
+        if !ended.is_empty() {
+            said.push(format!(
+                "ended {} processes a dead daemon left",
+                ended.len()
+            ));
+        }
+        let done = record.done_units().join(", ");
+        if waiting {
+            record.plan = None;
+            record.hosted.clear();
+            said.push("the recorded run will not resume by itself".into());
+            if !done.is_empty() {
+                said.push(format!(
+                    "done units are kept for the next h1 up of its plan: {done} (h1 down again forgets them)"
+                ));
+            }
+        } else {
+            record.done.clear();
+            record.digest.clear();
+            said.push(format!(
+                "forgot the done units kept for the next h1 up: {done}"
+            ));
+        }
+        let text = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+        let _ = outbox.sender().send(crate::outbox::Msg::State(text));
+    }
+    outbox.close();
+    Ok(said)
 }
 
 /// When a process started, in clock ticks since boot (Linux).
@@ -201,6 +401,12 @@ impl Daemon {
             "up" => {
                 let plan: Plan = serde_json::from_value(body).map_err(|e| e.to_string())?;
                 if let Some(run) = self.run.as_ref().filter(|r| r.active()) {
+                    let same = run.plan.file == plan.file
+                        && run.plan.digest == plan.digest
+                        && run.plan.vars == plan.vars;
+                    if std::mem::take(&mut self.resumed) && same {
+                        return Ok(json!({ "resumed": true }));
+                    }
                     return Err(format!(
                         "{} is already up; `h1 down` first",
                         run.plan.file.display()
@@ -212,25 +418,35 @@ impl Daemon {
                 self.mux
                     .event("plan", "", format!("up {}", plan.file.display()));
                 std::thread::spawn(crate::logs::pack_pending);
-                let restore = match self.carried.take() {
-                    Some((done, digest)) if digest.is_empty() || digest == plan.digest => {
+                let restore = match (self.stuck.take(), self.carried.take()) {
+                    // A run that could not resume: its done units stand for
+                    // the same plan file, however it was put right.
+                    (Some((record, _)), _)
+                        if record.plan.as_ref().is_some_and(|p| p.0 == plan.file) =>
+                    {
+                        Some(record.done)
+                    }
+                    (None, Some((done, digest))) if digest.is_empty() || digest == plan.digest => {
                         Some(done)
                     }
-                    Some(_) => {
+                    (None, None) => None,
+                    _ => {
                         self.mux.event(
                             "plan",
                             "",
-                            "the plan changed since unpack, so carried done units were dropped",
+                            "the plan is not the one they were done for, so kept done units are dropped",
                         );
                         None
                     }
-                    None => None,
                 };
+                self.resumed = false;
                 self.start(plan);
+                let mut kept = Vec::new();
                 if let (Some(done), Some(run)) = (restore, &mut self.run) {
                     run.units.restore(&done);
+                    kept = done.into_iter().filter(|n| !n.starts_with('@')).collect();
                 }
-                Ok(json!({}))
+                Ok(json!({ "kept": kept }))
             }
             "done" => {
                 let unit = text(&body, "unit")?;
@@ -285,7 +501,7 @@ impl Daemon {
                 Ok(self.redacted(json!({ "entries": entries })))
             }
             "down" => {
-                self.stop();
+                self.stop(End::Down);
                 Ok(json!({}))
             }
             other => Err(format!("unknown request {other}")),
@@ -357,9 +573,13 @@ impl Daemon {
             .collect();
         let events = self.mux.bus.since(since).events;
         let run = self.run.as_ref().map(Run::status);
+        let stuck = self
+            .stuck
+            .as_ref()
+            .map(|(record, why)| json!({ "file": record.plan.as_ref().map(|p| &p.0), "why": why }));
         json!({
             "scope": self.scope, "panes": panes, "events": events, "run": run,
-            "fronts": fronts(&self.scope),
+            "stuck": stuck, "fronts": fronts(&self.scope),
         })
     }
 
@@ -499,27 +719,21 @@ impl Daemon {
     /// Keep on disk what a next daemon would need: the plan's file, which units
     /// won, and the processes hosted. No environment, so no secrets.
     fn remember(&mut self) {
+        let (plan, done, digest) = match (&self.run, &self.stuck, &self.carried) {
+            (Some(r), ..) => (
+                Some((r.plan.file.clone(), r.plan.vars.clone())),
+                r.units.done_names(),
+                r.plan.digest.clone(),
+            ),
+            (None, Some((r, _)), _) => (r.plan.clone(), r.done.clone(), r.digest.clone()),
+            (None, None, Some((done, digest))) => (None, done.clone(), digest.clone()),
+            (None, None, None) => Default::default(),
+        };
         let record = Record {
-            plan: self
-                .run
-                .as_ref()
-                .map(|r| (r.plan.file.clone(), r.plan.vars.clone())),
-            done: match &self.run {
-                Some(r) => r.units.done_names(),
-                None => self
-                    .carried
-                    .as_ref()
-                    .map(|(done, _)| done.clone())
-                    .unwrap_or_default(),
-            },
-            digest: match &self.run {
-                Some(r) => r.plan.digest.clone(),
-                None => self
-                    .carried
-                    .as_ref()
-                    .map(|(_, digest)| digest.clone())
-                    .unwrap_or_default(),
-            },
+            plan,
+            done,
+            digest,
+            boot: boot_id().to_owned(),
             // Terminals and pool servers: whatever the next daemon must end.
             hosted: self
                 .mux
@@ -597,19 +811,16 @@ impl Daemon {
         let Some(record) = state.and_then(|t| serde_json::from_str::<Record>(&t).ok()) else {
             return;
         };
-        for (pid, was) in &record.hosted {
-            if started(*pid) == Some(*was) {
-                crate::mux::signal(*pid, true);
-                self.mux.event(
-                    "orphan",
-                    "",
-                    format!("ended process {pid} left by the last daemon"),
-                );
-            }
+        for pid in end_leftovers(&record) {
+            self.mux.event(
+                "orphan",
+                "",
+                format!("ended process {pid} left by the last daemon"),
+            );
         }
-        let Some((path, vars)) = record.plan else {
-            // Seeded by `h1 unpack`: nothing resumes by itself, but the
-            // done units wait for the `h1 up` it printed.
+        let Some((path, vars)) = record.plan.clone() else {
+            // Seeded by `h1 unpack`, or by `h1 down` after a crash: nothing
+            // resumes by itself, but the done units wait for the next `h1 up`.
             if !record.done.is_empty() {
                 self.carried = Some((record.done, record.digest));
             }
@@ -654,6 +865,7 @@ impl Daemon {
                     format!("{} after the daemon died", path.display()),
                 );
                 self.start(plan);
+                self.resumed = true;
                 if let Some(run) = &mut self.run {
                     run.units.restore(&record.done);
                     for (unit, seq, tool) in &calls {
@@ -668,26 +880,42 @@ impl Daemon {
                     run.units.unsure(&calls);
                 }
             }
-            Err(problems) => self.mux.event(
-                "failed",
-                "",
-                format!("cannot resume: {}", problems.join("; ")),
-            ),
+            Err(problems) => {
+                let why = problems.join("; ");
+                self.mux.event(
+                    "failed",
+                    "",
+                    format!("cannot resume: {why}; its done units are kept"),
+                );
+                self.stuck = Some((record, why));
+            }
         }
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, end: End) {
         if self.stopping.is_none() {
-            self.carried = None;
-            // Stopped on purpose: nothing to resume.
-            let empty = Record {
-                plan: None,
-                done: Vec::new(),
-                hosted: Vec::new(),
-                digest: String::new(),
+            // Only `h1 down`, or a run coming to its end, drops the record. A
+            // signal (a shutdown, a logout, a kill) keeps it, as a crash does.
+            let waiting = self.stuck.is_some() || self.carried.is_some();
+            self.kept = match end {
+                End::Down => false,
+                End::Signal => waiting || self.run.as_ref().is_some_and(|r| !r.over()),
+                End::Idle => waiting && self.run.is_none(),
             };
-            if let Ok(text) = serde_json::to_string(&empty) {
-                let _ = self.outbox.send(crate::outbox::Msg::State(text));
+            if self.kept {
+                self.remember();
+            } else {
+                (self.stuck, self.carried) = (None, None);
+                let empty = Record {
+                    plan: None,
+                    done: Vec::new(),
+                    hosted: Vec::new(),
+                    digest: String::new(),
+                    boot: String::new(),
+                };
+                if let Ok(text) = serde_json::to_string(&empty) {
+                    let _ = self.outbox.send(crate::outbox::Msg::State(text));
+                }
             }
             if let Some(run) = &self.run {
                 run.units.save_screens(&mut self.mux);
@@ -715,7 +943,7 @@ impl Daemon {
             || self.mux.panes.iter().any(|p| p.alive())
     }
 
-    fn run(mut self, queue: Receiver<Msg>) -> (PathBuf, Vec<String>) {
+    fn run(mut self, queue: Receiver<Msg>) -> (PathBuf, Vec<String>, bool) {
         let mut next = Instant::now();
         loop {
             match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -742,7 +970,7 @@ impl Daemon {
             if Instant::now() >= next {
                 next = Instant::now() + TICK;
                 if STOP.load(Ordering::SeqCst) {
-                    self.stop();
+                    self.stop(End::Signal);
                 }
                 if let Some(run) = &mut self.run {
                     run.tick(&mut self.mux);
@@ -765,14 +993,15 @@ impl Daemon {
                             self.quiet = Instant::now();
                         } else if self.quiet.elapsed() >= limit {
                             self.mux.event("idle_stop", "", "nothing is running");
-                            self.stop();
+                            self.stop(End::Idle);
                         }
                     }
                 }
                 if let Some(deadline) = self.stopping
                     && (Instant::now() > deadline || self.mux.panes.iter().all(|p| !p.alive()))
                 {
-                    return (self.scope.clone(), std::mem::take(&mut self.stop_secrets));
+                    let secrets = std::mem::take(&mut self.stop_secrets);
+                    return (self.scope.clone(), secrets, self.kept);
                 }
             }
         }
@@ -1190,6 +1419,9 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         stopping: None,
         remembered: recovered.state.clone().unwrap_or_default(),
         carried: None,
+        stuck: None,
+        resumed: false,
+        kept: false,
         stop_secrets: Vec::new(),
         outbox: outbox.sender(),
         acp,
@@ -1200,6 +1432,10 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
         quiet: Instant::now(),
     };
     daemon.mux.bus.hide(daemon.secrets());
+    for aside in &recovered.aside {
+        let detail = format!("set a damaged record aside as {}", aside.display());
+        daemon.mux.event("record", "", detail);
+    }
     daemon.recover(recovered.state);
     daemon.mux.bus.hide(daemon.secrets());
     let bus = daemon.mux.bus.clone();
@@ -1246,9 +1482,10 @@ pub fn serve(scope: PathBuf) -> Result<(), String> {
     let file = info_file(&state);
     let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
     write_private(&file, &body).map_err(|e| e.to_string())?;
-    let (scope, secrets) = daemon.run(inbox);
+    let (scope, secrets, kept) = daemon.run(inbox);
     outbox.close();
-    if let Err(e) = retire_units(&scope, &secrets) {
+    // A kept run's unit folders stay where a resume looks for them.
+    if !kept && let Err(e) = retire_units(&scope, &secrets) {
         eprintln!("h1 logs: {e}");
     }
     let _ = std::fs::remove_file(file);

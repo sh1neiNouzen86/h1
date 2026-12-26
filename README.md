@@ -23,7 +23,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 env diff a.json b.json  # compare two hosts or two moments
     h1 tools [WORD]            # every command on PATH, or those a word finds
     h1 init [DIR] [--write]    # draft an h1.bp env block from the project's files
-    h1 doctor [DIR]            # tools, variables, git, sandbox support: ok or missing
+    h1 doctor [DIR]            # is this scope all right? each problem with its fix
 
     h1 run NAME -- CMD...      # host a command in a terminal
     h1 ls | screen NAME | send NAME TEXT | key NAME enter | resize NAME 120x40 | kill NAME
@@ -412,8 +412,46 @@ has the run. The usage tracker stops after a minute without a request, and the
 next `h1 usage` starts it with the same numbers.
 
 `H1_IDLE` changes the minute (in seconds); `H1_IDLE=0` keeps them until `h1
-down` and `h1 tracker stop`. A daemon that crashes is different: the next command
-starts it again and resumes its plan.
+down` and `h1 tracker stop`. A daemon that crashes or is shut down from outside
+is different: the next command starts it again and resumes its plan.
+
+## Health and recovery
+
+`h1 doctor [DIR]` says whether a scope is all right, before, during or after a
+run: the plan, tools, variables, git and sandbox support; whether the daemon
+answers, which units and services failed; whether a recorded run is waiting to
+resume and whether it can; processes a dead daemon left; whether H1's folders,
+the state record and the standing rules can be read and written; free disk;
+whether the version store verifies. Each problem comes with what fixes it. It
+changes and starts nothing, and exits 1 when anything is missing or wrong.
+
+Recovery goes back to the last recorded state, and units that were done are not
+run again. H1 does not delete or write over your files to get there, and nothing
+of it starts at login or boot.
+
+| What happened | What to run | What you get |
+| --- | --- | --- |
+| 1. The daemon crashed, was killed or ran out of memory | `h1 status` (or another command that needs the daemon) | A new daemon ends what the old one left and resumes the run. `h1 down` instead ends the leftovers and resumes nothing; the next `h1 up` of that plan still skips the done units, until a second `h1 down` |
+| 2. The machine rebooted or shut down | `h1 status` | The same. The run waits until you ask |
+| 3. A state record is damaged | nothing extra: `h1 status` as above | A second copy of the last state takes over, and the damaged file is renamed `*.damaged`. With both lost, the next `h1 up` runs everything; `units/*/end.txt` in the state folder `h1 doctor` names still says which units had finished. A damaged standing rules file: run the fix `h1 doctor` prints |
+| 4. A unit damaged files | `h1 log`, then `h1 restore ID [-- PATH...]` | The files as they were. What was there is saved as a version first. If the damage kept the run from resuming, `h1 up FILE` then goes on with the units left |
+| 5. An agent session is lost | during a run, nothing | The unit is replaced; the new one gets the notes, and what the old one changed. Afterwards: `h1 logs`, `h1 logs restore RUN --to DIR`, then open the session file with its agent (`pi --session FILE`) |
+| 6. The machine is lost | before: `h1 pack -o FILE` somewhere else, and push the code. After: check it out, `h1 unpack FILE`, `h1 up` | The run as packed: done units stay done, notes come back |
+
+What does not come back:
+
+- The attempt that was running: its conversation and half-done turn. Whoever
+  takes the post next starts from the files and the notes (`h1 note`).
+- Commands started with `h1 run`, caps changed with `h1 queue`, and anything
+  told to the daemon while it was down.
+- Files no version holds: ignored files, `.env` files, `.git` folders, files
+  with a known secret value in them. A unit that reports no tool use has
+  versions only from its start and its end.
+- A bare `claude` unit's conversation, when it signs in with
+  `ANTHROPIC_API_KEY`: its private folder goes with it.
+- A process that moved into a session of its own can outlive a dead daemon.
+- With the machine: whatever is in neither the bundle nor git, such as
+  versions, logs, standing rules, secrets and uncommitted changes.
 
 ## The canvas
 
@@ -583,7 +621,8 @@ This limits what a process is handed, not what it can read: units still run as
 you, so a `.env` file or `/proc` is open to them until they are sandboxed.
 
 If a daemon dies without `h1 down`, the next command starts a new one, ends the
-processes the old one left and runs the plan again. Units already done stay done.
+processes the old one left and runs the plan again. Units already done stay done
+(see [Health and recovery](#health-and-recovery)).
 
 ## Recall
 
@@ -646,7 +685,8 @@ the other machine.
 
 On the other machine, check the repo out, carry the bundle over, and run
 `h1 unpack FILE [DIR]` in that checkout. Unpack rewrites the old scope
-path, reports what is missing there (the commit not present, a secret not
+path, renames a plan file already there that differs to
+`*.before-unpack`, reports what is missing there (the commit not present, a secret not
 set, a house command not found), and starts nothing. It prints the
 `h1 up` to run; that run skips the done units and hands the notes back.
 Both commands refuse inside a unit (`H1_UNIT` set) and make no network

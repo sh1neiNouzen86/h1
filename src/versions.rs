@@ -213,12 +213,9 @@ impl GitVersions {
     /// The store for a scope: a fork folder points back at its origin store.
     pub fn open_for(scope: &Path, secrets: Vec<String>) -> Result<GitVersions, String> {
         let scope = fs::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
-        let marker = scope.join(".h1/versions-state");
-        let state = match fs::read_to_string(&marker) {
-            Ok(text) if !text.trim().is_empty() => PathBuf::from(text.trim()),
-            _ => crate::scope::state_dir(&scope),
-        };
-        GitVersions::new(&scope, &state, secrets)
+        let store = store_of(&scope);
+        let state = store.parent().ok_or("no state folder")?;
+        GitVersions::new(&scope, state, secrets)
     }
 
     pub fn scope(&self) -> &Path {
@@ -232,6 +229,33 @@ impl GitVersions {
 
     fn git_dir(&self) -> PathBuf {
         self.state.join("versions.git")
+    }
+
+    /// Hold the store against other processes while writing to it. A git lock
+    /// file in one of `clear` is then one a killed process left behind, which
+    /// would fail every later snapshot, so it goes.
+    fn hold(&self, clear: &[PathBuf]) -> Result<fs::File, String> {
+        let held = io(fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.state.join("versions.lock")))?;
+        io(held.lock())?;
+        for path in clear {
+            let _ = fs::remove_file(path);
+        }
+        Ok(held)
+    }
+
+    /// The lock files git would leave beside the refs of `prefix`.
+    fn ref_locks(&self, prefix: &str) -> Vec<PathBuf> {
+        fs::read_dir(self.git_dir().join(prefix))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "lock"))
+            .collect()
     }
 
     fn init(&self) -> Result<(), String> {
@@ -748,8 +772,11 @@ impl GitVersions {
             .lock
             .lock()
             .map_err(|_| "version store lock poisoned".to_string())?;
-        let blob = self.put(mask(text, &self.secrets).as_bytes())?;
+        let mut stale = self.ref_locks(&format!("refs/h1-transcripts/{}", clean(&who.unit)));
         let index = self.state.join(format!("index/transcript-{}", who.key()));
+        stale.push(index.with_extension("lock"));
+        let _held = self.hold(&stale)?;
+        let blob = self.put(mask(text, &self.secrets).as_bytes())?;
         let _ = fs::remove_file(&index);
         let cache = format!("100644,{},transcript.txt", blob.0);
         self.git(
@@ -787,6 +814,9 @@ impl GitVersions {
             .map_err(|_| "version store lock poisoned".to_string())?;
         let hash = crate::scope::fnv(self.scope.as_os_str().as_encoded_bytes());
         let index = self.state.join(format!("index/{}-{hash:016x}", who.key()));
+        let mut stale = self.ref_locks(&self.ref_prefix(who));
+        stale.push(index.with_extension("lock"));
+        let _held = self.hold(&stale)?;
         match &paths {
             Paths::All => {
                 self.git(&["add", "-A", "--", "."], Some(&index), None)?;
@@ -1038,6 +1068,36 @@ impl Versions for GitVersions {
         let end = (at.end as usize).min(bytes.len()).max(start);
         Ok(bytes[start..end].to_vec())
     }
+}
+
+/// Where a scope's version store is: a fork folder points at its origin's.
+pub fn store_of(scope: &Path) -> PathBuf {
+    let scope = fs::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+    let state = match fs::read_to_string(scope.join(".h1/versions-state")) {
+        Ok(text) if !text.trim().is_empty() => PathBuf::from(text.trim()),
+        _ => crate::scope::state_dir(&scope),
+    };
+    state.join("versions.git")
+}
+
+/// Check every object and ref of a store. Reads only.
+pub fn verify(store: &Path) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(store)
+        .args(["fsck", "--full", "--no-dangling", "--no-progress"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = [out.stderr, out.stdout].concat();
+    let said = String::from_utf8_lossy(&said);
+    let first: Vec<&str> = said.lines().filter(|l| !l.is_empty()).take(2).collect();
+    Err(first.join("; "))
 }
 
 /// Refuse a path whose folders lead through a link: writing or removing

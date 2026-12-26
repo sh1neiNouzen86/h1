@@ -32,6 +32,13 @@ fn exact_restore_removes_newer_files_and_undo_brings_them_back() {
     let (store, scope) = open(&dir);
     fs::write(scope.join("a.txt"), "one\n").unwrap();
     let start = take(&store, "u", "start");
+    // A power cut during a snapshot leaves git's lock files behind. Later
+    // snapshots clear them and go on.
+    for index in fs::read_dir(dir.join("state/index")).unwrap() {
+        let mut lock = index.unwrap().path().into_os_string();
+        lock.push(".lock");
+        fs::write(lock, "").unwrap();
+    }
     fs::write(scope.join("a.txt"), "two\n").unwrap();
     fs::write(scope.join("b.txt"), "new\n").unwrap();
     fs::create_dir_all(scope.join("sub")).unwrap();

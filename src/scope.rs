@@ -11,9 +11,15 @@ pub fn find(cwd: &Path) -> PathBuf {
             return PathBuf::from(v);
         }
     }
-    cwd.ancestors()
+    top(cwd)
+}
+
+/// The git top level holding `folder`, or the folder itself.
+pub fn top(folder: &Path) -> PathBuf {
+    folder
+        .ancestors()
         .find(|d| d.join(".git").exists())
-        .unwrap_or(cwd)
+        .unwrap_or(folder)
         .to_path_buf()
 }
 

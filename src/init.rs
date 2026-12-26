@@ -1,10 +1,7 @@
-//! `h1 init` reads a project and prints the `env` block it implies;
-//! `h1 doctor` reports what that block, git and the kernel are missing.
+//! `h1 init` reads a project and prints the `env` block it implies.
 
-use crate::env::{self, Spec, Vars};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 /// Tools a project declares, one declaration per name: `cargo`,
 /// `cargo>=1.92` or `node@20`, in the form `env` tools already take.
@@ -287,86 +284,4 @@ pub fn cmd_init(dir: &Path, write: bool) -> Result<String, String> {
     use std::io::Write as _;
     writeln!(out, "{plan}").map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(format!("written {}", file.display()))
-}
-
-/// Landlock ABI version, via `landlock_create_ruleset(NULL, 0, 1)`.
-#[cfg(target_os = "linux")]
-fn landlock() -> bool {
-    // SAFETY: syscall 444 with a null attr, size 0 and flag 1
-    // (LANDLOCK_CREATE_RULESET_VERSION) only reports the ABI version.
-    unsafe { libc::syscall(444, std::ptr::null::<libc::c_void>(), 0usize, 1usize) >= 1 }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn landlock() -> bool {
-    false
-}
-
-fn user_namespaces() -> bool {
-    // Ubuntu allows them in name and then refuses through AppArmor.
-    if std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-        .is_ok_and(|on| on.trim() == "1")
-    {
-        return false;
-    }
-    if let Ok(clone) = std::fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone") {
-        return clone.trim() == "1";
-    }
-    if let Ok(max) = std::fs::read_to_string("/proc/sys/user/max_user_namespaces") {
-        return max.trim().parse::<u64>().is_ok_and(|n| n > 0);
-    }
-    cfg!(target_os = "linux")
-        && Command::new("unshare")
-            .args(["-U", "-r", "true"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-}
-
-/// `h1 doctor [DIR]`: one `ok` / `missing` line each for the tools and
-/// variables `DIR/h1.bp` asks for (the `env check` resolver), git, and
-/// the kernel pieces a sandbox needs. False when anything is missing.
-pub fn cmd_doctor(dir: &Path) -> Result<bool, String> {
-    if !dir.is_dir() {
-        return Err(format!("{} is not a folder", dir.display()));
-    }
-    let spec = Spec::for_scope(dir)?;
-    let process: Vars = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect();
-    let resolved = env::resolve(env::Request {
-        scope: dir,
-        process: &process,
-        spec: &spec,
-        probe: true,
-    });
-    let mut missing = 0;
-    let mut line = |ok: bool, what: String| {
-        if !ok {
-            missing += 1;
-        }
-        println!("{}  {what}", if ok { "ok" } else { "missing" });
-    };
-    line(dir.join("h1.bp").exists(), "h1.bp".to_owned());
-    for declared in spec.tools.iter().collect::<BTreeSet<_>>() {
-        let (name, _) = env::wanted(declared);
-        let found = resolved.tools.get(name).is_some_and(|t| t.path.is_some());
-        let bad = resolved.problems.iter().any(|p| p.contains(declared));
-        line(found && !bad, format!("tool {declared}"));
-    }
-    for name in spec.require.iter().collect::<BTreeSet<_>>() {
-        let set = resolved.vars.get(name).is_some_and(|v| !v.value.is_empty());
-        line(set, format!("variable {name}"));
-    }
-    let git = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true");
-    line(git, "git repository".to_owned());
-    line(landlock(), "landlock".to_owned());
-    line(user_namespaces(), "user namespaces".to_owned());
-    Ok(missing == 0)
 }
