@@ -235,8 +235,52 @@ It will not start where it can't do all of this, or in your home folder.
 
 Limits: the network is the machine's own, so any host and local service answers.
 The command keeps your environment, secrets included. A folder with no `.git` or
-`h1.bp` can be given one, and submodule hooks are not pinned. Plans do not use
-the bunker yet.
+`h1.bp` can be given one, and submodule hooks are not pinned. Units of a plan use it too (below).
+
+### Units in the bunker
+
+A `run` house's units start inside the bunker by default when H1 gave them a
+private sign-in and knows what their program reads. They do not when the
+sign-in is yours and shared, the house is `acp` or `bare = false`, the house
+loads its own extension (`-e`), the folders are too wide, or the kernel
+cannot. `h1 plan` prints `sandbox: yes` or why not, and each start records a
+`bunker` event.
+
+    house "muse" {
+      run    = ["pi", "--provider", "muse", "--model", "muse", "-e", "${env.HOME}/ext/index.ts"]
+      bunker = true                                   # always, or never start
+      read   = ["${env.HOME}/.pi/agent/ext.json"]     # what the extension reads
+      write  = ["${env.HOME}/.cache/mine"]
+    }
+
+`bunker = false` turns it off. `bunker = true` never falls back to running
+outside: a unit that cannot be boxed is lost instead.
+
+A unit can write its scope, its production's `cwd`, the `session` folder of
+its unit folder (not the rest of it), its private sign-in copy, its answer
+file if it is asked something, `CARGO_TARGET_DIR` and `TMPDIR` when they are
+set, and `write`. It
+reads the folders on its `PATH`, its program, the files its command names,
+`read`, and the Rust and mise toolchain folders (not `~/.cargo` whole, which
+holds the registry token). `h1 done` and `h1 note` work with the unit's own
+token, which cannot start programs.
+
+For units, the bunker's limits are loosened in one way:
+
+- In a git worktree the unit can write the repository it came from, so that it
+  can commit. Its `hooks` and `config` stay read-only, but the unit can move
+  any branch there. The scope or `cwd` must be the top of the repository.
+
+And it does not cover:
+
+- The network, which is open.
+- What H1 runs outside: `done`, `probe` and service checks. A `cmd:` check
+  that runs a script the unit can write lets the unit out.
+- Git settings a unit can still plant: hooks under a `core.hooksPath` inside
+  the scope, and submodule hooks.
+
+Toolchains are read-only, so fetching new dependencies fails unless `write`
+names their folder. Tried live with `pi` units only, not `claude` or `codex`.
 
 ## Bare agents and what H1 keeps
 

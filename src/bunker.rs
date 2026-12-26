@@ -17,7 +17,7 @@ pub use linux::{check, launch, probe};
 pub use other::{check, launch, probe};
 
 /// Replaced by empty folders inside: temporary files, user sockets, other drives.
-const HIDDEN: [&str; 4] = ["/tmp", "/dev/shm", "/run/user", "/mnt"];
+pub(crate) const HIDDEN: [&str; 4] = ["/tmp", "/dev/shm", "/run/user", "/mnt"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
@@ -71,7 +71,7 @@ impl Policy {
 /// A git worktree keeps its history in the repository it came from. The link is
 /// followed only into that repository's own `worktrees`, since whatever can
 /// write the folder can write the link.
-fn worktree_repository(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_repository(dir: &Path) -> Option<PathBuf> {
     let link = std::fs::read_to_string(dir.join(".git")).ok()?;
     let own = std::fs::canonicalize(dir.join(link.strip_prefix("gitdir:")?.trim())).ok()?;
     let common = std::fs::read_to_string(own.join("commondir")).ok()?;
@@ -342,7 +342,7 @@ mod linux {
             Some("proc"),
             libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
         )?;
-        for folder in &policy.write {
+        for folder in policy.write.iter().filter(|f| f.is_dir()) {
             let git = folder.join(".git");
             if git.is_dir() {
                 // Binding it first is what stops it being moved aside.

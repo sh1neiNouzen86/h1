@@ -446,8 +446,13 @@ impl Mux {
         });
 
         let now = Instant::now();
+        // A sandboxed program is recorded as itself, not as its launcher.
+        let mut argv = spec.argv;
+        if argv.get(1).is_some_and(|a| a == "__bunker") {
+            argv.drain(..argv.len().min(4));
+        }
         // A unit's brief is an argument too; keep the log to one short line.
-        let line = spec.argv.join(" ");
+        let line = argv.join(" ");
         let line: String = line
             .lines()
             .next()
@@ -459,7 +464,7 @@ impl Mux {
         self.panes.push(Pane {
             id,
             name: spec.name,
-            argv: spec.argv,
+            argv,
             tag: spec.tag,
             cols,
             rows,

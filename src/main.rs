@@ -5,7 +5,10 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, history, logs, outbox, recall, recap, rules, scope, sessions, signin, tally};
+use h1::{
+    bunker, daemon, history, logs, outbox, recall, recap, rules, sandbox, scope, sessions, signin,
+    tally,
+};
 #[cfg(feature = "usage")]
 use h1::{tracker, usage};
 use serde_json::{Value, json};
@@ -274,7 +277,6 @@ enum Cmd {
     },
 }
 
-#[cfg(feature = "usage")]
 #[derive(Subcommand)]
 enum RuleCmd {
     /// Add a rule
@@ -321,6 +323,7 @@ fn rule(command: RuleCmd) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "usage")]
 #[derive(Subcommand)]
 enum UsageCmd {
     /// Record one JSON object from stdin
@@ -599,6 +602,14 @@ fn print_plan(plan: &Plan) {
         } else {
             signin::plan(argv, &env)
         };
+        let boxed = sandbox::wanted(h, &kind).and_then(|()| {
+            let policy = bunker::Policy::for_workdir(&plan.scope)?;
+            sandbox::usable(&policy, &plan.scope)
+        });
+        match boxed {
+            Ok(()) => println!("      sandbox: yes"),
+            Err(why) => println!("      sandbox: no ({why})"),
+        }
         match kind {
             signin::Kind::Private => println!("      sign-in: private"),
             signin::Kind::Own(reason) => {

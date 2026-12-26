@@ -141,6 +141,15 @@ pub struct House {
     /// Start agents with nothing of their own loaded.
     #[serde(default)]
     pub bare: bool,
+    /// Sandbox its units: always, never, or (unset) where H1 can.
+    #[serde(default)]
+    pub bunker: Option<bool>,
+    /// More folders a sandboxed unit may read.
+    #[serde(default)]
+    pub read: Vec<String>,
+    /// More folders a sandboxed unit may write.
+    #[serde(default)]
+    pub write: Vec<String>,
 }
 
 /// How an MCP server is shared between units. `Auto` is not written in
@@ -676,6 +685,16 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             bp::Value::Bool(b) => Some(*b),
             _ => None,
         });
+        let bunker = f.take("bunker", "true or false", &mut problems, |v| match v {
+            bp::Value::Bool(b) => Some(*b),
+            _ => None,
+        });
+        let read = f
+            .take("read", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
+        let write = f
+            .take("write", "a list of strings", &mut problems, strings)
+            .unwrap_or_default();
         let probe = f.take(
             "probe",
             "tcp:PORT, http://... or cmd:...",
@@ -696,6 +715,11 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
         }
         if acp.is_empty() && !allow.is_empty() {
             problems.push(format!("{what}: `allow` is only for an `acp` house"));
+        }
+        if !acp.is_empty() && (bunker == Some(true) || !read.is_empty() || !write.is_empty()) {
+            problems.push(format!(
+                "{what}: `bunker`, `read` and `write` are only for a `run` house"
+            ));
         }
         let sessions = if acp.is_empty() {
             0
@@ -750,6 +774,9 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
             }),
             compact,
             bare: bare.unwrap_or(true),
+            bunker,
+            read,
+            write,
             cooldown_s: cooldown.map_or(120, |ms| ms / 1000),
             probe,
             secrets,

@@ -28,6 +28,7 @@ pub mod recall;
 pub mod recap;
 pub mod rules;
 pub mod run;
+pub mod sandbox;
 pub mod scope;
 mod screen_mask;
 pub mod secrets;

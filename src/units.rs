@@ -1574,13 +1574,19 @@ impl Units {
         // A bare unit sees only its house's sign-in, not the user's whole
         // folder. An error here loses the unit, like the config errors above.
         let mut signin_keys = Vec::new();
+        let mut signin_kind = signin::Kind::Own("bare = false");
+        let mut private_dir = None;
         if h.bare && h.acp.is_empty() {
             let private = signin_root(&self.dir).join(format!("{}.{}", u.name, u.attempt));
             let session = unit_dir.join("session");
+            // What an earlier run left here may hold links its unit planted.
+            let _ = std::fs::remove_dir_all(&private);
             match signin::make(&argv, &env, &private, &session) {
                 Ok(made) => {
                     env.extend(made.env);
                     signin_keys = made.keys;
+                    signin_kind = made.kind;
+                    private_dir = private.is_dir().then_some(private);
                 }
                 Err(e) => {
                     self.lose(plan, mux, i, &e, true);
@@ -1597,6 +1603,43 @@ impl Units {
         }
         for line in crate::trust::prepare(&Default::default(), &env, &argv, &p.cwd, &plan.scope) {
             mux.event("trust", &u.name, line);
+        }
+        let boxed = crate::sandbox::wanted(h, &signin_kind).and_then(|()| {
+            let session = unit_dir.join("session");
+            std::fs::create_dir_all(&session).map_err(|e| format!("bunker: {e}"))?;
+            let mut own = vec![session];
+            own.extend(private_dir);
+            // A unit that is asked something answers in this one file.
+            if u.decision {
+                let answer = self.dir.join(format!("{}.answer", u.name));
+                let _ = std::fs::File::create_new(&answer);
+                own.push(answer);
+            }
+            let policy = crate::sandbox::policy(&crate::sandbox::Needs {
+                scope: &plan.scope,
+                cwd: &p.cwd,
+                argv: argv.split_last().map_or(&[][..], |(_brief, rest)| rest),
+                env: &env,
+                own: &own,
+                handed: &[unit_dir.clone(), self.dir.join("pi_unit.ts")],
+                read: &h.read,
+                write: &h.write,
+            })?;
+            crate::sandbox::usable(&policy, &p.cwd)?;
+            crate::sandbox::under(&policy)
+        });
+        match boxed {
+            Ok(mut under) => {
+                under.append(&mut argv);
+                argv = under;
+                mux.event("bunker", &u.name, "sandboxed");
+            }
+            // Asked for by name: never run it outside instead.
+            Err(why) if h.bunker == Some(true) => {
+                self.lose(plan, mux, i, &why, true);
+                return;
+            }
+            Err(why) => mux.event("bunker", &u.name, format!("not sandboxed: {why}")),
         }
         let spawned = mux.spawn(SpawnSpec {
             name: u.name.clone(),
