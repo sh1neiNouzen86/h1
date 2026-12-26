@@ -235,7 +235,8 @@ It will not start where it can't do all of this, or in your home folder.
 
 Limits: the network is the machine's own, so any host and local service answers.
 The command keeps your environment, secrets included. A folder with no `.git` or
-`h1.bp` can be given one, and submodule hooks are not pinned. Units of a plan use it too (below).
+`h1.bp` can be given one, and submodule hooks are not pinned. Units of a plan
+use it too (below).
 
 ### Units in the bunker
 
@@ -265,13 +266,11 @@ reads the folders on its `PATH`, its program, the files its command names,
 holds the registry token). `h1 done` and `h1 note` work with the unit's own
 token, which cannot start programs.
 
-For units, the bunker's limits are loosened in one way:
+In a git worktree the unit can also write the repository it came from, so that
+it can commit. Its `hooks` and `config` stay read-only, but the unit can move
+any branch there. The scope or `cwd` must be the top of the repository.
 
-- In a git worktree the unit can write the repository it came from, so that it
-  can commit. Its `hooks` and `config` stay read-only, but the unit can move
-  any branch there. The scope or `cwd` must be the top of the repository.
-
-And it does not cover:
+The bunker does not cover:
 
 - The network, which is open.
 - What H1 runs outside: `done`, `probe` and service checks. A `cmd:` check
@@ -280,7 +279,7 @@ And it does not cover:
   the scope, and submodule hooks.
 
 Toolchains are read-only, so fetching new dependencies fails unless `write`
-names their folder. Tried live with `pi` units only, not `claude` or `codex`.
+names their folder. Only `pi` units have been run this way so far.
 
 ## Bare agents and what H1 keeps
 

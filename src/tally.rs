@@ -71,8 +71,8 @@ pub fn tree_totals(procs: &[Proc], roots: &[u32]) -> (usize, f64, f64) {
     let cpu = procs
         .iter()
         .filter(|p| ours.contains(&p.pid))
-        .map(|p| p.cpu)
-        .sum();
+        // An empty `sum` is -0.0, which prints as "-0".
+        .fold(0.0, |total, p| total + p.cpu);
     (daemons, mem, cpu)
 }
 
@@ -125,8 +125,6 @@ pub fn render(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mem_mb = if mem_mb == 0.0 { 0.0 } else { mem_mb };
-    let cpu = if cpu == 0.0 { 0.0 } else { cpu };
     let mut disk = vec![format!("H1 state {:.1} GB", gb(state_bytes))];
     if let Some(build) = build_bytes {
         disk.push(format!("shared build folder {:.1} GB", gb(build)));

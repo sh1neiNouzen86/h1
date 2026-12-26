@@ -68,12 +68,40 @@ impl Policy {
     }
 }
 
+/// Where a worktree's `.git` file points.
+pub(crate) fn worktree_link(dir: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(dir.join(".git")).ok()?;
+    std::fs::canonicalize(dir.join(link.strip_prefix("gitdir:")?.trim())).ok()
+}
+
+/// The hidden subcommand that applies a policy and runs a command inside it.
+pub const COMMAND: &str = "__bunker";
+
+/// The words that go in front of a command to run it inside `policy`.
+///
+/// The launcher is this very program, even after an upgrade has replaced the
+/// file it was started from: a path to that file would stop working.
+pub fn under(policy: &Policy) -> Result<Vec<String>, String> {
+    Ok(vec![
+        "/proc/self/exe".into(),
+        COMMAND.into(),
+        serde_json::to_string(policy).map_err(|e| format!("bunker: {e}"))?,
+        "--".into(),
+    ])
+}
+
+/// Takes the words `under` added off a command, if it has them.
+pub fn strip_launcher(argv: &mut Vec<String>) {
+    if argv.get(1).is_some_and(|a| a == COMMAND) {
+        argv.drain(..argv.len().min(4));
+    }
+}
+
 /// A git worktree keeps its history in the repository it came from. The link is
 /// followed only into that repository's own `worktrees`, since whatever can
 /// write the folder can write the link.
 pub(crate) fn worktree_repository(dir: &Path) -> Option<PathBuf> {
-    let link = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let own = std::fs::canonicalize(dir.join(link.strip_prefix("gitdir:")?.trim())).ok()?;
+    let own = worktree_link(dir)?;
     let common = std::fs::read_to_string(own.join("commondir")).ok()?;
     let common = std::fs::canonicalize(own.join(common.trim())).ok()?;
     (own.parent() == Some(&common.join("worktrees"))).then_some(common)
@@ -715,7 +743,7 @@ mod linux {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let policy = serde_json::to_string(policy).map_err(|e| e.to_string())?;
         let mut command = Command::new(exe);
-        command.arg("__bunker").arg(policy).arg("--").args(argv);
+        command.arg(super::COMMAND).arg(policy).arg("--").args(argv);
         Ok(command)
     }
 

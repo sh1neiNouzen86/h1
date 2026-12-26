@@ -84,8 +84,7 @@ fn real(path: &Path) -> PathBuf {
 /// that rewrote the link must not be handed another repository next time.
 fn git_data(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let common = bunker::worktree_repository(dir)?;
-    let link = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let own = std::fs::canonicalize(dir.join(link.strip_prefix("gitdir:")?.trim())).ok()?;
+    let own = bunker::worktree_link(dir)?;
     let back = std::fs::read_to_string(own.join("gitdir")).ok()?;
     let back = std::fs::canonicalize(own.join(back.trim())).ok()?;
     (back == std::fs::canonicalize(dir.join(".git")).ok()?).then_some((common, own))
@@ -211,8 +210,9 @@ pub fn policy(n: &Needs) -> Result<Policy, String> {
 
 /// Whether this kernel lets a command start inside `policy`.
 pub fn usable(policy: &Policy, dir: &Path) -> Result<(), String> {
-    let ran = std::process::Command::new(under(policy)?.remove(0))
-        .args(&under(policy)?[1..])
+    let mut words = bunker::under(policy)?;
+    let ran = std::process::Command::new(words.remove(0))
+        .args(words)
         .arg("true")
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
@@ -229,16 +229,9 @@ pub fn usable(policy: &Policy, dir: &Path) -> Result<(), String> {
         .to_owned())
 }
 
-/// The words that go in front of a command to run it inside `policy`.
-///
-/// The launcher is this very program, even after an upgrade has replaced the
-/// file it was started from: a path to that file would stop working, and the
-/// unit would run outside.
-pub fn under(policy: &Policy) -> Result<Vec<String>, String> {
-    Ok(vec![
-        "/proc/self/exe".into(),
-        "__bunker".into(),
-        serde_json::to_string(policy).map_err(|e| format!("bunker: {e}"))?,
-        "--".into(),
-    ])
+/// The words to put in front of a unit's command so that it runs sandboxed.
+pub fn launcher(needs: &Needs) -> Result<Vec<String>, String> {
+    let policy = policy(needs)?;
+    usable(&policy, needs.cwd)?;
+    bunker::under(&policy)
 }

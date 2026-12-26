@@ -263,7 +263,7 @@ enum Cmd {
     Forks,
     #[command(hide = true)]
     Daemon,
-    #[command(name = "__bunker", hide = true)]
+    #[command(name = bunker::COMMAND, hide = true)]
     Launch {
         policy: String,
         #[arg(last = true)]

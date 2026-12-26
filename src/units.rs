@@ -1372,6 +1372,37 @@ impl Units {
         text
     }
 
+    /// The brief as a unit is given it: its task, then the standing rules,
+    /// with secret values taken out.
+    fn full_brief(&self, plan: &Plan, u: &Unit, a: &Agent, cwd: &Path) -> String {
+        let mut brief = self.brief(plan, u, a, cwd);
+        brief.push_str(&crate::rules::brief(&crate::scope::home()));
+        for value in &plan.secrets {
+            brief = brief.replace(value, "<secret>");
+        }
+        brief
+    }
+
+    /// What a sandboxed unit alone may write, made before it starts.
+    fn own_folders(
+        &self,
+        u: &Unit,
+        unit_dir: &Path,
+        private: Option<PathBuf>,
+    ) -> Result<Vec<PathBuf>, String> {
+        let session = unit_dir.join("session");
+        std::fs::create_dir_all(&session).map_err(|e| format!("bunker: {e}"))?;
+        let mut own = vec![session];
+        own.extend(private);
+        // A unit that is asked something answers in this one file.
+        if u.decision {
+            let answer = self.dir.join(format!("{}.answer", u.name));
+            let _ = std::fs::File::create_new(&answer);
+            own.push(answer);
+        }
+        Ok(own)
+    }
+
     fn spawn(&mut self, plan: &Plan, mux: &mut Mux, i: usize, house: String) {
         let u = &mut self.list[i];
         u.attempt += 1;
@@ -1506,11 +1537,7 @@ impl Units {
         {
             argv.insert(2, "--standalone".into());
         }
-        let mut brief = self.brief(plan, u, a, &p.cwd);
-        brief.push_str(&crate::rules::brief(&crate::scope::home()));
-        for value in &plan.secrets {
-            brief = brief.replace(value, "<secret>");
-        }
+        let brief = self.full_brief(plan, u, a, &p.cwd);
         let _ = std::fs::write(unit_dir.join("brief"), &brief);
         argv.push(brief);
 
@@ -1605,17 +1632,8 @@ impl Units {
             mux.event("trust", &u.name, line);
         }
         let boxed = crate::sandbox::wanted(h, &signin_kind).and_then(|()| {
-            let session = unit_dir.join("session");
-            std::fs::create_dir_all(&session).map_err(|e| format!("bunker: {e}"))?;
-            let mut own = vec![session];
-            own.extend(private_dir);
-            // A unit that is asked something answers in this one file.
-            if u.decision {
-                let answer = self.dir.join(format!("{}.answer", u.name));
-                let _ = std::fs::File::create_new(&answer);
-                own.push(answer);
-            }
-            let policy = crate::sandbox::policy(&crate::sandbox::Needs {
+            let own = self.own_folders(u, &unit_dir, private_dir)?;
+            crate::sandbox::launcher(&crate::sandbox::Needs {
                 scope: &plan.scope,
                 cwd: &p.cwd,
                 argv: argv.split_last().map_or(&[][..], |(_brief, rest)| rest),
@@ -1624,9 +1642,7 @@ impl Units {
                 handed: &[unit_dir.clone(), self.dir.join("pi_unit.ts")],
                 read: &h.read,
                 write: &h.write,
-            })?;
-            crate::sandbox::usable(&policy, &p.cwd)?;
-            crate::sandbox::under(&policy)
+            })
         });
         match boxed {
             Ok(mut under) => {
@@ -1718,11 +1734,7 @@ impl Units {
             env.entry("INITIAL_AGENT_MODE".into())
                 .or_insert_with(|| "read-only".into());
         }
-        let mut brief = self.brief(plan, u, a, &p.cwd);
-        brief.push_str(&crate::rules::brief(&crate::scope::home()));
-        for value in &plan.secrets {
-            brief = brief.replace(value, "<secret>");
-        }
+        let brief = self.full_brief(plan, u, a, &p.cwd);
         let _ = std::fs::write(unit_dir.join("brief"), &brief);
         let brief = brief.replace(
             NOTE_HOW,
@@ -2085,7 +2097,7 @@ impl Units {
         if checked {
             u.next_done = Instant::now();
             u.claimed = Some(Instant::now());
-            Ok("noted; the plan's done check decides".into())
+            Ok("noted; the done checks decide".into())
         } else {
             u.done = true;
             Ok("done".into())
@@ -2196,14 +2208,7 @@ impl Units {
 
     /// Take a done check's answer. When it fails after the unit said it was
     /// done, returns the unit's name and what to tell it, once per claim.
-    pub fn done_probed(
-        &mut self,
-        plan: &Plan,
-        unit: usize,
-        ok: bool,
-        tail: &str,
-    ) -> Option<(String, String)> {
-        let message = (!ok).then(|| self.not_done(plan, unit, tail)).flatten();
+    pub fn done_probed(&mut self, unit: usize, ok: bool, why: &str) -> Option<(String, String)> {
         let u = self.list.get_mut(unit)?;
         // A check that began before the claim does not answer it.
         let answered = u.claimed.is_some_and(|at| u.asked_done >= at);
@@ -2220,34 +2225,7 @@ impl Units {
         } else if ok && u.state == State::Running {
             u.done = true;
         }
-        (answered && u.state == State::Running)
-            .then_some(message)
-            .flatten()
-            .map(|text| (u.name.clone(), text))
-    }
-
-    /// Why a unit's done check failed, on one line: what is typed into a
-    /// terminal must not press keys of its own.
-    fn not_done(&self, plan: &Plan, unit: usize, tail: &str) -> Option<String> {
-        let Some(Job::Done { check, .. }) = self.check_job(plan, unit) else {
-            return None;
-        };
-        let why = match check {
-            _ if tail.starts_with(crate::rules::UNMET) => tail.trim().to_owned(),
-            Some(Check::File(f)) => format!("the file {} does not exist.", f.display()),
-            Some(Check::Cmd(c)) => format!("`{c}` failed: {}", tail.trim()),
-            _ => "the done check failed.".to_owned(),
-        };
-        let why: String = why
-            .lines()
-            .collect::<Vec<_>>()
-            .join(" / ")
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        Some(format!(
-            "h1: not done yet: {why} Fix it, then run h1 done again."
-        ))
+        (!ok && answered && u.state == State::Running).then(|| (u.name.clone(), not_done(why)))
     }
 
     pub fn acp(&mut self, mux: &mut Mux, owner: &str, out: crate::acp::Out) {
@@ -2969,6 +2947,19 @@ impl Units {
             }
         }
     }
+}
+
+/// What a unit is typed when its done check fails, on one line: what is typed
+/// into a terminal must not press keys of its own.
+fn not_done(why: &str) -> String {
+    let why: String = why
+        .lines()
+        .collect::<Vec<_>>()
+        .join(" / ")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("h1: not done yet: {why} Fix it, then run h1 done again.")
 }
 
 #[cfg(test)]

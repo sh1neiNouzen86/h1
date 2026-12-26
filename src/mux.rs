@@ -448,9 +448,7 @@ impl Mux {
         let now = Instant::now();
         // A sandboxed program is recorded as itself, not as its launcher.
         let mut argv = spec.argv;
-        if argv.get(1).is_some_and(|a| a == "__bunker") {
-            argv.drain(..argv.len().min(4));
-        }
+        crate::bunker::strip_launcher(&mut argv);
         // A unit's brief is an argument too; keep the log to one short line.
         let line = argv.join(" ");
         let line: String = line

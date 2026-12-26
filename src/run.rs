@@ -107,7 +107,7 @@ impl Run {
         match result {
             Probed::Service { index, pane, ok } => self.services.probed(mux, index, pane, ok),
             Probed::Done { unit, ok, tail } => {
-                if let Some((name, text)) = self.units.done_probed(&self.plan, unit, ok, &tail) {
+                if let Some((name, text)) = self.units.done_probed(unit, ok, &tail) {
                     // Typed as `h1 send` types it; a unit that just left
                     // has no one to tell.
                     if mux.send(&name, text.as_bytes()).is_ok() {
@@ -216,7 +216,8 @@ impl Run {
     }
 }
 
-/// The plan's check, then every standing rule's: the first to fail decides.
+/// The plan's check, then every standing rule's: the first to fail decides,
+/// and its `tail` says why, as the unit is told it.
 fn done_check(
     check: Option<Check>,
     gates: Vec<rules::Rule>,
@@ -224,21 +225,27 @@ fn done_check(
     env: &Vars,
 ) -> probe::Outcome {
     let run = |check: &Check| probe::run(check, cwd, env, probe::DONE_LIMIT);
-    let mut said = run(&check.unwrap_or(Check::None));
+    let check = check.unwrap_or(Check::None);
+    let mut said = run(&check);
+    if !said.ok {
+        said.tail = match check {
+            Check::File(f) => format!("the file {} does not exist.", f.display()),
+            Check::Cmd(c) => format!("`{c}` failed: {}", said.tail.trim()),
+            _ => "the done check failed.".to_owned(),
+        };
+        return said;
+    }
     for rule in gates {
         let Some(command) = rule.check else { continue };
-        if !said.ok {
-            break;
-        }
         said = run(&Check::Cmd(command));
         if !said.ok {
             said.tail = format!(
-                "{}[{}] \"{}\" is not met: {}",
-                rules::UNMET,
+                "standing rule [{}] \"{}\" is not met: {}",
                 rule.id,
                 rule.text,
-                said.tail
+                said.tail.trim()
             );
+            break;
         }
     }
     said
