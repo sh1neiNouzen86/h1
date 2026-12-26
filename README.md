@@ -485,7 +485,9 @@ one agent, a details panel and settings. The details panel lists the picked
 unit's versions; opening one shows what it changed and the `h1 restore`
 line to copy, which the app never runs itself. Pinch zooms the canvas. The
 panes are read-only renderings of each agent's pseudo-terminal output; keys and clicks
-never pass through into them. One chat box under the canvas and the conversation
+never pass through into them. Its plan graph is drawn from the daemon's status, as the
+browser page draws it, so it shows once a plan is up; the plan file's own text
+sits beside it. One chat box under the canvas and the conversation
 is the only way to write: click an agent to pick it, or write to one with `@name`.
 Chat is one group conversation of the agents whose session folders `h1.chat.json`
 lists (`members`: `name`, `sessions`), shown unmasked; pick several there.

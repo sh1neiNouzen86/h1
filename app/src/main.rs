@@ -4,7 +4,7 @@
 mod all;
 mod chat;
 mod daemon;
-mod plan_graph;
+mod graph;
 mod plan_view;
 
 use daemon::{Daemon, Pane, Plan, State};
@@ -94,8 +94,8 @@ struct View {
     plan_size: Rc<Cell<(f32, f32)>>,
     /// The newest `.bp` file in the scope, shown instead of the plan card.
     plan_file: Option<PlanFile>,
-    /// The battle plan graph drawn from the plan file, left of its text.
-    graph: Option<plan_graph::Graph>,
+    /// The run's plan as a graph, left of the plan file's text.
+    graph: Option<graph::Graph>,
     /// Keys leave in order, on their own thread.
     keys: mpsc::Sender<(String, String, bool)>,
 }
@@ -352,6 +352,7 @@ impl View {
                 scope: String::new(),
                 panes: Vec::new(),
                 plan: None,
+                run: serde_json::Value::Null,
                 chat: Default::default(),
             },
             error: None,
@@ -397,15 +398,7 @@ impl View {
             Err(e) => self.error = Some(e),
         }
         self.plan_file = PlanFile::refresh(&self.daemon.scope, self.plan_file.take());
-        self.graph = self.plan_file.as_ref().and_then(|f| {
-            plan_graph::graph(
-                &f.lines
-                    .iter()
-                    .map(|l| l.text())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        });
+        self.graph = Some(graph::layout(&self.state.run)).filter(|g| !g.nodes.is_empty());
         self.arrange();
         if !self.touched {
             self.fit();
@@ -449,10 +442,7 @@ impl View {
     fn items(&self) -> Vec<(String, (f32, f32))> {
         let plan = (self.plan_file.is_some() || self.state.plan.is_some())
             .then(|| (PLAN.to_owned(), self.plan_box()));
-        let graph = self
-            .graph
-            .as_ref()
-            .map(|g| (GRAPH.to_owned(), (g.width, g.height)));
+        let graph = self.graph.as_ref().map(|g| (GRAPH.to_owned(), g.size));
         graph
             .into_iter()
             .chain(plan)
@@ -913,136 +903,40 @@ impl View {
             .into_any_element()
     }
 
-    /// The battle plan graph, left of the plan file text.
+    /// The run's plan as a graph, left of the plan file text.
     fn graph_card(&self) -> Option<AnyElement> {
         let &(x, y) = self.places.get(GRAPH)?;
         let graph = self.graph.clone()?;
         let (z, offset) = (self.zoom, self.offset);
+        let chosen = match &self.selected {
+            Selected::Agent(name) => Some(name.clone()),
+            _ => None,
+        };
+        let ink = graph::Ink {
+            card: TERM,
+            edge: LINE,
+            text: TEXT,
+            muted: MUTED,
+            trigger: MUTED,
+            picked: TEXT,
+        };
         Some(
             div()
                 .absolute()
                 .left(px(offset.0 + x * z))
                 .top(px(offset.1 + y * z))
-                .w(px(graph.width * z))
-                .h(px(graph.height * z))
+                .w(px(graph.size.0 * z))
+                .h(px(graph.size.1 * z))
                 .child(
                     canvas(
                         |_, _, _| {},
                         move |b, _, window, cx| {
                             let (ox, oy) = x_y(b.origin);
-                            let at = |gx: f32, gy: f32| point(px(ox + gx * z), px(oy + gy * z));
+                            let at = |p: (f32, f32)| point(px(ox + p.0 * z), px(oy + p.1 * z));
                             window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
-                                for arrow in &graph.arrows {
-                                    let colour = if arrow.dashed { 0x555555 } else { 0x8a8a8a };
-                                    for pair in arrow.points.windows(2) {
-                                        let (x1, y1) = pair[0];
-                                        let (x2, y2) = pair[1];
-                                        let w = (x2 - x1).abs().max(2.0);
-                                        let h = (y2 - y1).abs().max(2.0);
-                                        window.paint_quad(fill(
-                                            Bounds::new(
-                                                at(
-                                                    x1.min(x2) - if w <= 2.0 { 1.0 } else { 0.0 },
-                                                    y1.min(y2) - if h <= 2.0 { 1.0 } else { 0.0 },
-                                                ),
-                                                size(px(w * z), px(h * z)),
-                                            ),
-                                            rgb(colour),
-                                        ));
-                                    }
-                                    if let Some(&(hx, hy)) = arrow.points.last() {
-                                        window.paint_quad(fill(
-                                            Bounds::new(
-                                                at(hx - 4.0, hy - 4.0),
-                                                size(px(8.0 * z), px(8.0 * z)),
-                                            ),
-                                            rgb(colour),
-                                        ));
-                                    }
-                                }
-                                let ui = font(".SystemUIFont");
-                                let mut bold = ui.clone();
-                                bold.weight = FontWeight::MEDIUM;
-                                for node in &graph.nodes {
-                                    let (bg, edge) = match node.kind {
-                                        plan_graph::Kind::Objective => (0x1c261c, 0x7aa87a),
-                                        plan_graph::Kind::Observer => (SIDE, 0x6a8aaa),
-                                        plan_graph::Kind::Production => (TERM, 0x4a4a4a),
-                                    };
-                                    let edge = if node.dashed { 0x555555 } else { edge };
-                                    window.paint_quad(quad(
-                                        Bounds::new(
-                                            at(node.x, node.y),
-                                            size(px(node.w * z), px(node.h * z)),
-                                        ),
-                                        px(10.0 * z),
-                                        rgb(bg),
-                                        px(1.0),
-                                        rgb(edge),
-                                        BorderStyle::Solid,
-                                    ));
-                                    if 13.0 * z < 4.0 {
-                                        let mut bar = |row: f32, text: &str, colour: u32| {
-                                            let width = (text.chars().count() as f32 * 7.0)
-                                                .min(node.w - 24.0);
-                                            window.paint_quad(fill(
-                                                Bounds::new(
-                                                    at(node.x + 12.0, node.y + row),
-                                                    size(px(width * z), px((6.0 * z).max(1.0))),
-                                                ),
-                                                rgb(colour),
-                                            ));
-                                        };
-                                        bar(12.0, &node.title, TEXT);
-                                        for (i, ln) in node.lines.iter().enumerate() {
-                                            bar(38.0 + i as f32 * 19.0, &ln.text, 0x6f6f6f);
-                                        }
-                                        continue;
-                                    }
-                                    let title_colour = if node.dashed { MUTED } else { TEXT };
-                                    line(
-                                        window,
-                                        cx,
-                                        at(node.x + 12.0, node.y + 9.0),
-                                        node.title.clone(),
-                                        13.0 * z,
-                                        plain(&node.title, bold.clone(), title_colour),
-                                        None,
-                                    );
-                                    for (i, ln) in node.lines.iter().enumerate() {
-                                        let colour = if ln.muted || node.dashed {
-                                            MUTED
-                                        } else {
-                                            0xc8c8c8
-                                        };
-                                        line(
-                                            window,
-                                            cx,
-                                            at(node.x + 12.0, node.y + 34.0 + i as f32 * 19.0),
-                                            ln.text.clone(),
-                                            13.0 * z,
-                                            plain(&ln.text, ui.clone(), colour),
-                                            None,
-                                        );
-                                    }
-                                }
-                                if 11.5 * z >= 4.0 {
-                                    for arrow in &graph.arrows {
-                                        if let Some(label) = &arrow.label {
-                                            let (lx, ly) = arrow.label_at;
-                                            let shift = label.chars().count() as f32 * 3.2;
-                                            line(
-                                                window,
-                                                cx,
-                                                at(lx - shift, ly - 7.0),
-                                                label.clone(),
-                                                11.5 * z,
-                                                plain(label, ui.clone(), MUTED),
-                                                None,
-                                            );
-                                        }
-                                    }
-                                }
+                                let picked = |name: &str| chosen.as_deref() == Some(name);
+                                let (nodes, links) = (&graph.nodes, &graph.links);
+                                graph::paint(window, cx, nodes, links, z, ink, at, picked);
                             });
                         },
                     )

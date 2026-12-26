@@ -4,12 +4,13 @@
 //! under H1's state folder. Looking never starts a daemon.
 
 use crate::daemon::{Daemon, Pane, output, panes};
+use crate::graph::{self, Ink, Link, NODE, Node, state_colour};
 use crate::{MONO, line, plain, x_y};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, Div, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    Window, canvas, div, fill, font, point, prelude::*, px, quad, relative, rgb, size,
+    PinchEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, Window, canvas,
+    div, fill, font, point, prelude::*, px, quad, relative, rgb, size,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -24,9 +25,6 @@ const HEAD: f32 = 26.0;
 const GAP: f32 = 28.0;
 const ROW: f32 = 13.0;
 const TEXT_SIZE: f32 = 11.0;
-const NODE: (f32, f32) = (220.0, 92.0);
-const COLUMN: f32 = 250.0;
-const LEVEL: f32 = 150.0;
 const INSET: f32 = 16.0;
 const TITLE: f32 = 62.0;
 const CHAT: f32 = 380.0;
@@ -141,7 +139,7 @@ fn cells(text: &str) -> usize {
 
 /// Cut to `most` display cells, marking the cut so a clipped name does
 /// not read as the whole name.
-fn short(text: &str, most: usize) -> String {
+pub(crate) fn short(text: &str, most: usize) -> String {
     if cells(text) <= most {
         return text.to_owned();
     }
@@ -248,16 +246,6 @@ fn key_bytes(
             })
             .map(|c| plain(&c.to_string())),
         _ => text.map(plain),
-    }
-}
-
-fn state_colour(state: &str) -> u32 {
-    match state {
-        "running" | "healthy" => 0x2f9e5b,
-        "starting" | "unhealthy" => 0xc99a2e,
-        "done" => 0x3b82c4,
-        "kia" | "failed" => 0xd64545,
-        _ => 0x2b323d,
     }
 }
 
@@ -420,15 +408,6 @@ impl Live {
 type Unit = (String, String);
 
 #[derive(Clone)]
-struct Node {
-    at: (f32, f32),
-    title: String,
-    small: String,
-    chips: Vec<(String, String)>,
-    edge: Option<u32>,
-}
-
-#[derive(Clone)]
 struct Tile {
     at: (f32, f32),
     size: (f32, f32),
@@ -439,9 +418,6 @@ struct Tile {
     cols: usize,
     rows: usize,
 }
-
-/// A straight piece of a plan's line: from, to, dashed.
-type Link = ((f32, f32), (f32, f32), bool);
 
 /// One run's box, everything inside placed from its corner. Held in an
 /// `Rc` so a press and each repaint share it instead of copying every
@@ -550,114 +526,19 @@ fn free_origin(held: (f32, f32), moved: &[(f32, f32, f32, f32)]) -> (f32, f32) {
 }
 
 fn front(live: &Live, terminals: bool, cell: f32) -> Front {
-    let agents: Vec<&Value> = live
-        .list("productions")
-        .iter()
-        .filter(|p| p["kind"] == "agent")
-        .collect();
-    // By index, not name: duplicate or empty names still get their own
-    // place instead of colliding in a name map. Productions come in build
-    // order, so what one waits for is already placed; an after naming a
-    // duplicate resolves to its first bearer, and self-after is ignored.
-    let mut depth: Vec<usize> = Vec::new();
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    for (i, p) in agents.iter().enumerate() {
-        let d = p["after"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter_map(|a| agents[..i].iter().position(|q| q["name"] == a))
-            .map(|j| depth[j] + 1)
-            .max()
-            .unwrap_or(0);
-        depth.push(d);
-        rows.resize_with(rows.len().max(d + 1), Vec::new);
-        rows[d].push(i);
+    let mut plan = graph::layout(&live.run);
+    let inset = |p: (f32, f32)| (p.0 + INSET, p.1 + TITLE);
+    for node in &mut plan.nodes {
+        node.at = inset(node.at);
     }
-    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut at = vec![(0.0, 0.0); agents.len()];
-    for (d, row) in rows.iter().enumerate() {
-        for (i, &agent) in row.iter().enumerate() {
-            let x = INSET + (i as f32 + (wide - row.len()) as f32 / 2.0) * COLUMN;
-            at[agent] = (x, TITLE + d as f32 * LEVEL);
-        }
+    for link in &mut plan.links {
+        (link.0, link.1) = (inset(link.0), inset(link.1));
     }
-    let (mut nodes, mut links) = (Vec::new(), Vec::new());
-    for (i, p) in agents.iter().enumerate() {
-        let name = p["name"].as_str().unwrap_or_default();
-        let to = at[i];
-        for after in p["after"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            let from = agents
-                .iter()
-                .position(|q| q["name"] == after)
-                .filter(|&j| j != i)
-                .map(|j| at[j]);
-            if let Some(from) = from {
-                let (a, b) = (
-                    (from.0 + NODE.0 / 2.0, from.1 + NODE.1),
-                    (to.0 + NODE.0 / 2.0, to.1),
-                );
-                let mid = b.1 - (LEVEL - NODE.1) / 2.0;
-                links.push((a, (a.0, mid), false));
-                links.push(((a.0, mid), (b.0, mid), false));
-                links.push(((b.0, mid), b, false));
-            }
-        }
-        if p["decide"] == true {
-            let (x, y) = (to.0 + NODE.0, to.1 + 25.0);
-            links.push(((x, y), (x + 22.0, y), true));
-            links.push(((x + 22.0, y), (x + 22.0, y + 45.0), true));
-            links.push(((x + 22.0, y + 45.0), (x, y + 45.0), true));
-        }
-        let units: Vec<&Value> = live
-            .list("units")
-            .iter()
-            .filter(|u| !name.is_empty() && u["production"] == name)
-            .collect();
-        let n = |state: &str| units.iter().filter(|u| u["state"] == state).count();
-        let small: Vec<String> = ["running", "done", "failed", "waiting", "queued"]
-            .iter()
-            .filter(|s| n(s) > 0)
-            .map(|s| format!("{} {s}", n(s)))
-            .collect();
-        nodes.push(Node {
-            at: to,
-            title: name.to_owned(),
-            small: if units.is_empty() {
-                "not started".to_owned()
-            } else {
-                small.join(" · ")
-            },
-            chips: units
-                .iter()
-                .take(4)
-                .map(|u| {
-                    (
-                        u["name"].as_str().unwrap_or_default().to_owned(),
-                        u["state"].as_str().unwrap_or_default().to_owned(),
-                    )
-                })
-                .collect(),
-            edge: ["failed", "running", "done"]
-                .iter()
-                .find(|s| n(s) > 0)
-                .map(|s| state_colour(s)),
-        });
-    }
-    let graph = (
-        wide as f32 * COLUMN,
-        if rows.is_empty() {
-            0.0
-        } else {
-            rows.len() as f32 * LEVEL - (LEVEL - NODE.1)
-        },
-    );
+    let graph::Graph {
+        nodes,
+        links,
+        size: graph,
+    } = plan;
 
     // With a plan the finished terminals stay as chips; without one they are
     // all there is to look at.
@@ -2137,86 +2018,24 @@ fn paint(
             look.muted,
             false,
         );
-        for &(a, c, dashed) in &front.links {
-            let colour = if dashed { look.accent } else { look.muted };
-            let (dx, dy) = (c.0 - a.0, c.1 - a.1);
-            let length = dx.hypot(dy);
-            if length == 0.0 {
-                continue;
-            }
-            // A dashed line is short pieces with room between, measured
-            // along the segment so a diagonal dashes like a straight one.
-            let (piece, every) = if dashed {
-                (7.0, 13.0)
-            } else {
-                (length, length)
-            };
-            let mut at = 0.0;
-            while at < length {
-                let run = piece.min(length - at);
-                let (from, to) = (at / length, (at + run) / length);
-                let mut path = PathBuilder::stroke(px(1.5 * z));
-                path.move_to(place((a.0 + dx * from, a.1 + dy * from)));
-                path.line_to(place((a.0 + dx * to, a.1 + dy * to)));
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, rgb(colour));
-                }
-                at += every;
-            }
-        }
-        for node in &front.nodes {
-            let edge = node.edge.unwrap_or(look.line());
-            boxed(window, rect(node.at, NODE), 12.0, look.card(), edge, 2.0);
-            window.with_content_mask(
-                Some(ContentMask {
-                    bounds: rect(node.at, NODE),
-                }),
-                |window| {
-                    let (x, y) = node.at;
-                    words(
-                        window,
-                        cx,
-                        (x + 12.0, y + 9.0),
-                        &node.title,
-                        15.0,
-                        look.foreground,
-                        true,
-                    );
-                    words(
-                        window,
-                        cx,
-                        (x + 12.0, y + 30.0),
-                        &node.small,
-                        12.0,
-                        look.muted,
-                        false,
-                    );
-                    for (i, (name, state)) in node.chips.iter().enumerate() {
-                        let at = (
-                            x + 12.0 + (i % 2) as f32 * 100.0,
-                            y + 50.0 + (i / 2) as f32 * 19.0,
-                        );
-                        let picked = target.is_some_and(|t| t.0 == front.scope && &t.1 == name);
-                        let edge = if picked {
-                            look.accent
-                        } else {
-                            state_colour(state)
-                        };
-                        boxed(window, rect(at, (96.0, 16.0)), 8.0, look.card(), edge, 1.0);
-                        let short = short(name, 14);
-                        words(
-                            window,
-                            cx,
-                            (at.0 + 7.0, at.1 + 1.0),
-                            &short,
-                            11.0,
-                            look.foreground,
-                            false,
-                        );
-                    }
-                },
-            );
-        }
+        let ink = Ink {
+            card: look.card(),
+            edge: look.line(),
+            text: look.foreground,
+            muted: look.muted,
+            trigger: look.accent,
+            picked: look.accent,
+        };
+        graph::paint(
+            window,
+            cx,
+            &front.nodes,
+            &front.links,
+            z,
+            ink,
+            place,
+            |name| target.is_some_and(|t| t.0 == front.scope && t.1 == name),
+        );
         for tile in &front.tiles {
             let whole = rect(tile.at, tile.size);
             if !whole.intersects(&b) {
@@ -2582,7 +2401,7 @@ mod tests {
             ],
             run: json!({
                 "file": "/plans/plan.bp",
-                "milestone": {"round": 2},
+                "milestone": {"question": "met?", "round": 2},
                 "productions": [
                     {"name": "alpha", "kind": "agent", "after": []},
                     {"name": "beta", "kind": "agent", "after": ["alpha"], "decide": true},
@@ -2604,25 +2423,41 @@ mod tests {
         assert_eq!(made.title, "demo · plan.bp");
         assert_eq!(made.tag, "Run · round 2");
         assert_eq!(made.counts, "1 running · 1 done · 1 live terminal");
-        assert_eq!(made.size, (532.0, 660.0));
+        assert_eq!(made.size, (572.0, 810.0));
         let titles: Vec<&str> = made.nodes.iter().map(|n| n.title.as_str()).collect();
-        assert_eq!(titles, ["alpha", "beta", "beta", "gamma"]);
+        assert_eq!(titles, ["alpha", "beta", "beta", "gamma", "milestone"]);
         let places: Vec<(f32, f32)> = made.nodes.iter().map(|n| n.at).collect();
         assert_eq!(
             places,
-            [(16.0, 62.0), (141.0, 212.0), (141.0, 362.0), (266.0, 62.0)]
+            [
+                (56.0, 62.0),
+                (181.0, 212.0),
+                (181.0, 362.0),
+                (306.0, 62.0),
+                (56.0, 512.0)
+            ]
         );
         let small: Vec<&str> = made.nodes.iter().map(|n| n.small.as_str()).collect();
-        assert_eq!(small, ["1 running", "1 done", "1 done", "not started"]);
+        assert_eq!(
+            small,
+            [
+                "1 running",
+                "1 done",
+                "1 done",
+                "not started",
+                "met? · round 2"
+            ]
+        );
         assert_eq!(
             made.nodes[0].chips,
             [("a1".to_owned(), "running".to_owned())]
         );
-        assert_eq!(made.links.len(), 9);
-        assert_eq!(made.links.iter().filter(|link| link.2).count(), 3);
+        // Three of them dashed for the decision, three for the next round.
+        assert_eq!(made.links.len(), 12);
+        assert_eq!(made.links.iter().filter(|link| link.2).count(), 6);
         assert_eq!(made.tiles.len(), 1);
         let tile = &made.tiles[0];
-        assert_eq!(tile.at, (16.0, 482.0));
+        assert_eq!(tile.at, (16.0, 632.0));
         assert_eq!(tile.size, (292.0, 162.0));
         assert_eq!((tile.cols, tile.rows), (40, 10));
         assert_eq!(tile.class, "running");

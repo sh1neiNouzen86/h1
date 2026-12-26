@@ -128,6 +128,8 @@ pub struct State {
     pub scope: String,
     pub panes: Vec<Pane>,
     pub plan: Option<Plan>,
+    /// The daemon's account of its run, or null: what the graph is drawn from.
+    pub run: Value,
     pub chat: crate::chat::Chat,
 }
 
@@ -473,6 +475,7 @@ impl Daemon {
             scope: word(&v["scope"]),
             panes,
             plan: plan(&v["fronts"]),
+            run: v["run"].clone(),
             chat: {
                 self.chat.read(&self.scope);
                 self.chat.clone()
