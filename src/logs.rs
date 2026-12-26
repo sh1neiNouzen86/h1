@@ -406,6 +406,14 @@ fn mask_assignments(data: &[u8]) -> Vec<u8> {
         // Already masked: printing masks again, and `<secret>` must not
         // grow a second `>` (the unquoted scan stops before it).
         let value = &data[value_start..value_end];
+        // `"totalTokens":1587` is a count and `"auth":null` holds nothing. A
+        // bare `<secret>` there leaves a session file that cannot be read back.
+        let count =
+            lower.contains("tokens") && value.iter().all(|b| b.is_ascii_digit() || *b == b'.');
+        if value_start == p && (count || matches!(value, b"null" | b"true" | b"false")) {
+            out.extend_from_slice(&data[start..i]);
+            continue;
+        }
         if value == b"<secret>" || (value == b"<secret" && data.get(value_end) == Some(&b'>')) {
             let end = if value == b"<secret>" {
                 value_end

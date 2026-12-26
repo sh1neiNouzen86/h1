@@ -47,7 +47,11 @@ fn sessions_list_and_resume_all_agents() {
     let _ = fs::remove_dir_all(&base);
     let work = base.join("work");
     fs::create_dir_all(&work).unwrap();
-    let line = format!("{{\"cwd\":\"{}\"}}\n", work.display());
+    // The token counts must come back as they were: they are no secret.
+    let line = format!(
+        "{{\"cwd\":\"{}\",\"usage\":{{\"totalTokens\":1587,\"input_tokens\": 12}},\"auth\":null}}\n",
+        work.display()
+    );
     // run, packed name, restored name under HOME, command printed
     let cases: [(&str, String, String, String); 5] = [
         (
