@@ -5,7 +5,7 @@ use h1::mux::{SpawnSpec, Tag};
 use h1::plan::{self, Check, Kind, Plan};
 use h1::secrets::{self, Store};
 use h1::versions::{GitVersions, VersionId, Versions, Who};
-use h1::{bunker, daemon, history, logs, outbox, recap, scope, sessions, signin};
+use h1::{bunker, daemon, history, logs, outbox, recall, recap, scope, sessions, signin};
 #[cfg(feature = "usage")]
 use h1::{tracker, usage};
 use serde_json::{Value, json};
@@ -1170,6 +1170,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             println!("{}", reply["text"].as_str().unwrap_or(""));
         }
         Cmd::Find { text, count } => {
+            if !recall::ENABLED {
+                return Err(recall::OFF.into());
+            }
             let text = text.join(" ");
             let reply = client(&scope)?.call("find", json!({ "text": text, "k": count }))?;
             let found = reply["found"].as_array().cloned().unwrap_or_default();

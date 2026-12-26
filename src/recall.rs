@@ -1,20 +1,40 @@
 //! Recall: passages of finished units' work, searchable by meaning.
+//! Behind the `recall` Cargo feature (on by default); without it the
+//! types stay so plans still parse, but opening the store fails.
+#[cfg(feature = "recall")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "recall")]
 use std::borrow::Cow;
 use std::fs;
+#[cfg(feature = "recall")]
 use std::io::{Read, Write};
+#[cfg(feature = "recall")]
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "recall")]
+use std::path::PathBuf;
+#[cfg(feature = "recall")]
 use std::process::{Command, Stdio};
+#[cfg(feature = "recall")]
 use std::sync::Mutex;
+#[cfg(feature = "recall")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Whether this build has recall (and the vector store) compiled in.
+pub const ENABLED: bool = cfg!(feature = "recall");
+
+/// Said wherever recall is asked for in a build without the feature.
+pub const OFF: &str = "recall is not in this build: it was built without the recall feature; rebuild with default features";
+
+#[cfg(feature = "recall")]
 fn s<T: std::fmt::Display>(e: T) -> String {
     e.to_string()
 }
+#[cfg(feature = "recall")]
 fn d<T: std::fmt::Debug>(e: T) -> String {
     format!("{e:?}")
 }
+#[cfg(feature = "recall")]
 fn hash8(bytes: &[u8]) -> u64 {
     let digest = Sha256::digest(bytes);
     u64::from_be_bytes(digest[..8].try_into().expect("eight bytes"))
@@ -66,6 +86,7 @@ pub fn transcript(unit_dir: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
+#[cfg(feature = "recall")]
 pub fn passages(text: &str) -> Vec<(usize, usize)> {
     let (mut out, mut start) = (Vec::new(), 0);
     while start < text.len() {
@@ -86,6 +107,7 @@ pub fn passages(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+#[cfg(feature = "recall")]
 pub fn embed(e: &Embedder, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
     let rest = e.url.strip_prefix("http://").ok_or("not http://")?;
     let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -142,6 +164,7 @@ pub fn embed(e: &Embedder, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
     out.ok_or_else(|| "index missing".into())
 }
 
+#[cfg(feature = "recall")]
 fn unchunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
@@ -159,6 +182,30 @@ fn unchunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Without the feature there is no store to open.
+#[cfg(not(feature = "recall"))]
+pub struct Recall;
+
+#[cfg(not(feature = "recall"))]
+impl Recall {
+    pub fn open(_dir: &Path, _embedder: Embedder) -> Result<Recall, String> {
+        Err(OFF.into())
+    }
+
+    pub fn open_to_units(&self) -> bool {
+        false
+    }
+
+    pub fn index(&self, _unit: &str, _text: &str, _secrets: &[String]) -> Result<usize, String> {
+        Err(OFF.into())
+    }
+
+    pub fn find(&self, _query: &str, _k: usize) -> Result<Vec<Found>, String> {
+        Err(OFF.into())
+    }
+}
+
+#[cfg(feature = "recall")]
 pub struct Recall {
     store: h1_vec::Store,
     git_dir: PathBuf,
@@ -167,6 +214,7 @@ pub struct Recall {
     embedder: Embedder,
 }
 
+#[cfg(feature = "recall")]
 impl Recall {
     pub fn open(dir: &Path, embedder: Embedder) -> Result<Recall, String> {
         fs::create_dir_all(dir).map_err(s)?;
@@ -331,6 +379,7 @@ impl Recall {
     }
 }
 
+#[cfg(feature = "recall")]
 fn run(command: &mut Command, stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
     command.env_remove("GIT_DIR");
     command.env_remove("GIT_WORK_TREE");

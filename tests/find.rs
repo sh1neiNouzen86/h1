@@ -1,3 +1,5 @@
+#![cfg(feature = "recall")]
+
 //! `h1 find` from inside a unit: only when the plan opens it to units.
 
 use std::io::{Read, Write};

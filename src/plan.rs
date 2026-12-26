@@ -526,6 +526,13 @@ pub fn build(input: Input) -> Result<(Plan, Resolved), Vec<String>> {
     for block in blocks.iter().filter(|b| b.kind == "embedder") {
         let second = embedder_seen;
         embedder_seen = true;
+        if !crate::recall::ENABLED {
+            problems.push(format!(
+                "line {}: embedder: {}",
+                block.line,
+                crate::recall::OFF
+            ));
+        }
         if second {
             problems.push(format!("line {}: embedder is declared twice", block.line));
         }

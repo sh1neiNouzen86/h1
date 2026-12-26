@@ -11,8 +11,9 @@ publish = false
 members = ["crates/h1-vec", "crates/h1-lib"]
 
 [features]
-default = ["usage"]
+default = ["usage", "recall"]
 usage = []
+recall = []
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }

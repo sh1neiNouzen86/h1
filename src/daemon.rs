@@ -975,7 +975,14 @@ fn answer(
             Ok((query, k)) => {
                 let recall = recall.lock().ok().and_then(|slot| slot.clone());
                 match recall {
-                    None => (400, json!({ "error": "no embedder in this plan" })),
+                    None => (
+                        400,
+                        json!({ "error": if crate::recall::ENABLED {
+                            "no embedder in this plan"
+                        } else {
+                            crate::recall::OFF
+                        } }),
+                    ),
                     Some(recall) => match recall.find(&query, k) {
                         Ok(found) => (200, json!({ "found": found })),
                         Err(e) => (400, json!({ "error": e })),

@@ -513,6 +513,11 @@ processes the old one left and runs the plan again. Units already done stay done
 
 ## Recall
 
+Recall is the `recall` Cargo feature, on by default. A build with
+`--no-default-features` leaves out the vector store: an `embedder` block
+is rejected and `h1 find` fails, both saying the build has no recall
+feature, while plans without an embedder behave as before.
+
 With an `embedder` block, what each finished unit wrote is indexed for
 search by meaning: its reported text, or for pi units the assistant text and
 tool calls from its newest session transcript. Secret values are replaced
