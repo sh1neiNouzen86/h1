@@ -176,7 +176,7 @@ enum Cmd {
         /// Only print the address
         #[arg(long)]
         print: bool,
-        /// Show every live scope in one window (starts nothing)
+        /// List every live run in one window that only looks (starts nothing)
         #[arg(long)]
         all: bool,
     },

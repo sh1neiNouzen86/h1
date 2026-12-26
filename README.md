@@ -34,7 +34,7 @@ Needs Rust 1.92+, git and zig 0.15.2 (for libghostty-vt; `mise install`).
     h1 status | wait | mem
     h1 queue NAME N            # set a production's queue cap on the live run
     h1 find WORDS... [-k N]    # search finished units by meaning (needs embedder)
-    h1 canvas [--all]          # every terminal on one free canvas: see below
+    h1 canvas [--all]          # the plan and the live feed on one page: see below
     h1 down                    # stop everything in this scope
     h1 trust [on|off|status]   # stop agent harnesses asking about folder trust
     h1 logs                    # packed logs of finished runs: search, show, verify, prune
@@ -455,14 +455,20 @@ What does not come back:
 
 ## The canvas
 
-`h1 canvas` shows each terminal in a box the size of its text, with a sidebar to
-jump between them. Scroll to pan, Ctrl+scroll or pinch to zoom, drag a box to
-move it (`Tidy` packs them again), double-click to zoom to one, click to type.
-On Omarchy it takes the desktop theme's colours.
+`h1 canvas` is one page for a run: the plan as a graph (solid lines for what
+depends on what, dashed for what can trigger more work) beside a live feed with
+a box to message a unit. `Terminals` adds each terminal to the canvas in a box
+the size of its text, and `List` opens a sidebar to jump between them. Scroll to
+pan, Ctrl+scroll or pinch to zoom, drag a box to move it (`Tidy` packs them
+again), double-click to zoom to one, click to type. On Omarchy it takes the
+desktop theme's colours.
 
-`h1 canvas --all` serves one read-only window over every live scope instead,
-grouped by scope, until stopped; `--print` only prints its address. It starts
-no daemon: dead scopes are skipped, and daemon tokens never reach the browser.
+`h1 canvas --all` serves the same page over every live scope instead, until
+stopped; `--print` only prints its address. The runs are listed with how many of
+their units are working, waiting on the owner or done, and choosing one shows its
+graph, feed and terminals. This page only looks: it has no message box, takes no
+keys, and its server passes on nothing but a run's state and feed. It starts no
+daemon: dead scopes are skipped, and daemon tokens never reach the browser.
 
 A `h1.fronts.json` file in the scope's folder adds battlefronts, each one card
 with several objectives (the browser canvas) or `sections`, each with the agents

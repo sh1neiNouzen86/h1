@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>h1 battlefield</title>
+<link rel="icon" href="data:,">
 <style>
   :root { color-scheme: dark; --background: #0d0807; --foreground: #f3e6df; --accent: #e8402e; --muted: #9c7a70; --selection: #3d1a14;
     --side: color-mix(in srgb, var(--background), var(--foreground) 5%);
@@ -111,12 +112,23 @@
   .msg.tool { font: 11px/1.5 monospace; border: 1px solid var(--line); background: transparent; }
   .msg.to { background: var(--selection); margin-left: 40px; }
   .msg.event { font-size: 11px; color: var(--muted); border: 1px dashed var(--line); background: transparent; }
+  body.list #bar { left: 232px; }
+  body.list #info { left: 246px; }
+  body:not(.all) .runs { display: none; }
+  #totals { margin: 0 16px 6px; font-size: 11px; color: var(--muted); }
+  #runs li small { white-space: normal; }
+  .owner { color: #fd8 !important; }
+  .chip.owner { border-color: #c99a2e !important; }
+  #legend { position: absolute; left: 14px; bottom: 58px; font-size: 11px; line-height: 1.9; color: var(--muted);
+    pointer-events: none; }
+  #legend[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div id="app">
   <aside id="side">
     <div class="brand">H1</div>
+    <h4 class="runs">Runs</h4><div id="totals" class="runs"></div><ul id="runs" class="runs"></ul>
     <h4>Battlefronts</h4><ul id="fronts"></ul>
     <h4>Terminals</h4><ul id="terms"></ul>
     <div id="scope"></div>
@@ -126,6 +138,7 @@
       <button id="list">List</button><button id="showterms">Terminals</button><button id="showchat">Chat</button>
       <button id="tidy">Tidy</button><button id="events">Events</button></div>
     <div id="field"><canvas id="screen"></canvas><div id="world"></div>
+      <div id="legend" hidden>Solid: depends on<br>Dashed: trigger (spawn more, plan again)</div>
       <div id="zoom"><button id="out">&minus;</button><button id="level">100%</button><button id="in">+</button>
         <button id="fit">Fit all</button></div></div>
   </main>
@@ -140,8 +153,13 @@
 </section>
 <script>
 "use strict";
-const token = new URLSearchParams(location.hash.slice(1)).get("t") || sessionStorage.getItem("h1t") || "";
+const hash = new URLSearchParams(location.hash.slice(1));
+const token = hash.get("t") || sessionStorage.getItem("h1t") || "";
 sessionStorage.setItem("h1t", token);
+/* `h1 canvas --all`: every live run is listed and one is shown, only to look
+   at. Which one is in the address, so choosing another starts the page over. */
+const ALL = document.body.classList.contains("all");
+const runPath = ALL ? hash.get("run") || "" : "";
 const $ = id => document.getElementById(id);
 const canvas = $("screen"), ctx = canvas.getContext("2d", { alpha: false });
 const FONT = '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace';
@@ -150,7 +168,7 @@ ctx.font = "11px " + FONT;
 const CW = ctx.measureText("M".repeat(20)).width / 20;
 /* Below these heights of a line on screen: coloured bars, then a plain block. */
 const TEXT_AT = 5.5, BARS_AT = 1.4;
-const COLOURS = { running: "#2f9e5b", healthy: "#2f9e5b", starting: "#c99a2e", unhealthy: "#c99a2e",
+const COLOURS = { running: "#2f9e5b", healthy: "#2f9e5b", starting: "#c99a2e", unhealthy: "#c99a2e", owner: "#c99a2e",
   done: "#3b82c4", kia: "#d64545", failed: "#d64545", exited: "#2b323d" };
 
 const tiles = new Map(), known = {}, events = [];
@@ -163,16 +181,16 @@ let order = [], vw = 1, vh = 1, dpr = 1;
 let cam = { z: 1, x: 0, y: 0 }, focus = null, since = 0, touched = false, picked = "";
 let queued = false, settle = null, moving = false;
 /* Where the user put things, by name. Everything else is packed. */
-const placedByHand = JSON.parse(localStorage.getItem("h1pos") || "{}");
+const PLACES = ALL ? "h1pos:" + runPath : "h1pos";
+const placedByHand = JSON.parse(localStorage.getItem(PLACES) || "{}");
 
 async function api(path, body) {
-  const r = await fetch("/v1/" + path, { method: "POST", body: JSON.stringify(body),
+  const r = await fetch("/v1/" + path, { method: "POST", body: JSON.stringify(ALL ? { ...body, run: runPath } : body),
     headers: { "x-h1-token": token, "content-type": "application/json" } });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
   return j;
 }
-const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
 /* How much of a screen holds something: a box is only as big as that. Rules
    drawn across the whole width do not count. */
@@ -219,14 +237,21 @@ function shelve(list, wide, put) {
   return { w, h: y + high };
 }
 
+/* The width that is clear: not what the chat covers while it stands at the right. */
+function clear() {
+  const chat = $("chat").getBoundingClientRect();
+  const stands = !document.body.matches(".dock, .deep, .nochat") && chat.right > innerWidth - 40 && chat.height > vh / 2;
+  return stands ? chat.left - $("field").getBoundingClientRect().left : vw;
+}
+
 /* Pack what has not been moved by hand, at the width that shows it largest. */
 function layout() {
-  const all = items(), free = all.filter(i => !placedByHand[i.key]);
+  const all = items(), free = all.filter(i => !placedByHand[i.key]), wide = clear();
   for (const i of all) if (placedByHand[i.key]) [i.rect.x, i.rect.y] = placedByHand[i.key];
   let best = 0, score = 0, sum = 0;
   for (const i of free) {
     sum += i.rect.w + GAP;
-    const box = shelve(free, sum, false), z = Math.min(vw / box.w, vh / box.h);
+    const box = shelve(free, sum, false), z = Math.min(wide / box.w, vh / box.h);
     if (z > score) { score = z; best = sum; }
   }
   shelve(free, best, true);
@@ -398,8 +423,9 @@ function moved() {
 /* Show a rectangle of the world, no larger than `most`. */
 function show(r, most) {
   if (!r.w || !r.h) return;
-  cam.z = Math.max(0.05, Math.min(most, (vw - 48) / r.w, (vh - 90) / r.h));
-  cam.x = (vw - r.w * cam.z) / 2 - r.x * cam.z;
+  const wide = clear();
+  cam.z = Math.max(0.05, Math.min(most, (wide - 48) / r.w, (vh - 90) / r.h));
+  cam.x = (wide - r.w * cam.z) / 2 - r.x * cam.z;
   cam.y = (vh - 42 - r.h * cam.z) / 2 - r.y * cam.z;
   moved();
 }
@@ -469,7 +495,7 @@ field.addEventListener("pointerdown", e => {
   };
   const up = () => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
-    localStorage.setItem("h1pos", JSON.stringify(placedByHand));
+    localStorage.setItem(PLACES, JSON.stringify(placedByHand));
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 });
@@ -486,6 +512,7 @@ field.addEventListener("dblclick", e => {
 $("side").addEventListener("click", e => {
   const li = e.target.closest("li");
   if (!li) return;
+  if (li.dataset.run !== undefined) return choose(li.dataset.run);
   picked = li.dataset.key;
   const front = fronts.find(f => "front:" + f.name === picked);
   focus = front ? null : order.find(id => tiles.get(id).p.name === picked) ?? null;
@@ -499,18 +526,18 @@ $("out").onclick = () => zoom(vw / 2, vh / 2, 1 / 1.2);
 $("level").onclick = () => zoom(vw / 2, vh / 2, 1 / cam.z);
 $("tidy").onclick = () => {
   for (const key of Object.keys(placedByHand)) delete placedByHand[key];
-  localStorage.removeItem("h1pos");
+  localStorage.removeItem(PLACES);
   touched = false;
   layout();
 };
 $("events").onclick = () => { $("log").hidden = !$("log").hidden; };
 addEventListener("resize", resize);
 
-/* Keys go to the focused terminal. */
+/* Keys go to the focused terminal; where the page only looks, nowhere. */
 addEventListener("keydown", e => {
   if (e.key === "Escape" && document.body.classList.contains("deep")) return flip("deep");
   if (e.target.closest("input, button")) return;
-  if (focus === null) {
+  if (ALL || focus === null) {
     if (e.key === "f" || e.key === "Escape") overview();
     return;
   }
@@ -595,16 +622,20 @@ function takeFronts(list) {
   for (const f of fronts) f.el.remove();
   fronts.length = 0;
   // A hand-written file: anything missing or mistyped shows as empty.
-  const word = v => esc(String(v ?? ""));
+  const word = v => String(v ?? "");
   for (const f of list) {
     const objectives = Array.isArray(f?.objectives) ? f.objectives.filter(Boolean) : [];
-    const name = String(f?.name ?? "");
-    const el = document.createElement("section");
-    el.className = "front";
-    el.innerHTML = `<header><span class="tag">Battlefront &middot; ${objectives.length} objectives</span>` +
-      `<h3>${word(name)}</h3><p>${word(f?.note)}</p></header><ol>` +
-      objectives.map((o, i) => `<li><b>${i + 1}. ${word(o.name)}</b><p>${word(o.detail)}</p>` +
-        [o.where, o.state].filter(Boolean).map(v => `<span>${word(v)}</span>`).join("") + `</li>`).join("") + `</ol>`;
+    const name = word(f?.name);
+    const el = make("section", "front"), header = make("header"), ol = make("ol");
+    header.append(make("span", "tag", `Battlefront \u00b7 ${objectives.length} objectives`),
+      make("h3", "", name), make("p", "", word(f?.note)));
+    objectives.forEach((o, i) => {
+      const li = make("li");
+      li.append(make("b", "", `${i + 1}. ${word(o.name)}`), make("p", "", word(o.detail)),
+        ...[o.where, o.state].filter(Boolean).map(v => make("span", "", word(v))));
+      ol.append(li);
+    });
+    el.append(header, ol);
     $("world").appendChild(el);
     fronts.push({ name, count: objectives.length, el,
       rect: { x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight } });
@@ -612,16 +643,71 @@ function takeFronts(list) {
   return true;
 }
 
+/* A row of the side list: a dot, a name and a line under it. */
+function sideRow(on, colour, name, ...small) {
+  const li = make("li", on ? "on" : ""), dot = make("i"), text = make("span"), under = make("small");
+  dot.style.background = colour;
+  under.append(...small);
+  text.append(make("b", "", name), under);
+  li.append(dot, text);
+  return li;
+}
+
 let sideSaid = "";
 function side() {
-  const row = (key, colour, name, small) => `<li data-key="${esc(key).replace(/"/g, "&quot;")}" ` +
-    `class="${picked === key ? "on" : ""}"><i style="background:${colour}"></i><span><b>${esc(name)}</b>` +
-    `<small>${esc(small)}</small></span></li>`;
-  const lists = [fronts.map(f => row("front:" + f.name, "var(--accent)", f.name, `${f.count} objectives`)).join(""),
-    order.map(id => { const t = tiles.get(id); return row(t.p.name, COLOURS[t.cls] || "#666", t.p.name, t.label); }).join("")];
-  if (lists.join() === sideSaid) return;
-  sideSaid = lists.join();
-  [$("fronts").innerHTML, $("terms").innerHTML] = lists;
+  const terms = order.map(id => tiles.get(id));
+  const said = JSON.stringify([picked, fronts.map(f => [f.name, f.count]), terms.map(t => [t.p.name, t.cls, t.label])]);
+  if (said === sideSaid) return;
+  sideSaid = said;
+  const keyed = (key, ...rest) => {
+    const li = sideRow(picked === key, ...rest);
+    li.dataset.key = key;
+    return li;
+  };
+  $("fronts").replaceChildren(...fronts.map(f => keyed("front:" + f.name, "var(--accent)", f.name, `${f.count} objectives`)));
+  $("terms").replaceChildren(...terms.map(t => keyed(t.p.name, COLOURS[t.cls] || "#666", t.p.name, t.label)));
+}
+
+/* The runs of the machine, where the page only looks. */
+const folder = path => path.split("/").pop() || path;
+const stands = c => [`${c.working} working \u00b7 `,
+  make("span", c.waiting_owner ? "owner" : "", `${c.waiting_owner} waiting on the owner`), ` \u00b7 ${c.done} done`];
+
+/* Another run is another page: nothing of the one before can linger. */
+function address(path) { history.replaceState(null, "", "#" + new URLSearchParams({ t: token, run: path })); }
+function choose(path) {
+  address(path);
+  location.reload();
+}
+
+let runsSaid = "";
+function takeRuns({ scopes, counts }) {
+  const said = JSON.stringify([scopes, counts]);
+  if (said === runsSaid) return;
+  runsSaid = said;
+  $("totals").replaceChildren(...stands(counts));
+  $("runs").replaceChildren(...scopes.map(s => {
+    const c = s.counts, file = s.file ? [s.file.split("/").pop() + " \u00b7 "] : [];
+    const colour = c.waiting_owner ? COLOURS.owner : c.working ? COLOURS.running : c.done ? COLOURS.done : "#666";
+    const li = sideRow(s.path === runPath, colour, folder(s.path), ...file, ...stands(c));
+    li.dataset.run = s.path;
+    li.title = s.path;
+    return li;
+  }));
+  if (!runPath) [$("title").textContent, $("counts").textContent] = ["H1", "no live runs"];
+}
+
+async function listRuns() {
+  try {
+    const all = await api("all", {});
+    // With nothing picked yet, the newest run is.
+    if (!runPath && all.scopes.length) return choose(all.scopes[0].path);
+    takeRuns(all);
+  } catch (e) {
+    runsSaid = "";
+    $("totals").textContent = "not reachable: " + e.message;
+  }
+  setTimeout(listRuns, 2000);
 }
 
 /* The desktop's own colours, when the daemon can read them. */
@@ -633,7 +719,9 @@ function theme(colours) {
 
 function bar(s) {
   $("scope").textContent = s.scope;
-  $("title").textContent = s.run ? s.run.file.split("/").pop() : "Canvas";
+  const goal = s.run?.milestone;
+  $("title").textContent = ["H1", folder(s.scope), s.run?.file.split("/").pop(),
+    goal && `round ${goal.round} of ${goal.rounds}`].filter(Boolean).join(" \u00b7 ");
   const live = s.panes.filter(p => p.exit === null).length;
   const kia = s.run ? s.run.kia : s.panes.filter(p => p.note.startsWith("KIA")).length;
   let text = `${live} live terminals · ${kia} KIA`;
@@ -642,22 +730,32 @@ function bar(s) {
     const n = st => s.run.units.filter(u => u.state === st).length;
     text = `services ${ok}/${s.run.services.length} healthy · units ${n("running")} running, ` +
       `${n("waiting")} waiting, ${n("queued")} queued, ${n("done")} done, ${n("failed")} failed · ` + text;
-    $("houses").innerHTML = s.run.houses.map(h =>
-      `${esc(h.name)} <b>${h.busy}/${h.slots}</b>${h.down ? ' <span style="color:#ff8080">down</span>' : ""}`).join(" · ");
+    $("houses").replaceChildren(...s.run.houses.flatMap((h, i) => {
+      const down = make("span", "", h.down ? " down" : "");
+      down.style.color = "#ff8080";
+      return [(i ? " \u00b7 " : "") + h.name + " ", make("b", "", `${h.busy}/${h.slots}`), down];
+    }));
   }
   $("counts").textContent = text;
+}
+
+function takeEvents(list) {
+  events.push(...list.filter(e => e.kind !== "tokens"));
+  events.splice(0, events.length - 12);
+  $("log").replaceChildren(...events.map(e => {
+    const line = make("div", e.kind);
+    line.append(`${new Date(e.at_ms).toLocaleTimeString()} ${e.kind} `, make("b", "", e.pane),
+      " " + e.detail.slice(0, 90));
+    return line;
+  }));
 }
 
 async function follow() {
   try {
     const p = await api("follow?since=" + since, {});
     if (p.truncated) events.length = 0;
-    events.push(...p.events.filter(e => e.kind !== "tokens"));
     since = p.last;
-    events.splice(0, events.length - 12);
-    const line = e => `${new Date(e.at_ms).toLocaleTimeString()} ${esc(e.kind)} <b>${esc(e.pane)}</b> ` +
-      esc(e.detail.slice(0, 90));
-    $("log").innerHTML = events.map(e => `<div class="${esc(e.kind)}">${line(e)}</div>`).join("");
+    takeEvents(p.events);
     if (p.events.length) refresh();
     setTimeout(follow, 0);
   } catch (e) {
@@ -674,7 +772,7 @@ function refresh() {
   poll();
 }
 
-let round = 0;
+let round = 0, daemon = null;
 function wanted() {
   round++;
   return order.filter(id => {
@@ -693,6 +791,14 @@ async function poll() {
   try {
     const want = wanted();
     const s = await api("state", { known, screens: true, since, want });
+    if (ALL) {
+      // A run that was started again numbers its terminals anew.
+      if (daemon !== null && s.daemon !== daemon) return location.reload();
+      daemon = s.daemon;
+      // There is no waiting for events here: they come with each look.
+      if (s.events.length) since = s.events[s.events.length - 1].seq;
+      takeEvents(s.events);
+    }
     theme(s.theme);
     let changed = takeFronts(s.fronts || []), resized = changed;
     for (const p of s.panes) {
@@ -706,7 +812,10 @@ async function poll() {
       let cls = status(p, s.run);
       const running = p.exit === null && cls === "running";
       if (running && (doing.startsWith("trouble") || doing.includes("reply failed"))) cls = "failed";
-      const label = running && doing
+      // The owner wait is noted on the unit, not on its terminal.
+      const asks = p.exit === null && unit && forOwner(unit);
+      if (asks) cls = "owner";
+      const label = asks ? unit.note : running && doing
         ? doing.slice(0, 40) + (unit.tokens != null ? ` · ${Math.round(unit.tokens / 1000)}k` : "")
         : running ? `running · quiet ${p.quiet}s` : cls;
       const house = p.tag.house || (p.command || "").split("/").pop();
@@ -733,7 +842,7 @@ async function poll() {
     side();
     if (changed) redraw();
   } catch (e) {
-    $("counts").textContent = "daemon not reachable: " + e.message;
+    $("counts").textContent = (ALL ? "" : "daemon not reachable: ") + e.message;
   }
   nextPoll = setTimeout(poll, stale ? 0 : 500);
 }
@@ -750,14 +859,16 @@ function make(tag, cls, text) {
   return el;
 }
 const unitsOf = name => (run?.units || []).filter(u => u.production === name);
+const forOwner = u => String(u.note || "").startsWith("waiting on the owner");
 
 function takePlan(r) {
   const list = (r?.productions || []).filter(p => p.kind === "agent");
-  const said = JSON.stringify([list, (r?.units || []).map(u => [u.name, u.state, u.tokens]), r?.milestone, chosen]);
+  const said = JSON.stringify([list, (r?.units || []).map(u => [u.name, u.state, u.tokens, forOwner(u)]), r?.milestone, chosen]);
   if (said === graph.said) return false;
   graph.said = said;
   graph.el?.remove();
   graph.el = null;
+  $("legend").hidden = !list.length;
   if (!list.length) return true;
   const el = graph.el = make("div", "plan"), svg = document.createElementNS(SVG, "svg");
   el.appendChild(svg);
@@ -776,7 +887,7 @@ function takePlan(r) {
     n.style.left = pos.x + "px"; n.style.top = pos.y + "px";
     n.append(make("b", "", title), make("small", "", small));
     for (const u of units.slice(0, 6)) {
-      const chip = make("span", `chip ${u.state}` + (chosen === "unit:" + u.name ? " picked" : ""), u.name);
+      const chip = make("span", `chip ${u.state}` + (forOwner(u) ? " owner" : "") + (chosen === "unit:" + u.name ? " picked" : ""), u.name);
       chip.onclick = e => { e.stopPropagation(); pick("unit", u.name); };
       n.appendChild(chip);
     }
@@ -849,7 +960,9 @@ function pick(kind, name) {
   graph.said = "";
   if (takePlan(run)) layout();
 }
-const hint = () => { $("say").placeholder = target ? `Message ${target}  (@name picks another)` : "@name your message"; };
+const hint = () => {
+  if (!ALL) $("say").placeholder = target ? `Message ${target}  (@name picks another)` : "@name your message";
+};
 
 const clock = s => new Date(s * 1000).toLocaleTimeString();
 function paintFeed() {
@@ -885,7 +998,8 @@ async function stream() {
   setTimeout(stream, 1500);
 }
 
-$("say").addEventListener("keydown", async e => {
+if (ALL) $("say").remove();
+else $("say").addEventListener("keydown", async e => {
   if (e.key !== "Enter" || e.isComposing) return;
   let text = $("say").value.trim(), to = target;
   const at = text.match(/^@(\S+)\s+([\s\S]+)$/);
@@ -978,7 +1092,7 @@ function flip(name) {
   document.body.classList.toggle(name);
   fed = "";
   paintFeed();
-  if (name === "dock" || name === "list") resize();
+  if (name !== "deep") resize();
 }
 $("deep").onclick = () => flip("deep");
 $("dock").onclick = () => flip("dock");
@@ -1002,9 +1116,9 @@ window.h1view = {
 };
 
 resize();
-poll();
-follow();
-stream();
+if (ALL) listRuns();
+if (!ALL) follow();
+if (!ALL || runPath) { poll(); stream(); }
 </script>
 </body>
 </html>

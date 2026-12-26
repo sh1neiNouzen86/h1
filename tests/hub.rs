@@ -1,6 +1,6 @@
 //! The hub: one window over every live scope, looking only.
 
-use h1::hub::{collect, live_hub, page, record_hub, token_ok};
+use h1::hub::{collect, live_hub, look, page, record_hub, token_ok};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -19,8 +19,7 @@ fn fake_daemon(scope: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
+        while let Ok((mut stream, _)) = listener.accept() {
             let mut data = Vec::new();
             let mut buf = [0u8; 4096];
             loop {
@@ -45,14 +44,16 @@ fn fake_daemon(scope: &'static str) -> u16 {
                 request.contains("x-h1-token: daemon-secret"),
                 "hub must ask with the daemon token: {request}"
             );
-            let body = if request.contains("/v1/ping") {
+            let body = if request.contains("/v1/feed") {
+                json!({"entries": [{"who": "unit-1", "text": "built it"}]})
+            } else if request.contains("/v1/ping") {
                 json!({"scope": scope, "stopping": false})
             } else {
                 assert!(request.contains("/v1/state"), "unexpected: {request}");
                 json!({"panes": [{"id": 1, "name": "unit-1", "cols": 80,
                 "rows": 24, "exit": null, "note": "", "command": "pi",
                 "screen": [[{"t": "alive and well"}]]}],
-                "run": {"units": [
+                "run": {"file": "/tmp/scope-a/h1.bp", "units": [
                     {"name": "unit-1", "state": "running", "note": "building"},
                     {"name": "unit-2", "state": "running", "note": "waiting on the owner: permission prompt"},
                     {"name": "unit-3", "state": "done", "note": "done"}
@@ -71,7 +72,7 @@ fn fake_daemon(scope: &'static str) -> u16 {
 }
 
 #[test]
-fn collect_lists_live_scopes_and_skips_dead_ones() {
+fn the_hub_lists_live_scopes_and_only_reads_them() {
     let home = std::env::temp_dir().join(format!("h1-hub-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let live = home.join("scopes/scope-a-1");
@@ -99,29 +100,38 @@ fn collect_lists_live_scopes_and_skips_dead_ones() {
     )
     .unwrap();
     let out = collect(&home);
+    let ask = |what: &str, run: &str| look(&home, what, &json!({ "run": run, "screens": true }));
+    let state = ask("state", "/tmp/scope-a").unwrap();
+    let feed = ask("feed", "/tmp/scope-a").unwrap();
+    // Nothing that acts is passed on, and no answer comes for a dead run.
+    for what in ["send", "key", "kill", "up", "down", "run", "resize", "done"] {
+        assert!(ask(what, "/tmp/scope-a").is_err(), "{what} was passed on");
+    }
+    assert!(ask("state", "/tmp/scope-b").is_err());
     let _ = std::fs::remove_dir_all(&home);
     let scopes = out["scopes"].as_array().unwrap();
     assert_eq!(scopes.len(), 1, "dead scope skipped: {out}");
     assert_eq!(scopes[0]["path"], "/tmp/scope-a");
-    assert_eq!(scopes[0]["terminals"][0]["name"], "unit-1");
-    assert_eq!(scopes[0]["terminals"][0]["text"], "alive and well");
+    assert_eq!(scopes[0]["file"], "/tmp/scope-a/h1.bp");
+    assert_eq!(state["panes"][0]["screen"][0][0]["t"], "alive and well");
+    assert_eq!(state["daemon"], 1);
+    assert_eq!(feed["entries"][0]["text"], "built it");
     assert_eq!(
         out["counts"],
         json!({"working": 1, "waiting_owner": 1, "done": 1})
     );
-    let shown = out.to_string();
+    let shown = format!("{out}{state}{feed}");
     assert!(!shown.contains("daemon-secret"), "daemon token leaked");
     assert!(!shown.contains("dead-secret"), "daemon token leaked");
 }
 
 #[test]
-fn page_asks_the_hub_with_its_token() {
+fn the_hub_serves_the_canvas_marked_to_only_look() {
     let page = page();
-    assert!(page.contains("/v1/all"));
+    assert!(page.contains("<body class=\"all list\">"));
     assert!(page.contains("x-h1-token"));
-    assert!(!page.contains("daemon-secret"));
+    assert!(page.contains("if (ALL) $(\"say\").remove();"));
     assert!(page.contains("waiting on the owner"));
-    assert!(page.contains("100dvh"));
     assert!(
         !page.contains("innerHTML"),
         "agent text only via textContent"

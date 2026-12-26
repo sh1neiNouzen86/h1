@@ -2,7 +2,7 @@
 //! screen broke it up. Every secret here is made up.
 
 use h1::client::{Client, Info, info_file};
-use h1::hub::scope_entry;
+use h1::hub::look;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,6 +85,7 @@ fn shown(name: &str, script: &str, secret: &str) {
     let info: Info =
         serde_json::from_str(&std::fs::read_to_string(info_file(&state_dir(&dir))).unwrap())
             .unwrap();
+    let run = info.scope.clone();
     let client = Client::from_info(info);
     let end = Instant::now() + Duration::from_secs(20);
     while !h1(&dir, &["screen", "t"]).contains("END") {
@@ -94,14 +95,17 @@ fn shown(name: &str, script: &str, secret: &str) {
     let cli = h1(&dir, &["screen", "t"]);
     let api = client.call("screen", json!({ "name": "t" })).unwrap();
     let state = client.call("state", json!({ "screens": true })).unwrap();
-    let hub = scope_entry("x", &state);
+    let hub = look(
+        &dir.join("home"),
+        "state",
+        &json!({ "run": run, "screens": true }),
+    )
+    .unwrap();
     h1(&dir, &["down"]);
     hidden("h1 screen", &cli, secret);
     hidden("screen", api["text"].as_str().unwrap(), secret);
     hidden("state", &rows_text(&state["panes"][0]["screen"]), secret);
-    let terminal = &hub["terminals"][0];
-    hidden("hub text", terminal["text"].as_str().unwrap(), secret);
-    hidden("hub screen", &rows_text(&terminal["screen"]), secret);
+    hidden("hub", &rows_text(&hub["panes"][0]["screen"]), secret);
     assert!(cli.contains("<secret>"), "{cli}");
 }
 

@@ -1,13 +1,15 @@
 //! One window over every live scope: `h1 canvas --all`.
 //!
-//! The hub only looks. It reads the daemon records under
-//! `scope::home()/scopes/`, pings each daemon and asks for its state;
-//! a dead scope is skipped and no daemon is started by looking.
-//! Daemon tokens are used here, server-side, and never reach the page.
+//! It serves the canvas page in a mode that only looks. It reads the daemon
+//! records under `scope::home()/scopes/`, lists the daemons that answer and,
+//! for the run the page has picked, passes on that daemon's state and feed.
+//! Those two requests are all it passes on: a dead scope is skipped, no daemon
+//! is started by looking and none can be told anything. Daemon tokens are used
+//! here, server-side, and never reach the page.
 
 use crate::client::{Client, Info, info_file};
 use crate::scope;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -15,38 +17,16 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 use tiny_http::{Header, Method, Response, Server};
 
-const PAGE: &str = include_str!("hub.html");
-
-/// How long one refresh of the page waits for the daemons.
+/// How long one refresh of the list waits for the daemons.
 const ANSWER_BY: Duration = Duration::from_secs(2);
 
-pub fn page() -> &'static str {
-    PAGE
+/// The canvas page, marked as the one that only looks, its list open.
+pub fn page() -> String {
+    crate::daemon::CANVAS.replacen("<body>", "<body class=\"all list\">", 1)
 }
 
 pub fn token_ok(given: Option<&str>, token: &str) -> bool {
     !token.is_empty() && given == Some(token)
-}
-
-fn text_of(screen: &Value) -> String {
-    let Some(rows) = screen.as_array() else {
-        return String::new();
-    };
-    let lines: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            let line: String = row
-                .as_array()
-                .map(|runs| {
-                    runs.iter()
-                        .filter_map(|run| run["t"].as_str())
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
-            line.trim_end().to_owned()
-        })
-        .collect();
-    lines.join("\n").trim_end().to_owned()
 }
 
 fn counts_of(state: &Value) -> (u64, u64, u64) {
@@ -78,42 +58,10 @@ fn counts_of(state: &Value) -> (u64, u64, u64) {
     (working, waiting, done)
 }
 
-/// One scope as the page sees it: its path and its terminals.
-pub fn scope_entry(path: &str, state: &Value) -> Value {
+/// One scope as the list shows it: where it is, its plan and how it stands.
+fn scope_entry(path: &str, state: &Value) -> Value {
     let (working, waiting, done) = counts_of(state);
-    let terminals: Vec<Value> = state["panes"]
-        .as_array()
-        .map(|panes| {
-            panes
-                .iter()
-                .map(|pane| {
-                    let screen = pane.get("screen").cloned().unwrap_or_else(|| json!([]));
-                    // The owner wait is noted on the unit, not on its pane.
-                    let note = state["run"]["units"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|u| pane["exit"].is_null() && u["name"] == pane["name"])
-                        .filter_map(|u| u["note"].as_str())
-                        .find(|n| n.starts_with("waiting on the owner"))
-                        .map_or_else(|| pane["note"].clone(), |n| json!(n));
-                    json!({
-                        "id": pane["id"],
-                        "name": pane["name"],
-                        "alive": pane["exit"].is_null(),
-                        "cols": pane["cols"],
-                        "rows": pane["rows"],
-                        "exit": pane["exit"],
-                        "note": note,
-                        "command": pane["command"],
-                        "screen": screen,
-                        "text": text_of(&screen),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    json!({ "scope": path, "path": path, "terminals": terminals,
+    json!({ "path": path, "file": state["run"]["file"],
         "counts": { "working": working, "waiting_owner": waiting, "done": done } })
 }
 
@@ -124,13 +72,13 @@ fn ask(info: Info) -> Option<Value> {
         return None;
     }
     let path = ping["scope"].as_str()?.to_owned();
-    let state = client.call("state", json!({ "screens": true })).ok()?;
+    let state = client.call("state", json!({})).ok()?;
     Some(scope_entry(&path, &state))
 }
 
-/// Every live scope under `home`, grouped, dead ones skipped.
-pub fn collect(home: &Path) -> Value {
-    let mut infos = Vec::new();
+/// Every daemon on record under `home`, newest first.
+fn records(home: &Path) -> Vec<(SystemTime, Info)> {
+    let mut found = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home.join("scopes")) {
         for entry in entries.flatten() {
             let file = info_file(&entry.path());
@@ -140,14 +88,20 @@ pub fn collect(home: &Path) -> Value {
                 let at = std::fs::metadata(&file)
                     .and_then(|m| m.modified())
                     .unwrap_or(SystemTime::UNIX_EPOCH);
-                infos.push((at, info));
+                found.push((at, info));
             }
         }
     }
+    found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    found
+}
+
+/// Every live scope under `home`, grouped, dead ones skipped.
+pub fn collect(home: &Path) -> Value {
     // Ask in parallel. A scope that has not answered by the deadline is left
     // out this time; its thread ends by itself at the client's own timeout.
     let (tx, rx) = std::sync::mpsc::channel();
-    for (at, info) in infos {
+    for (at, info) in records(home) {
         let tx = tx.clone();
         std::thread::spawn(move || {
             if let Some(entry) = ask(info) {
@@ -181,10 +135,46 @@ pub fn collect(home: &Path) -> Value {
         "counts": { "working": working, "waiting_owner": waiting, "done": done } })
 }
 
+/// What the page may ask about one run: the two requests that only read, each
+/// with only the fields it reads. A state also names the daemon that gave it,
+/// so the page can tell a run that was started again.
+pub fn look(home: &Path, what: &str, asked: &Value) -> Result<Value, String> {
+    let fields: &[&str] = match what {
+        "state" => &["known", "screens", "since", "want"],
+        "feed" => &[],
+        _ => return Err("not found".to_owned()),
+    };
+    let run = asked["run"].as_str().ok_or("`run` is missing")?;
+    let body: Map<String, Value> = fields
+        .iter()
+        .filter_map(|&key| Some((key.to_owned(), asked.get(key)?.clone())))
+        .collect();
+    // The path only picks among the records: nothing is opened by its name.
+    records(home)
+        .into_iter()
+        .filter(|(_, info)| info.scope.to_str() == Some(run))
+        .find_map(|(_, info)| {
+            let daemon = info.pid;
+            let mut reply = Client::from_info(info)
+                .call(what, Value::Object(body.clone()))
+                .ok()?;
+            if what == "state" {
+                reply["daemon"] = json!(daemon);
+            }
+            Some(reply)
+        })
+        .ok_or_else(|| "this run is no longer live".to_owned())
+}
+
 fn respond(req: tiny_http::Request, status: u16, content_type: &str, body: String) {
     let mut response = Response::from_string(body).with_status_code(status);
-    if let Ok(header) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-        response = response.with_header(header);
+    for (name, value) in [
+        ("Content-Type", content_type),
+        ("Cache-Control", "no-store"),
+    ] {
+        if let Ok(header) = Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response = response.with_header(header);
+        }
     }
     let _ = req.respond(response);
 }
@@ -284,37 +274,46 @@ pub fn serve(print: bool, open: &dyn Fn(&str) -> Result<(), String>) -> Result<(
     if !print && let Err(e) = open(&url) {
         eprintln!("cannot open a browser ({e}); use: {url}");
     }
-    for mut req in server.incoming_requests() {
-        let raw = req.url().to_owned();
-        let path = raw.split('?').next().unwrap_or("");
-        if *req.method() == Method::Get && path == "/" {
-            respond(req, 200, "text/html; charset=utf-8", PAGE.to_owned());
-        } else if *req.method() == Method::Post && path == "/v1/all" {
+    for req in server.incoming_requests() {
+        let (token, home) = (token.clone(), home.clone());
+        // A hung daemon must not hold up the requests behind this one.
+        std::thread::spawn(move || answer(req, &token, &home));
+    }
+    Ok(())
+}
+
+fn answer(mut req: tiny_http::Request, token: &str, home: &Path) {
+    let raw = req.url().to_owned();
+    let path = raw.split('?').next().unwrap_or("");
+    if *req.method() == Method::Get && path == "/" {
+        respond(req, 200, "text/html; charset=utf-8", page());
+        return;
+    }
+    let what = path
+        .strip_prefix("/v1/")
+        .filter(|what| matches!(*what, "all" | "state" | "feed"));
+    let (status, body) = match what {
+        Some(what) if *req.method() == Method::Post => {
             let given = req
                 .headers()
                 .iter()
                 .find(|h| h.field.equiv("x-h1-token"))
                 .map(|h| h.value.as_str().to_owned());
-            let mut sink = Vec::new();
-            let _ = req.as_reader().take(64 * 1024).read_to_end(&mut sink);
-            if token_ok(given.as_deref(), &token) {
-                respond(req, 200, "application/json", collect(&home).to_string());
+            let mut raw = Vec::new();
+            let _ = req.as_reader().take(64 * 1024).read_to_end(&mut raw);
+            if !token_ok(given.as_deref(), token) {
+                (403, json!({ "error": "bad token" }))
+            } else if what == "all" {
+                (200, collect(home))
             } else {
-                respond(
-                    req,
-                    403,
-                    "application/json",
-                    json!({ "error": "bad token" }).to_string(),
-                );
+                let asked = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+                match look(home, what, &asked) {
+                    Ok(reply) => (200, reply),
+                    Err(e) => (404, json!({ "error": e })),
+                }
             }
-        } else {
-            respond(
-                req,
-                404,
-                "application/json",
-                json!({ "error": "not found" }).to_string(),
-            );
         }
-    }
-    Ok(())
+        _ => (404, json!({ "error": "not found" })),
+    };
+    respond(req, status, "application/json", body.to_string());
 }

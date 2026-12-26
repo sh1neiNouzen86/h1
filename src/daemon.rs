@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server};
 
-const CANVAS: &str = include_str!("canvas.html");
+pub(crate) const CANVAS: &str = include_str!("canvas.html");
 const QUEUE: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 const MAX_BODY: u64 = 4 << 20;
