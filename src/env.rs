@@ -708,7 +708,7 @@ impl Seen {
 /// The first version-like word of a `--version` line.
 pub fn version(line: &str) -> Option<Vec<u64>> {
     line.split_whitespace()
-        .map(|w| w.trim_start_matches('v'))
+        .map(|w| w.trim_start_matches("go").trim_start_matches('v'))
         .find(|w| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.'))
         .map(numbers)
 }
